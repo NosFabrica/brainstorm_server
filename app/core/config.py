@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     # Priority-weighted admission (w=priority+1). Off = strict highest-first.
     scheduler_fairness_enabled: bool = Field(default=False)
     periodic_graperank_pubkey: str = Field(default="")
+    # How often the GrapeRank worker is asked to rebuild its graph snapshot; 0 = never.
+    graph_snapshot_refresh_seconds: int = Field(default=300)
     # Scorecard database: a second Postgres holding User ids (and, later,
     # Scorecards). Required once user_ids_enabled is on.
     scorecard_db_url: str = Field(default="")

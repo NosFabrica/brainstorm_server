@@ -119,6 +119,7 @@ async def create_brainstorm_request(
     force_full_relay: bool = False,
     force_full_neo4j: bool = False,
     trigger_source: str = TriggerSource.MANUAL.value,
+    worker_graph: str | None = None,
 ) -> BrainstormRequestInstance:
     # A compromised key's own perspective is whoever holds it now: no run, from
     # any trigger (the scheduler doesn't pick it either).
@@ -174,7 +175,7 @@ async def create_brainstorm_request(
 
     try:
         await enqueue_calc_request(
-            db, instance, parameters, trigger_source, designated_pubkeys
+            db, instance, parameters, trigger_source, designated_pubkeys, worker_graph
         )
     except Exception:
         # The row is committed: fail it, or it waits jobless for the stale sweep.
