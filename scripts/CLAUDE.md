@@ -252,8 +252,10 @@ runs): the export stops if the graph changes under it.
    those are reported as not on a user node). Read-only: run it a day ahead.
 2. `export --out DIR`: `nodes.csv`, `relationships.csv` and their header files in the shape
    `neo4j-admin database import full` takes, plus `summary.json` (counts, the source's constraints
-   and indexes, a sample of user nodes) and `import-command.txt`. Scores are filtered inside the
-   database and never cross the wire.
+   and indexes, a sample of user nodes) and `import-command.txt`. A user node's kept properties are read by
+   name, never as its whole property map: that decodes every score on the node (100 nodes a second
+   on a store with hundreds of scores per node). Pages are read on `--sessions` sessions at once
+   (default 8).
 3. The import: run the command in `import-command.txt` with `neo4j-admin` against an empty store,
    with `DIR` mounted at `/import`, then start Neo4j on that store.
 4. `schema --dir DIR --apply`, with `NEO4J_DB_URL` pointing at the rebuilt database: recreates
