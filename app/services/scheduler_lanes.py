@@ -6,18 +6,10 @@ and, for scheduled work, the policy's priority ("priority is the lane").
 import json
 
 from app.core.config import settings
-from app.core.loggr import loggr
 from app.core.redis_db import redis_client
 from app.db_models import TriggerSource
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
-from app.services.graph_snapshot import request_graph_snapshot
-
-logger = loggr.get_logger(__name__)
-
-# A person or an admin asked for this run, maybe right after changing follows:
-# the worker's next snapshot should include it.
-_REFRESHING_SOURCES = {TriggerSource.MANUAL.value, TriggerSource.ADMIN.value}
 
 DEFAULT_LANE = "message_queue"  # manual keeps this name even when lanes are on
 LANE_ADMIN = "sched:admin"
@@ -71,9 +63,3 @@ async def enqueue_calc_request(
     else:
         message = instance.model_dump_json()
     await redis_client.rpush(lane, message)  # type: ignore[misc]
-    if trigger_source in _REFRESHING_SOURCES:
-        try:
-            await request_graph_snapshot(redis_client)
-        except Exception as exc:
-            # The run is queued; a missed request only leaves the snapshot older.
-            logger.warning(f"Graph snapshot request failed: {exc}")

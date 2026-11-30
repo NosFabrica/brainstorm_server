@@ -1,6 +1,5 @@
-"""The server asks the GrapeRank worker for a fresh graph snapshot: on an
-interval, and when a person or an admin asks for a run. An admin may name the
-graph a run reads (`worker_graph`), for benches."""
+"""The server asks the GrapeRank worker for a fresh graph snapshot on an
+interval. An admin may name the graph a run reads (`worker_graph`), for benches."""
 
 import asyncio
 import json
@@ -81,23 +80,9 @@ def _enqueue(monkeypatch, trigger_source, worker_graph=None, redis=None):
     return redis
 
 
-@pytest.mark.parametrize("source", ["manual", "admin"])
-def test_a_run_someone_asked_for_asks_for_a_fresh_snapshot(monkeypatch, source):
-    assert WANTED_KEY in _enqueue(monkeypatch, source).values
-
-
-@pytest.mark.parametrize("source", ["scheduled", "periodic"])
-def test_scheduled_and_periodic_runs_do_not(monkeypatch, source):
+@pytest.mark.parametrize("source", ["manual", "admin", "scheduled", "periodic"])
+def test_a_run_does_not_ask_for_a_snapshot(monkeypatch, source):
     assert WANTED_KEY not in _enqueue(monkeypatch, source).values
-
-
-def test_a_failed_request_still_queues_the_run(monkeypatch):
-    class _Failing(_FakeRedis):
-        async def set(self, *args, **kwargs):
-            raise ConnectionError("redis busy")
-
-    redis = _enqueue(monkeypatch, "manual", redis=_Failing())
-    assert len(redis.pushed) == 1
 
 
 def test_worker_graph_rides_on_the_message_only_when_named(monkeypatch):

@@ -1,7 +1,7 @@
 """The GrapeRank worker reads the graph from a snapshot it rebuilds when asked
 (brainstorm_graperank_algorithm, `SnapshotBuilder`). The server asks on an
-interval and when a run should see recent changes; requests collapse into one
-build. The key names are the worker's."""
+interval only: a run does not wait for a build, so asking per run would only add
+Neo4j load. The key names are the worker's."""
 
 import time
 
