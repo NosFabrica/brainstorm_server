@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query
 from nostr_sdk import Keys
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
@@ -41,6 +43,11 @@ async def get_brainstorm_pubkey_endpoint(
 )
 async def trigger_brainstorm_pubkey_graperank_endpoint(
     nostr_pubkey: str,
+    worker_graph: Literal["neo4j", "snapshot"] | None = Query(
+        None,
+        description="The graph the worker reads, for benches; "
+        "a snapshot that is not available fails the run",
+    ),
     db: AsyncDBSession = Depends(dependency=get_db),
 ) -> BrainstormPubkeyResponse:
     nsec_obj = await select_brainstorm_nsec_by_pubkey_on_db(db, pubkey=nostr_pubkey)
@@ -57,6 +64,7 @@ async def trigger_brainstorm_pubkey_graperank_endpoint(
         pubkey=nostr_pubkey,
         nsec_exists=True,
         trigger_source=TriggerSource.ADMIN.value,
+        worker_graph=worker_graph,
     )
 
     return BrainstormPubkeyResponse(

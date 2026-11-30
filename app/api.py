@@ -24,6 +24,7 @@ from app.cronjobs.fail_stale_ongoing_brainstorm_requests import (
 )
 from app.cronjobs.periodic_graperank_trigger import periodic_graperank_trigger_cronjob
 from app.cronjobs.retry_compromised_zeroing import retry_compromised_zeroing_cronjob
+from app.cronjobs.graph_snapshot_refresh import graph_snapshot_refresh_cronjob
 from app.cronjobs.scheduler import scheduler_cronjob
 from app.cronjobs.user_id_check import user_id_check_cronjob
 from app.message_queue_tasks.backfill_redis_relationships import (
@@ -135,6 +136,7 @@ async def lifespan(app: FastAPI):
     )
     background.start("periodic GrapeRank cronjob", periodic_graperank_trigger_cronjob())
     background.start("scheduler", scheduler_cronjob())
+    background.start("graph snapshot refresh cronjob", graph_snapshot_refresh_cronjob())
     billing_sync_task = background.start("billing sync cronjob", billing_sync_cronjob())
     support_diagnostics_task = background.start(
         "support diagnostics cronjob", expire_support_diagnostics_cronjob()

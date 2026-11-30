@@ -55,7 +55,7 @@ def _enqueue(monkeypatch, designated, compromised=frozenset()):
         "app.services.scheduler_lanes.select_compromised_pubkeys_on_db",
         AsyncMock(return_value=set(compromised)),
     )
-    redis = SimpleNamespace(rpush=AsyncMock())
+    redis = SimpleNamespace(rpush=AsyncMock(), set=AsyncMock())
     monkeypatch.setattr("app.services.scheduler_lanes.redis_client", redis)
     instance = SimpleNamespace(
         model_dump=lambda mode=None: {"private_id": 7, "parameters": OBSERVER},
