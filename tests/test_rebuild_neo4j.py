@@ -140,14 +140,39 @@ _WRITES = re.compile(r"\b(SET|CREATE|MERGE|DELETE|REMOVE|DROP)\b")
 
 def test_the_export_reads_only():
     """Only `schema --apply` writes, and it runs statements read from the source."""
-    for name in ("_NODES", "_RELATIONSHIPS", "_DEGREES"):
+    for name in ("_RELATIONSHIPS", "_DEGREES"):
         assert not _WRITES.search(getattr(mod, name)), name
+    assert not _WRITES.search(
+        mod.nodes_query(sorted(mod.KEPT_USER_KEYS), sorted(mod.KEPT_LABELS))
+    )
     for fn in (mod.inventory, mod._counts, mod._schema, mod.export, mod.check):
         for cypher in re.findall(
             r'"((?:MATCH|CALL|SHOW)[^"]*)"', inspect.getsource(fn)
         ):
             assert not _WRITES.search(cypher), cypher
     assert "execute_write" not in inspect.getsource(mod)
+
+
+def test_a_user_node_is_read_by_property_name_not_as_a_whole_map():
+    """Its whole map would decode every score on the node."""
+    cypher = mod.nodes_query(["pubkey", "user_id", "nip05_status"], ["NostrUser"])
+    for key in ("pubkey", "user_id", "nip05_status"):
+        assert f"n.`{key}`" in cypher
+    assert "properties(n)" not in cypher and "keys(n)" not in cypher
+    assert "n.`lnurl`" not in cypher
+
+
+def test_a_label_that_keeps_every_property_is_read_whole_only_where_it_exists():
+    assert "GraphStreamerState" not in mod.nodes_query(["pubkey"], ["NostrUser"])
+    cypher = mod.nodes_query(["pubkey"], ["NostrUser", "GraphStreamerState"])
+    assert "WHEN n:GraphStreamerState THEN [k IN keys(n)" in cypher
+
+
+def test_only_kept_keys_go_into_the_node_query():
+    with pytest.raises(mod.Stop):
+        mod.nodes_query(["pubkey", "influence_" + OBS], ["NostrUser"])
+    with pytest.raises(mod.Stop):
+        mod.nodes_query(["pubkey`] RETURN 1 //"], ["NostrUser"])
 
 
 def test_no_cypher_alias_is_a_float_literal():

@@ -60,16 +60,29 @@ DROPPED_PREFIXES = ("influence_", "hops_", "trusted_followers_", "trusted_report
 ARRAY_DELIMITER = ";"
 SAMPLE_SIZE = 500
 
-_IS_DROPPED = "(" + " OR ".join(f"k STARTS WITH '{p}'" for p in DROPPED_PREFIXES) + ")"
-# One read of each node's property map; the scores are filtered out in the
-# database, so they never cross the wire.
-_NODES = f"""
+
+def nodes_query(user_keys: list[str], labels: list[str]) -> str:
+    """One page of nodes with the properties they keep. A user node's are read by
+    name: asking for its whole property map decodes every score on it, which on
+    a node with hundreds of them costs far more than everything it keeps.
+    `labels` are the ones the graph has: a label it lacks is warned about on
+    every read."""
+    for key in user_keys:
+        if key not in KEPT_USER_KEYS:
+            raise Stop(f"not a kept user key: {key!r}")
+    named = "[" + ", ".join(f"['{key}', n.`{key}`]" for key in sorted(user_keys)) + "]"
+    whole = sorted(KEEP_ALL_KEYS_ON & set(labels))
+    if whole:
+        keeps_all = " OR ".join(f"n:{label}" for label in whole)
+        named = (
+            f"CASE WHEN {keeps_all} THEN [k IN keys(n) | [k, n[k]]] ELSE {named} END"
+        )
+    return f"""
 MATCH (n) WHERE id(n) IN range($lo, $hi - 1)
-WITH n, properties(n) AS p
-RETURN id(n) AS id, labels(n) AS labels,
-       [k IN keys(p) WHERE NOT {_IS_DROPPED} | [k, p[k]]] AS kept,
-       size([k IN keys(p) WHERE {_IS_DROPPED}]) AS dropped
+RETURN id(n) AS id, labels(n) AS labels, {named} AS kept
 """
+
+
 _RELATIONSHIPS = """
 MATCH (a) WHERE id(a) IN range($lo, $hi - 1)
 MATCH (a)-[r]->(b)
@@ -346,64 +359,82 @@ async def _schema(session) -> dict:
     }
 
 
-async def export(session, out: Path, page: int, log=print) -> dict:
-    out.mkdir(parents=True, exist_ok=True)
-    unknown = unknown_in(await inventory(session))
-    if unknown:
-        raise Stop(f"not on the keep lists: {unknown}")
+async def _page(open_session, nodes_cypher: str, lo: int, hi: int):
+    async with open_session() as session:
+        return (
+            await _read(session, nodes_cypher, lo=lo, hi=hi),
+            await _read(session, _RELATIONSHIPS, lo=lo, hi=hi),
+        )
 
-    before = await _counts(session)
-    top = (await _read(session, "MATCH (n) RETURN coalesce(max(id(n)), -1) AS top"))[0][
-        "top"
-    ]
+
+async def export(open_session, out: Path, page: int, sessions: int, log=print) -> dict:
+    """`open_session()` gives a new session; pages are read on `sessions` of them
+    at once (the database runs one query on one core) and written in id order."""
+    out.mkdir(parents=True, exist_ok=True)
+    async with open_session() as session:
+        found = await inventory(session)
+        unknown = unknown_in(found)
+        if unknown:
+            raise Stop(f"not on the keep lists: {unknown}")
+        before = await _counts(session)
+        top = (
+            await _read(session, "MATCH (n) RETURN coalesce(max(id(n)), -1) AS top")
+        )[0]["top"]
+    nodes_cypher = nodes_query(found["property_keys_kept"], list(found["labels"]))
     nodes = Table(out / "nodes.csv", [":ID", ":LABEL"])
     rels = Table(out / "relationships.csv", [":START_ID", ":END_ID", ":TYPE"])
-    dropped_values = 0
     key_counts: Counter[str] = Counter()
     rel_key_counts: Counter[str] = Counter()
     samples: dict[str, dict] = {}
     other_nodes: list[dict] = []
     started = time.monotonic()
-    for lo in range(0, top + 1, page):
-        for row in await _read(session, _NODES, lo=lo, hi=lo + page):
-            props = {k: v for k, v in row["kept"]}
-            check_node(row["labels"], list(props))
-            nodes.add([row["id"], ARRAY_DELIMITER.join(sorted(row["labels"]))], props)
-            dropped_values += row["dropped"]
-            if "NostrUser" in row["labels"]:
-                key_counts.update(
-                    k for k, v in props.items() if v is not None and v != []
+    starts = list(range(0, top + 1, page))
+    for first in range(0, len(starts), sessions):
+        batch = starts[first : first + sessions]
+        pages = await asyncio.gather(
+            *(_page(open_session, nodes_cypher, lo, lo + page) for lo in batch)
+        )
+        for node_rows, rel_rows in pages:
+            for row in node_rows:
+                props = {k: v for k, v in row["kept"] if v is not None}
+                check_node(row["labels"], list(props))
+                nodes.add(
+                    [row["id"], ARRAY_DELIMITER.join(sorted(row["labels"]))], props
                 )
-                if (
-                    len(samples) < SAMPLE_SIZE
-                    and row["id"] % max(top // SAMPLE_SIZE, 1) == 0
-                ):
-                    samples[props["pubkey"]] = {"properties": props}
-            if "NostrUser" not in row["labels"]:
-                # Few (graph-streamer's state node): compared whole after the import.
-                other_nodes.append(
-                    {"labels": sorted(row["labels"]), "properties": props}
+                if "NostrUser" in row["labels"]:
+                    key_counts.update(k for k, v in props.items() if v != [])
+                    if (
+                        len(samples) < SAMPLE_SIZE
+                        and row["id"] % max(top // SAMPLE_SIZE, 1) == 0
+                    ):
+                        samples[props["pubkey"]] = {"properties": props}
+                if "NostrUser" not in row["labels"]:
+                    # Few (graph-streamer's state node): compared whole after the import.
+                    other_nodes.append(
+                        {"labels": sorted(row["labels"]), "properties": props}
+                    )
+            for row in rel_rows:
+                rels.add([row["start"], row["end"], row["type"]], row["props"])
+                rel_key_counts.update(
+                    f"{row['type']}.{k}"
+                    for k, v in row["props"].items()
+                    if v is not None and v != []
                 )
-        for row in await _read(session, _RELATIONSHIPS, lo=lo, hi=lo + page):
-            rels.add([row["start"], row["end"], row["type"]], row["props"])
-            rel_key_counts.update(
-                f"{row['type']}.{k}"
-                for k, v in row["props"].items()
-                if v is not None and v != []
-            )
-        done = min(lo + page, top + 1)
+        done = min(batch[-1] + page, top + 1)
         rate = done / max(time.monotonic() - started, 1e-9)
         log(f"  node ids up to {done} of {top + 1}, {rate:.0f}/s")
 
-    for row in await _read(
-        session, _DEGREES, pubkeys=list(samples), types=sorted(KEPT_RELATIONSHIPS)
-    ):
-        samples[row["pubkey"]]["out"] = row["out_degrees"]
-        samples[row["pubkey"]]["in"] = row["in_degrees"]
+    async with open_session() as session:
+        for row in await _read(
+            session, _DEGREES, pubkeys=list(samples), types=sorted(KEPT_RELATIONSHIPS)
+        ):
+            samples[row["pubkey"]]["out"] = row["out_degrees"]
+            samples[row["pubkey"]]["in"] = row["in_degrees"]
+        after = await _counts(session)
+        schema = await _schema(session)
 
     nodes.finish([":ID", ":LABEL"])
     rels.finish([":START_ID", ":END_ID", ":TYPE"])
-    after = await _counts(session)
     if after != before or sum(before["nodes_by_labels"].values()) != nodes.rows:
         raise Stop(
             "the graph changed during the export (or rows were missed): stop every"
@@ -420,9 +451,8 @@ async def export(session, out: Path, page: int, log=print) -> dict:
         "other_nodes": sorted(
             other_nodes, key=lambda n: json.dumps(n, default=_json, sort_keys=True)
         ),
-        "dropped_values": dropped_values,
         "empty_arrays_not_carried": nodes.empty_arrays + rels.empty_arrays,
-        "schema": await _schema(session),
+        "schema": schema,
         "samples": samples,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=_json))
@@ -557,6 +587,7 @@ async def main() -> int:
     exp = sub.add_parser("export")
     exp.add_argument("--out", required=True, type=Path)
     exp.add_argument("--page", type=int, default=5000, help="node ids per read")
+    exp.add_argument("--sessions", type=int, default=8, help="pages read at once")
     sch = sub.add_parser("schema")
     sch.add_argument("--dir", required=True, type=Path)
     sch.add_argument("--apply", action="store_true")
@@ -564,30 +595,30 @@ async def main() -> int:
     chk.add_argument("--dir", required=True, type=Path)
     args = ap.parse_args()
 
+    def open_session():
+        # id() is deprecated in Neo4j 5 and warned about on every page read.
+        return neo4j_driver.session(
+            notifications_disabled_classifications=["DEPRECATION"]
+        )
+
     started = time.monotonic()
     try:
-        # id() is deprecated in Neo4j 5 and warned about on every page read.
-        async with neo4j_driver.session(
-            notifications_disabled_classifications=["DEPRECATION"]
-        ) as session:
+        if args.command == "export":
+            summary = await export(open_session, args.out, args.page, args.sessions)
+            print(f"nodes: {summary['nodes_by_labels']}")
+            print(f"relationships: {summary['relationships_by_type']}")
+            print(f"schema left behind: {summary['schema']['left_behind']}")
+            print(f"empty arrays not carried: {summary['empty_arrays_not_carried']}")
+            print(f"written to {args.out} in {time.monotonic() - started:.1f}s")
+            print(f"next: {(args.out / 'import-command.txt').read_text().strip()}")
+            return 0
+        async with open_session() as session:
             if args.command == "inventory":
                 found = await inventory(session)
                 print(json.dumps(found, indent=1))
                 unknown = unknown_in(found)
                 if unknown:
                     raise Stop(f"not on the keep lists: {unknown}")
-                return 0
-            if args.command == "export":
-                summary = await export(session, args.out, args.page)
-                print(f"nodes: {summary['nodes_by_labels']}")
-                print(f"relationships: {summary['relationships_by_type']}")
-                print(f"score values left behind: {summary['dropped_values']}")
-                print(f"schema left behind: {summary['schema']['left_behind']}")
-                print(
-                    f"empty arrays not carried: {summary['empty_arrays_not_carried']}"
-                )
-                print(f"written to {args.out} in {time.monotonic() - started:.1f}s")
-                print(f"next: {(args.out / 'import-command.txt').read_text().strip()}")
                 return 0
             summary = json.loads((args.dir / "summary.json").read_text())
             if args.command == "schema":
