@@ -3,7 +3,7 @@ from typing import Literal
 from fastapi import HTTPException
 from fastapi_pagination import Page, Params
 from fastapi_pagination.api import set_page
-from fastapi_pagination.ext.sqlalchemy import paginate
+from fastapi_pagination.ext.sqlalchemy import apaginate
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -63,7 +63,7 @@ async def get_support_state(
     if support_included is None:
         support_included = await is_entitled_to_support(db, pubkey)
     with set_page(Page[SupportTicketItem]):
-        tickets = await paginate(
+        tickets = await apaginate(
             db,
             build_user_support_tickets_stmt(pubkey),
             params=params,
@@ -174,7 +174,7 @@ async def get_admin_support_tickets(
     """The queue. Rows carry the requester, so an admin knows who they are
     talking to before typing."""
     with set_page(Page[AdminSupportTicketItem]):
-        return await paginate(
+        return await apaginate(
             db,
             build_admin_support_tickets_stmt(status, category, pubkey),
             params=params,

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import paginate
+from fastapi_pagination.ext.sqlalchemy import apaginate
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
@@ -78,7 +78,7 @@ async def list_scheduling_users_endpoint(
     if policy is None:
         raise HTTPException(status_code=404, detail="Scheduling policy not found")
     stmt = build_scheduling_users_stmt(scheduling_id, include_null=policy.is_default)
-    return await paginate(
+    return await apaginate(
         db,
         stmt,
         transformer=lambda rows: [
