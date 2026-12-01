@@ -18,6 +18,7 @@ signed claims that people belong to nothing. Relay failures are per-tag and
 never abort the run, and a tag whose publish failed keeps its slot marked
 current so the retraction pass cannot wipe the healthy list still on the relay.
 """
+
 from __future__ import annotations
 
 import json

@@ -20,6 +20,7 @@ relay/nostr deps. The operator produces the scan dump out-of-band, e.g.:
 and feeds it to `scripts/probe_relay_orphans.py`. The reap half (kind-5 over the
 orphan set) will reuse `parse_ta_scan` + `diff_published`.
 """
+
 import json
 from collections import defaultdict
 from typing import Iterable

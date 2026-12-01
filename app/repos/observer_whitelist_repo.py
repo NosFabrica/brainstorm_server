@@ -48,15 +48,13 @@ async def select_observer_whitelist_updated_at(
 # Compared as floats: against `numeric` the driver sends the threshold as the
 # float's exact decimal expansion (0.02 becomes 0.0200000000000000004...), which
 # left out everyone sitting exactly on it.
-_WHITELISTED_PUBKEYS_SQL = text(
-    """
+_WHITELISTED_PUBKEYS_SQL = text("""
     SELECT e.key
     FROM observerwhitelist w,
          jsonb_each_text(w.scores) AS e(key, value)
     WHERE w.observer_pubkey = :pubkey
       AND e.value::double precision >= CAST(:threshold AS double precision)
-    """
-)
+    """)
 
 
 async def select_whitelisted_pubkeys_of_observer(

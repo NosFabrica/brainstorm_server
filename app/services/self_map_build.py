@@ -29,6 +29,7 @@ Score metric keys (`<kind>:<metric>`) and Concept keys (`39998`, `39999`,
 `39998:<d>`, `39999:<d>`). Any other key shape is *unchecked*: never claimed,
 and as a duty it keeps a broader self-entry from winning it.
 """
+
 from __future__ import annotations
 
 import functools

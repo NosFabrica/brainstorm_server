@@ -89,9 +89,13 @@ async def _connections_from_scorecards(
     rows = [(record["id"], record["pubkey"]) async for record in result]
     scored = await scores_by_id(observer, [uid for uid, _ in rows if uid is not None])
     return [
-        UserConnection(pubkey=pk, influence=None)
-        if uid is None
-        else UserConnection(pubkey=scored[uid][0], influence=scored[uid][1].influence)
+        (
+            UserConnection(pubkey=pk, influence=None)
+            if uid is None
+            else UserConnection(
+                pubkey=scored[uid][0], influence=scored[uid][1].influence
+            )
+        )
         for uid, pk in rows
     ]
 
@@ -1216,14 +1220,12 @@ async def get_all_section_stats(
                 for tier, predicate in _TIER_PREDICATES.items()
             ),
         ]
-        blocks.append(
-            f"""
+        blocks.append(f"""
         CALL (user) {{
             MATCH {pattern}
             {_bind_score()}
             RETURN {", ".join(counts)}
-        }}"""
-        )
+        }}""")
         return_fields.extend(
             f"{name}_{suffix}" for suffix in ("total", "verified", *_TIER_PREDICATES)
         )
@@ -1536,9 +1538,11 @@ async def get_top_inbound_by_influence(
         record = await result.single()
         rows, _ = await page_of_members(
             observer_pubkey,
-            Members(record["ids"], record["no_id"], {})
-            if record
-            else Members([], [], {}),
+            (
+                Members(record["ids"], record["no_id"], {})
+                if record
+                else Members([], [], {})
+            ),
             verified_line=0.0,
             order="desc",
             limit=int(limit),
@@ -2064,13 +2068,11 @@ async def count_nodes_without_user_id(session) -> tuple[int, int]:
     """(nodes that should have a `user_id` and do not, nodes that cannot have one
     because their pubkey is not 64-char lowercase hex). Reads `user_id` on every
     node, `pubkey` only on those without one."""
-    result = await session.run(
-        """
+    result = await session.run("""
         MATCH (u:NostrUser) WHERE u.user_id IS NULL
         WITH u.pubkey IS NOT NULL AND u.pubkey =~ '[0-9a-f]{64}' AS well_formed
         RETURN sum(CASE WHEN well_formed THEN 1 ELSE 0 END) AS missing,
                sum(CASE WHEN well_formed THEN 0 ELSE 1 END) AS malformed
-        """
-    )
+        """)
     record = await result.single()
     return record["missing"], record["malformed"]
