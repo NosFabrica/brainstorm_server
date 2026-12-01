@@ -2,7 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import paginate
+from fastapi_pagination.ext.sqlalchemy import apaginate
 from nostr_sdk import Keys
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
@@ -77,7 +77,7 @@ async def get_recent_users_endpoint(
     )
     default = await get_default_scheduling_on_db(db)
     default_name = default.name if default else ""
-    return await paginate(
+    return await apaginate(
         db,
         stmt,
         transformer=lambda rows: [_row_to_user_item(r, default_name) for r in rows],
@@ -198,7 +198,7 @@ async def get_user_history_endpoint(
     stmt = build_recent_brainstorm_requests_stmt(
         pubkey=pubkey, status=status, algorithm=algorithm, days=days
     )
-    return await paginate(
+    return await apaginate(
         db,
         stmt,
         transformer=lambda rows: [
