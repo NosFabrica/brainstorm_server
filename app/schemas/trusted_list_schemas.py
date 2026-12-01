@@ -1,4 +1,5 @@
 """Request/response shapes for the admin Trusted List trigger."""
+
 from pydantic import BaseModel
 
 

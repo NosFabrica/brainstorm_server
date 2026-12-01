@@ -5,6 +5,7 @@ Neo4j has no migration tool here. The schema is declared once, below, and
 constraint or index already exists. It runs when the ingest consumer starts, so
 a rebuilt or restored store gets its schema back without a manual step.
 """
+
 from dataclasses import dataclass
 
 from neo4j import AsyncSession as AsyncNeoSession

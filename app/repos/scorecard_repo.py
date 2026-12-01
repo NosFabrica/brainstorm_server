@@ -3,6 +3,7 @@
 Callers pass pubkeys; the statements translate them through `nostr_user`. Every
 function takes the caller's session, so a run's writes commit together.
 """
+
 from collections.abc import Iterable
 from itertools import islice
 from typing import NamedTuple
@@ -67,25 +68,18 @@ async def set_observer_scores_on_db(
     await _copy(
         db, "score_in", ["pubkey", "influence", "hops", "verified_followers"], rows
     )
-    missing = (
-        await db.execute(
-            text(
-                """
+    missing = (await db.execute(text("""
                 SELECT count(*), (array_agg(i.pubkey))[1:5]
                 FROM score_in i
                 WHERE NOT EXISTS (SELECT 1 FROM nostr_user u WHERE u.pubkey = i.pubkey)
-                """
-            )
-        )
-    ).one()
+                """))).one()
     if missing[0]:
         raise MissingUserIds(
             f"{missing[0]} scored pubkeys have no user id: {missing[1]}"
         )
     # Unchanged rows are skipped, so they leave no dead tuple behind.
     changed = await db.execute(
-        text(
-            """
+        text("""
             WITH written AS (
                 INSERT INTO scorecard AS s
                     (observer_id, observee_id, influence, hops, verified_followers)
@@ -101,8 +95,7 @@ async def set_observer_scores_on_db(
                 RETURNING 1
             )
             SELECT count(*) FROM written
-            """
-        ),
+            """),
         {"observer": observer_id},
     )
     return changed.scalar_one()
@@ -116,8 +109,7 @@ async def clear_observer_scores_on_db(
     if not wanted:
         return 0
     deleted = await db.execute(
-        text(
-            """
+        text("""
             WITH gone AS (
                 DELETE FROM scorecard s USING nostr_user u
                 WHERE s.observer_id = :observer AND u.id = s.observee_id
@@ -125,8 +117,7 @@ async def clear_observer_scores_on_db(
                 RETURNING 1
             )
             SELECT count(*) FROM gone
-            """
-        ).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT))),
+            """).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT))),
         {"observer": observer_id, "pubkeys": wanted},
     )
     return deleted.scalar_one()
@@ -151,8 +142,7 @@ async def clear_unreached_scores_on_db(
     )
     await db.execute(text("ANALYZE reached_id"))
     deleted = await db.execute(
-        text(
-            """
+        text("""
             WITH gone AS (
                 DELETE FROM scorecard s
                 WHERE s.observer_id = :observer AND NOT EXISTS (
@@ -161,8 +151,7 @@ async def clear_unreached_scores_on_db(
                 RETURNING 1
             )
             SELECT count(*) FROM gone
-            """
-        ),
+            """),
         {"observer": observer_id},
     )
     return deleted.scalar_one()
@@ -250,14 +239,12 @@ async def scores_by_pubkey(observer: str, pubkeys: Iterable[str]) -> dict[str, S
         return {}
     async with scorecard_session() as db:
         rows = await db.execute(
-            text(
-                f"""
+            text(f"""
                 SELECT u.pubkey, s.influence, s.hops, s.verified_followers
                 FROM nostr_user u
                 JOIN scorecard s ON s.observee_id = u.id AND s.observer_id = {_OBSERVER_ID}
                 WHERE u.pubkey = ANY(:pubkeys)
-                """
-            ).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT))),
+                """).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT))),
             {"observer": observer, "pubkeys": wanted},
         )
         return {row[0]: Score(row[1], row[2], row[3]) for row in rows}
@@ -273,15 +260,13 @@ async def scores_by_id(
         return {}
     async with scorecard_session() as db:
         rows = await db.execute(
-            text(
-                f"""
+            text(f"""
                 SELECT u.id, u.pubkey, s.influence, s.hops, s.verified_followers
                 FROM nostr_user u
                 LEFT JOIN scorecard s
                     ON s.observee_id = u.id AND s.observer_id = {_OBSERVER_ID}
                 WHERE u.id = ANY(:ids)
-                """
-            ).bindparams(bindparam("ids", type_=ARRAY(INTEGER))),
+                """).bindparams(bindparam("ids", type_=ARRAY(INTEGER))),
             {"observer": observer, "ids": wanted},
         )
         found = {row[0]: (row[1], Score(row[2], row[3], row[4])) for row in rows}
@@ -315,13 +300,11 @@ async def ids_above(observer: str, user_ids: Iterable[int], cutoff: float) -> se
         return set()
     async with scorecard_session() as db:
         rows = await db.execute(
-            text(
-                f"""
+            text(f"""
                 SELECT s.observee_id FROM scorecard s
                 WHERE s.observer_id = {_OBSERVER_ID}
                     AND s.observee_id = ANY(:ids) AND s.influence > :cutoff
-                """
-            ).bindparams(bindparam("ids", type_=ARRAY(INTEGER))),
+                """).bindparams(bindparam("ids", type_=ARRAY(INTEGER))),
             {"observer": observer, "ids": wanted, "cutoff": cutoff},
         )
         return {row[0] for row in rows}
@@ -332,13 +315,11 @@ async def observees_at_or_above(observer: str, floor: float) -> list[tuple[str, 
     one indexed range over the Observer's rows."""
     async with scorecard_session() as db:
         rows = await db.execute(
-            text(
-                f"""
+            text(f"""
                 SELECT u.pubkey, s.influence
                 FROM scorecard s JOIN nostr_user u ON u.id = s.observee_id
                 WHERE s.observer_id = {_OBSERVER_ID} AND s.influence >= :floor
-                """
-            ),
+                """),
             {"observer": observer, "floor": floor},
         )
         return [(row[0], row[1]) for row in rows]
@@ -468,8 +449,7 @@ async def page_of_members(
     direction = "DESC" if descending else "ASC"
     async with scorecard_session() as db:
         result = await db.execute(
-            text(
-                f"""
+            text(f"""
                 WITH {_MEMBERS_SQL}, matching AS (
                     SELECT * FROM tiered WHERE {" AND ".join(filters)}
                 ), page AS (
@@ -485,8 +465,7 @@ async def page_of_members(
                 ) c
                 LEFT JOIN page p ON true
                 ORDER BY p.sort_inf {direction}, p.pubkey ASC
-                """
-            ),
+                """),
             params,
         )
         rows = result.all()
@@ -512,8 +491,7 @@ async def count_members(
     )
     async with scorecard_session() as db:
         result = await db.execute(
-            text(
-                f"""
+            text(f"""
                 WITH {_MEMBERS_SQL}
                 SELECT t.section, (SELECT count(*) FROM known) AS joined, count(*),
                     count(*) FILTER (WHERE t.influence > c.cutoff), {tier_counts}
@@ -521,8 +499,7 @@ async def count_members(
                 JOIN unnest(CAST(:cutoffs AS double precision[])) WITH ORDINALITY
                     AS c(cutoff, n) ON c.n = t.section + 1
                 GROUP BY t.section
-                """
-            ),
+                """),
             params,
         )
         rows = {row[0]: row for row in result}

@@ -65,9 +65,9 @@ _EXTENSION_TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:(?!//)")
 # GrapeRank runs, and the relay serves every caller from two NIP-FE slots.
 CACHE_SECONDS = 300
 _CACHE_ENTRIES = 1024
-_cache: OrderedDict[
-    tuple[str, str, int], tuple[float, list[RankResult]]
-] = OrderedDict()
+_cache: OrderedDict[tuple[str, str, int], tuple[float, list[RankResult]]] = (
+    OrderedDict()
+)
 
 
 def _topic_terms(topic: str | None) -> str:

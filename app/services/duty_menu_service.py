@@ -16,6 +16,7 @@ its public URL, as scores are), and every relay an earlier version's rows
 named. Signing and sending are `assistant_publish`'s, shared with the Treasure
 Map.
 """
+
 from __future__ import annotations
 
 import time

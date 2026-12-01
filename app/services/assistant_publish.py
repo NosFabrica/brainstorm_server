@@ -15,6 +15,7 @@ The Assistant's Dictionary (`assistant_dictionary_service`) reads and signs its
 concept copies its own way (ADR assistant-dictionary/0001 D3, D5), and sends
 them through `connect_targets`, `send_event` and `relay_report`.
 """
+
 from __future__ import annotations
 
 import asyncio

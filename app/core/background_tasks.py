@@ -5,6 +5,7 @@ API keeps answering, and a task nobody awaits ends without a log line. Here its
 end is logged with the traceback and the process is stopped, so the pod
 restarts with every task running again.
 """
+
 import asyncio
 import os
 import signal

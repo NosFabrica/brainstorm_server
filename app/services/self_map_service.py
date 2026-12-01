@@ -31,6 +31,7 @@ counts only when that Map asks the Assistant for Scores. Turning off reads
 neither, so it takes about 22 s at worst. A second press for the same
 Assistant is refused while one is under way.
 """
+
 from __future__ import annotations
 
 import asyncio

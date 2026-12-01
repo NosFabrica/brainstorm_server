@@ -48,8 +48,7 @@ async def get_shortest_path_endpoint(
         le=50,
         description="Traversal depth cap. Unreachable within this bound → reachable=false.",
     ),
-    only: Literal["hops"]
-    | None = Query(
+    only: Literal["hops"] | None = Query(
         default=None,
         description=(
             "`hops`: answer `reachable`/`hops` only, from a single shortest path. "
