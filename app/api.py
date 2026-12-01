@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi_pagination import add_pagination
 
 from app.core.admin_whitelist import init_admin_whitelist
-from app.core.background_tasks import BackgroundTasks
+from app.core.background_tasks import BackgroundTasks, on_sigterm
 from app.core.billing_admin_whitelist import init_billing_admin_whitelist
 from app.core.config import settings
 from app.core.flash import aclose as flash_aclose
@@ -38,6 +38,7 @@ from app.message_queue_tasks.message_queue_consumer import (
     consume_strfry_plugin_messages,
     wait_until_graph_db_is_populated,
 )
+from app.message_queue_tasks.result_queue import stop_taking
 from app.neo4j_db.driver import test_neo4j_driver
 
 # recent_transferer kept for the commented-out spawn below.
@@ -58,6 +59,10 @@ from app.utils.auth.auth_util import warn_if_session_secret_short
 from app.utils.constants import DEPLOY_ENVIRONMENT_LOCAL
 
 logger = loggr.get_logger(__name__)
+
+# How long a stopping server waits for a result it has already taken. Keep it
+# below the deployment's termination grace period.
+RESULT_DRAIN_SECONDS = 150
 
 openapi_url = None
 docs_url = None
@@ -127,9 +132,12 @@ async def lifespan(app: FastAPI):
     # regular_update_task = asyncio.create_task(nostr_event_recent_transferer_cronjob())
 
     # Start the listener task
-    background.start("result consumer", consume_messages())
-    background.start("TA publish consumer", consume_nostr_upload_messages())
-    background.start("score write consumer", consume_neo4j_write_messages())
+    on_sigterm(stop_taking)
+    result_consumers = [
+        background.start("result consumer", consume_messages()),
+        background.start("TA publish consumer", consume_nostr_upload_messages()),
+        background.start("score write consumer", consume_neo4j_write_messages()),
+    ]
     background.start("job started consumer", consume_job_started_messages())
     background.start(
         "stale request cronjob", fail_stale_ongoing_brainstorm_requests_cronjob()
@@ -150,6 +158,10 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         # Graceful shutdown
+        # A result already taken is finished first: the next server has done
+        # its recovery and would not find it.
+        stop_taking()
+        await asyncio.wait(result_consumers, timeout=RESULT_DRAIN_SECONDS)
         background.cancel_all()
         await asyncio.gather(
             support_diagnostics_task, user_id_check_task, return_exceptions=True

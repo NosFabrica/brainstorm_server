@@ -24,6 +24,26 @@ def _stop_process() -> None:
     asyncio.get_running_loop().call_later(_EXIT_GRACE_SECONDS, os._exit, 1)
 
 
+def on_sigterm(callback: Callable[[], None]) -> None:
+    """Run `callback` when SIGTERM arrives, then whatever handled it before.
+
+    uvicorn's own handler waits for open connections before the lifespan
+    shutdown runs; this is for what must happen at the signal itself.
+    """
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def handler(signum, frame):
+        callback()
+        if callable(previous):
+            previous(signum, frame)
+
+    try:
+        signal.signal(signal.SIGTERM, handler)
+    except ValueError:
+        # Not the main thread (a test client): there is no signal to wait for.
+        pass
+
+
 class BackgroundTasks:
     def __init__(self, on_death: Callable[[], None] = _stop_process):
         self._on_death = on_death

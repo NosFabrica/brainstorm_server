@@ -1,4 +1,5 @@
 """A background task that ends is logged and stops the server, except at shutdown."""
+
 import asyncio
 
 import pytest
@@ -88,3 +89,21 @@ def test_a_task_that_returns_is_not_a_death():
         await background.start("billing sync cronjob", switched_off())
 
     assert _run(scenario) == []
+
+
+def test_sigterm_runs_the_callback_then_the_handler_before_it(monkeypatch):
+    import signal
+
+    order: list[str] = []
+    installed = {}
+    monkeypatch.setattr(
+        signal, "getsignal", lambda sig: lambda signum, frame: order.append("before")
+    )
+    monkeypatch.setattr(
+        signal, "signal", lambda sig, handler: installed.update({sig: handler})
+    )
+
+    background_tasks.on_sigterm(lambda: order.append("callback"))
+    installed[signal.SIGTERM](signal.SIGTERM, None)
+
+    assert order == ["callback", "before"]
