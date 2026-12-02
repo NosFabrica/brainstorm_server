@@ -15,6 +15,7 @@ Raw websockets, as `designation_service.fetch_latest`, because nostr-sdk's
 per-relay fetch returns an empty list both for a relay that timed out and for
 one that sent `CLOSED`, so a quorum can't be counted with it.
 """
+
 from __future__ import annotations
 
 import asyncio

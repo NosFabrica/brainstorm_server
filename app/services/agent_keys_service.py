@@ -24,6 +24,7 @@ edit per Assistant at a time across every replica: a Redis lock
 Decrypted keys are never logged, never put in an error, and never returned but
 as the GET's ciphertext to the owner. Errors and logs name a tag by position.
 """
+
 from __future__ import annotations
 
 import secrets

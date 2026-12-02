@@ -9,6 +9,7 @@ A failure raises `Nip44Error`, whose message is fixed and never carries the
 plaintext, the ciphertext or nostr-sdk's own error text (`from None`, so the
 traceback doesn't either): the callers handle AI keys.
 """
+
 from __future__ import annotations
 
 from nostr_sdk import (  # type: ignore

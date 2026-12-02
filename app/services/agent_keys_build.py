@@ -8,6 +8,7 @@ understand); the server checks the shape and NIP-FA's URL rule before signing.
 Every error here is a fixed sentence naming a tag by position, never by value:
 the values are AI keys.
 """
+
 from __future__ import annotations
 
 import json
