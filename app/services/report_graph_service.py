@@ -4,6 +4,7 @@ Shared by all three report paths: live kind-1984 ingest, the whole-graph backfil
 (`scripts/backfill_user_reports.py`), and the live kind-5 recompute
 (`process_event_kind_5`). See app/services/CLAUDE.md.
 """
+
 from __future__ import annotations
 
 from collections import defaultdict

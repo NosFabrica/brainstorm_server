@@ -2,7 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import paginate
+from fastapi_pagination.ext.sqlalchemy import apaginate
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
@@ -30,7 +30,7 @@ async def get_activity_endpoint(
     stmt = build_recent_brainstorm_requests_stmt(
         pubkey=pubkey, status=status, algorithm=algorithm, days=days
     )
-    return await paginate(
+    return await apaginate(
         db,
         stmt,
         transformer=lambda rows: [

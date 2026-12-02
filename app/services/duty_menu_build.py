@@ -8,6 +8,7 @@ are its. Ports `buildMenuTags` and `isDutyMenu` from Tapestry's
 `src/lib/duty-menu/index.js`, which Brainstorm-UI's `lib/dutyMenu.ts` reads
 with, so the three agree on what counts as a menu.
 """
+
 from __future__ import annotations
 
 import re

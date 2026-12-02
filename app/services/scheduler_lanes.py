@@ -36,6 +36,7 @@ async def enqueue_calc_request(
     pubkey: str,
     trigger_source: str,
     designated_pubkeys: list[str] | None = None,
+    worker_graph: str | None = None,
 ) -> None:
     """Resolve the lane for this request and rpush it.
 
@@ -50,12 +51,14 @@ async def enqueue_calc_request(
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
     lane = resolve_scheduler_lane(trigger_source, scheduling)
     compromised = sorted(await select_compromised_pubkeys_on_db(db))
-    if designated_pubkeys or compromised:
+    if designated_pubkeys or compromised or worker_graph:
         payload = instance.model_dump(mode="json")
         if designated_pubkeys:
             payload["designated_pubkeys"] = designated_pubkeys
         if compromised:
             payload["compromised_pubkeys"] = compromised
+        if worker_graph:
+            payload["worker_graph"] = worker_graph
         message = json.dumps(payload)
     else:
         message = instance.model_dump_json()

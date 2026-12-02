@@ -3,6 +3,7 @@
 Failures return `None` ("unknown"), never `[]` ("no reports") — the caller
 reconciles by deletion, so collapsing the two would wipe live edges on a hiccup.
 """
+
 from __future__ import annotations
 
 import asyncio

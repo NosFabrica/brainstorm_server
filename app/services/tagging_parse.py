@@ -7,6 +7,7 @@ Wire contract (tapestry `protocols/drafts/tags.md`, and the deployed
 publishers): tag elements and taggings are BOTH kind 39999, distinguished
 only by which concept their `z` tag names.
 """
+
 from __future__ import annotations
 
 import json

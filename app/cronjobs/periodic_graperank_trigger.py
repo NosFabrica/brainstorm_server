@@ -9,9 +9,7 @@ from app.repos.brainstorm_nsec import (
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
     increment_runs_since_full_on_db,
 )
-from app.repos.brainstorm_request_repo import (
-    select_latest_non_waiting_brainstorm_request_on_db,
-)
+from app.repos.brainstorm_request_repo import select_latest_brainstorm_request_on_db
 from app.services.brainstorm_request_service import create_brainstorm_request
 from app.services.publish_drift import backstop_due
 from app.utils.datetimes import as_naive_utc, utc_now
@@ -61,6 +59,30 @@ async def _trigger_graperank(pubkey: str, reason: str) -> None:
     )
 
 
+async def _startup_catch_up(pubkey: str) -> None:
+    # If no run was created since the most recent aligned mark, trigger now.
+    # A run still waiting or ongoing counts.
+    now = utc_now()
+    previous_mark = _previous_aligned_mark(now)
+    async with db_session() as db:
+        latest = await select_latest_brainstorm_request_on_db(db, pubkey=pubkey)
+    latest_created = as_naive_utc(latest.created_at) if latest else None
+    latest_str = latest_created.isoformat() if latest_created else "none"
+    if latest_created is None or latest_created < previous_mark:
+        logger.info(
+            f"Periodic graperank cronjob: startup catch-up needed "
+            f"(previous_mark={previous_mark.isoformat()}, "
+            f"latest={latest_str})"
+        )
+        await _trigger_graperank(pubkey, reason="startup_catchup")
+    else:
+        logger.info(
+            f"Periodic graperank cronjob: startup catch-up not needed "
+            f"(latest={latest_str} >= "
+            f"previous_mark={previous_mark.isoformat()})"
+        )
+
+
 async def periodic_graperank_trigger_cronjob() -> None:
     pubkey = (settings.periodic_graperank_pubkey or "").strip()
     if not pubkey:
@@ -86,30 +108,8 @@ async def periodic_graperank_trigger_cronjob() -> None:
         f"every {PERIOD_HOURS}h, aligned to 00:00)"
     )
 
-    # Startup catch-up: if the latest non-waiting graperank was triggered before
-    # the most recent aligned mark, trigger now so we don't skip a window.
     try:
-        now = utc_now()
-        previous_mark = _previous_aligned_mark(now)
-        async with db_session() as db:
-            latest = await select_latest_non_waiting_brainstorm_request_on_db(
-                db, pubkey=pubkey
-            )
-        latest_created = as_naive_utc(latest.created_at) if latest else None
-        latest_str = latest_created.isoformat() if latest_created else "none"
-        if latest_created is None or latest_created < previous_mark:
-            logger.info(
-                f"Periodic graperank cronjob: startup catch-up needed "
-                f"(previous_mark={previous_mark.isoformat()}, "
-                f"latest_non_waiting={latest_str})"
-            )
-            await _trigger_graperank(pubkey, reason="startup_catchup")
-        else:
-            logger.info(
-                f"Periodic graperank cronjob: startup catch-up not needed "
-                f"(latest_non_waiting={latest_str} >= "
-                f"previous_mark={previous_mark.isoformat()})"
-            )
+        await _startup_catch_up(pubkey)
     except Exception as e:
         logger.error(f"Periodic graperank cronjob startup catch-up errored! {e}")
 

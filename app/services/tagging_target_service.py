@@ -19,6 +19,7 @@ hint that is not a public `wss://` host is never dialled (`usable_hint`).
 The resolution itself (`resolve_target`, `dlist_name`) is pure, over the facts
 the lookups return, so it is tested without a relay.
 """
+
 from __future__ import annotations
 
 import ipaddress

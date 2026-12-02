@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import paginate
+from fastapi_pagination.ext.sqlalchemy import apaginate
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.billing_admin_whitelist import get_billing_pubkeys
@@ -89,7 +89,7 @@ router = APIRouter()
 async def list_billing_subscriptions_endpoint(
     db: AsyncDBSession = Depends(dependency=get_db),
 ):
-    return await paginate(db, build_billing_subscriptions_stmt())
+    return await apaginate(db, build_billing_subscriptions_stmt())
 
 
 @router.get(

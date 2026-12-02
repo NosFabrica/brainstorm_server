@@ -10,6 +10,7 @@ Best-effort: a relay miss or error yields `[]` and the run proceeds without the
 override. Only public tags are read — entries the Observer encrypted into the
 content need the Observer's key, which this server does not hold.
 """
+
 from __future__ import annotations
 
 import asyncio

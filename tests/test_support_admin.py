@@ -134,7 +134,7 @@ def admin_client(client, session, monkeypatch):
 @pytest.fixture
 def paginate(monkeypatch):
     fake = AsyncMock(return_value=Page(items=[], total=0, page=1, size=50, pages=0))
-    monkeypatch.setattr("app.services.support_service.paginate", fake)
+    monkeypatch.setattr("app.services.support_service.apaginate", fake)
     return fake
 
 
