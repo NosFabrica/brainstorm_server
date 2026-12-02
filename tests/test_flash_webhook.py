@@ -33,6 +33,7 @@ from app.services.flash_webhook_service import (
     signature_matches,
     validate_flash_config,
 )
+from tests.route_table import routes_of
 
 SECRET = "whsec_test_secret"
 
@@ -182,7 +183,9 @@ def test_unknown_events_still_dedupe_on_identical_bytes():
     second = build_dedupe_key("subscription.mystery", {"subscriptionId": "s"}, raw)
 
     assert first == second
-    assert first != build_dedupe_key("subscription.mystery", {"subscriptionId": "s"}, b"other")
+    assert first != build_dedupe_key(
+        "subscription.mystery", {"subscriptionId": "s"}, b"other"
+    )
 
 
 def test_known_event_missing_its_discriminator_falls_back_to_body_hash():
@@ -257,7 +260,9 @@ def test_tampered_body_is_refused_and_stores_nothing(webhook_client, insert_even
     headers = _sign(_body())
 
     response = webhook_client.post(
-        "/webhooks/flash", content=_body(subscriptionId="somebody_elses"), headers=headers
+        "/webhooks/flash",
+        content=_body(subscriptionId="somebody_elses"),
+        headers=headers,
     )
 
     assert response.status_code == 401
@@ -300,7 +305,9 @@ def test_stale_delivery_is_refused_even_with_a_valid_signature(
     insert_event.assert_not_awaited()
 
 
-def test_a_recorded_delivery_is_handed_to_entitlement(webhook_client, insert_event, entitlement):
+def test_a_recorded_delivery_is_handed_to_entitlement(
+    webhook_client, insert_event, entitlement
+):
     raw = _body()
 
     webhook_client.post("/webhooks/flash", content=raw, headers=_sign(raw))
@@ -548,7 +555,7 @@ def test_webhook_route_is_mounted_when_payments_are_configured(monkeypatch):
 
     include_billing_routers(bare)
 
-    paths = [route.path for route in bare.routes]
+    paths = [route.path for route in routes_of(bare)]
     assert "/webhooks/flash" in paths
     # The operator surface is mounted by the same switch: a deployment with no
     # Flash account has no billing to look at.
@@ -626,9 +633,10 @@ def test_a_configured_base_url_starts_normally():
 def test_a_delivery_we_finished_is_marked_so_replay_skips_it(
     webhook_client, insert_event, entitlement, monkeypatch
 ):
-    from unittest.mock import AsyncMock as _AsyncMock
-    from app.services.billing_service import EntitlementReason
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock as _AsyncMock
+
+    from app.services.billing_service import EntitlementReason
 
     entitlement.return_value = SimpleNamespace(
         applied=True, reason=EntitlementReason.GRANTED
@@ -650,9 +658,10 @@ def test_a_delivery_that_settled_nothing_is_surfaced_not_marked_done(
 ):
     """An event naming nobody we know would otherwise be marked processed and
     disappear — the divergence report is where an operator finds it."""
-    from unittest.mock import AsyncMock as _AsyncMock
-    from app.services.billing_service import EntitlementReason
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock as _AsyncMock
+
+    from app.services.billing_service import EntitlementReason
 
     entitlement.return_value = SimpleNamespace(
         applied=False, reason=EntitlementReason.UNKNOWN_USER

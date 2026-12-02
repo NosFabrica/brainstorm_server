@@ -5,6 +5,7 @@ ADR `trusted-lists/0002` D6. Replaceability is enforced at write time, as in
 so an apply -> dispute flip replaces the stance and reads are plain selects.
 `tagging_repo` keeps tag elements and pubkey taggings.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

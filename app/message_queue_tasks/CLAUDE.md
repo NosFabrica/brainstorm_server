@@ -1,9 +1,9 @@
 # app/message_queue_tasks
 
 Redis-driven async consumers that run as long-lived background tasks (spawned
-in `app/api.py` lifespan). One module per queue / topic. The consumer functions
-loop forever (`while True: await blpop(...)`) so they're started with
-`asyncio.create_task` and cancelled in the lifespan teardown.
+in `app/api.py` lifespan with `background.start`). One module per queue / topic. The
+consumer functions loop until shutdown and are cancelled in the lifespan teardown; the
+result consumers stop first (see below).
 
 ## Queues + their consumers
 
@@ -23,6 +23,12 @@ payload (7d TTL only catches leaks). On start, `:processing` is requeued at the 
 consumer killed mid-handler retries; after `MAX_ATTEMPTS` the stage is marked `FAILURE`, as is a
 missing payload. Handler exceptions are not retried. Inline `result` messages (failure results)
 still work. **Assumes one consumer per queue** — recovery would steal a live replica's message.
+
+**Stopping.** On SIGTERM (`stop_taking`) the result consumers take nothing more; a message
+taken as the signal lands goes back to the head of its queue. The lifespan then waits up to
+`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand, because the replacing
+server has already run its start-up recovery and would not find it. That wait must stay below
+the deployment's `terminationGracePeriodSeconds`.
 
 ## process_strfry_event.py
 
@@ -130,7 +136,6 @@ user id raises `MissingUserIds`: the stage is marked `FAILURE` and nothing is wr
 
 ## Adding a new consumer
 
-1. Add an `async def consume_<topic>(): while True: msg = await ...; await handle(msg)` to `message_queue_consumer.py`.
-2. Add `<topic>_task = asyncio.create_task(consume_<topic>())` in `app/api.py` lifespan.
-3. Cancel it in the same lifespan's `finally:` block.
+1. Add an `async def consume_<topic>()` loop to `message_queue_consumer.py`. A result queue goes through `consume_result_queue`, which handles stop and recovery.
+2. Start it with `background.start(name, consume_<topic>())` in the `app/api.py` lifespan; `cancel_all` in the `finally:` block cancels it.
 4. Per-message handler goes in a new module under this directory if it's nontrivial.

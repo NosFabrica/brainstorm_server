@@ -15,18 +15,15 @@ def utc_now() -> datetime:
 
 
 @overload
-def as_naive_utc(dt: datetime) -> datetime:
-    ...
+def as_naive_utc(dt: datetime) -> datetime: ...
 
 
 @overload
-def as_naive_utc(dt: None) -> None:
-    ...
+def as_naive_utc(dt: None) -> None: ...
 
 
 @overload
-def as_naive_utc(dt: datetime | None) -> datetime | None:
-    ...
+def as_naive_utc(dt: datetime | None) -> datetime | None: ...
 
 
 def as_naive_utc(dt: datetime | None) -> datetime | None:

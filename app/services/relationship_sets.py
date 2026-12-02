@@ -6,6 +6,7 @@ members. With SCORES_IN_POSTGRES they name them by User id instead: the same
 prefixes, `followed_by:<id>` holding ids. Every reader and writer of those sets
 asks here, so the two never mix.
 """
+
 import re
 from collections.abc import Iterable
 

@@ -9,6 +9,7 @@ stands: it resumes only if its own naming is claimed again.
 `ingest:hold` stops every consumer, whatever naming, until an operator deletes
 it; nothing here ever clears it.
 """
+
 import asyncio
 
 from app.core.loggr import loggr

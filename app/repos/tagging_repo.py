@@ -4,6 +4,7 @@ Replaceability (latest-wins on the event's own `created_at`) is enforced HERE,
 at write time, so every read is a plain aggregate. See ADR
 `trusted-lists/0001` D2 for why this isn't a read-time dedupe pass.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

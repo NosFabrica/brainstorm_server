@@ -86,7 +86,7 @@ in `brainstorm_nsec.py` are the only safe entry points.
 ### `brainstorm_request_repo.py`
 
 - `create_brainstorm_request_on_db(db, algorithm, parameters, pubkey, graperank_preset_used, graperank_params) → BrainstormRequest`
-- `select_latest_brainstorm_request_on_db(db, pubkey) → BrainstormRequest | None` (+ `non_waiting`, `successful` variants)
+- `select_latest_brainstorm_request_on_db(db, pubkey) → BrainstormRequest | None` (+ `successful` variant)
 - Status mutators: `update_brainstorm_request_status_by_id_on_db`, `…_ta_status_by_id_on_db`, `…_internal_publication_status_by_id_on_db`, `update_brainstorm_request_result_by_id_on_db`
 - `fail_stale_in_pipeline_brainstorm_requests_on_db(db, stale_threshold) → list[int]` (reaped run ids; calc or TA publish non-terminal past the cutoff; used by the cronjob in `app/cronjobs/`). `update_brainstorm_request_result_by_id_on_db` only writes over a non-terminal calc status, so a reaped run can't be resurrected.
 - `compute_admin_stats_on_db(db) → dict` (queue_depth, scored_users, sp_adopters — single round-trip)
@@ -202,7 +202,7 @@ order. A changed cutoff therefore applies at read time, not at the Observer's ne
 | Add a new SQL table | Add the SQLAlchemy model in `app/db_models/`, run `alembic revision --autogenerate -m "…"`, then a new repo module here |
 | Add a query over an existing SQL table | New function in the matching `*_repo.py`. Pattern: `async def <verb>_<noun>_<by_what>_on_db(db, ...) → …` |
 | Add a new Cypher query | Append to `user_repo.py`. Parametrize with `$pubkey` etc., never f-string the values. Dynamic prop names go via `user[$key]`. |
-| Paginate a new list | SQL → `build_*_stmt` returning a `Select`, the router calls `paginate(db, stmt, …)`. Graph → cursor tuple pattern from `get_paginated_section_connections`. |
+| Paginate a new list | SQL → `build_*_stmt` returning a `Select`, the router calls `apaginate(db, stmt, …)`. Graph → cursor tuple pattern from `get_paginated_section_connections`. |
 | Audit changes to a config table | Mirror the `graperank_preset_history` pattern (history table + repo append + `change_type` + `changed_by`) |
 
 ## Gotchas
@@ -211,7 +211,7 @@ order. A changed cutoff therefore applies at read time, not at the Observer's ne
 - **Read a node's Influence once per row.** Every `node[$influence_key]` walks the node's whole property list, and a scored node carries thousands of properties. Bind it with `_bind_score` and use `_score(node)` afterwards; `tests/test_score_read_once.py` holds the tier fragments to that.
 - **Never alias a Cypher value as `inf`, `infinity` or `nan`.** They are float literals: `WITH x AS inf RETURN inf` returns Infinity on every row.
 - **`InvalidParameterError` on Cypher with dynamic property keys** means you string-interpolated when you should've parametrized — use `user[$key]`.
-- **`fastapi_pagination.paginate` requires a `Select`**, not a coroutine. Build the statement in the repo, hand the statement (not the result) to the router.
+- **`fastapi_pagination`'s `apaginate` requires a `Select`**, not a coroutine. Build the statement in the repo, hand the statement (not the result) to the router.
 
 ## `tagging_repo.py`
 

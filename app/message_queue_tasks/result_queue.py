@@ -6,6 +6,10 @@ still need it. Each consumer moves its message into `<queue>:processing` while
 handling it, so a consumer killed mid-handler gets the message back on restart.
 The payload is deleted when the last named queue releases it.
 
+A server that is stopping takes no more messages (`stop_taking`): the server
+replacing it has already done its recovery, so a message taken now and not
+finished would wait for the next server start.
+
 Assumes one consumer per queue: recovery requeues everything in `:processing`.
 """
 
@@ -24,8 +28,23 @@ ATTEMPTS_TTL_SECONDS = 7 * 24 * 60 * 60
 # once tripled the peak. Chunks keep each reply buffer small.
 READ_CHUNK_BYTES = 8 * 1024 * 1024
 
+# Short, so a consumer waiting on an empty queue notices `stop_taking` soon.
+TAKE_TIMEOUT_SECONDS = 5
+
 Handler = Callable[[dict], Awaitable[None]]
 OnLost = Callable[[dict, str], Awaitable[None]]
+
+
+_stopping = False
+
+
+def stop_taking() -> None:
+    global _stopping
+    _stopping = True
+
+
+def is_stopping() -> bool:
+    return _stopping
 
 
 def processing_list(queue: str) -> str:
@@ -118,7 +137,21 @@ async def consume_result_queue(
     redis_client, queue: str, handler: Handler, on_lost: OnLost
 ) -> None:
     await recover_in_flight(redis_client, queue)
-    while True:
-        raw = await redis_client.blmove(queue, processing_list(queue), 30)
-        if raw is not None:
-            await handle_one(redis_client, queue, raw, handler, on_lost)
+    while not _stopping:
+        raw = await redis_client.blmove(
+            queue, processing_list(queue), TAKE_TIMEOUT_SECONDS
+        )
+        if raw is None:
+            continue
+        if _stopping:
+            await _put_back(redis_client, queue, raw)
+            return
+        await handle_one(redis_client, queue, raw, handler, on_lost)
+
+
+async def _put_back(redis_client, queue: str, raw) -> None:
+    """Back to the head, in one transaction: never lost, never in both lists."""
+    async with redis_client.pipeline(transaction=True) as pipe:
+        pipe.lpush(queue, raw)
+        pipe.lrem(processing_list(queue), 1, raw)
+        await pipe.execute()

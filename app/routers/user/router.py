@@ -493,8 +493,7 @@ async def get_user_connections_endpoint(
     cursor: str | None = Query(default=None),
     jwt_data: Optional[JWTData] = Depends(verify_token_optional),
     order: str = Query(default="desc", pattern="^(asc|desc)$"),
-    tier: str
-    | None = Query(
+    tier: str | None = Query(
         default=None,
         pattern=(
             "^(high|medium_high|medium|medium_low"

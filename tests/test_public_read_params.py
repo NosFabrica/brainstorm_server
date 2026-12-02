@@ -11,6 +11,7 @@ Issue: .scratch/preset-verified-counts/issues/03-preset-drive-overview-connectio
 import pytest
 
 from app.api import app
+from tests.route_table import routes_of
 
 _READ_PATHS = [
     "/user/{pubkey}/overview",
@@ -20,7 +21,7 @@ _READ_PATHS = [
 
 
 def _query_params(path: str) -> set[str]:
-    for route in app.routes:
+    for route in routes_of(app):
         if getattr(route, "path", None) == path:
             return {
                 param.alias

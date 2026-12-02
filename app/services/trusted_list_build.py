@@ -5,6 +5,7 @@ No I/O. Ports tapestry's `applyDisputesFunction`
 `buildAndPublishTL` (src/api/trustedList/index.js:116), with the divergences
 recorded in ADR `trusted-lists/0001` D5.
 """
+
 from __future__ import annotations
 
 import hashlib

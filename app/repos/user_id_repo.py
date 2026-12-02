@@ -3,6 +3,7 @@
 Each call runs in its own committed transaction, so an id is durable before
 the caller writes it to Neo4j.
 """
+
 import re
 from typing import Iterable
 
@@ -15,8 +16,7 @@ _PUBKEY = re.compile(r"[0-9a-f]{64}")
 
 # Only missing pubkeys reach the INSERT, so a known one never draws from the
 # sequence. Sorted, so overlapping batches lock index entries in one order.
-_CREATE = text(
-    """
+_CREATE = text("""
     WITH input AS (
         SELECT DISTINCT pubkey FROM unnest(:pubkeys) AS t(pubkey)
     ), inserted AS (
@@ -30,8 +30,7 @@ _CREATE = text(
     SELECT id, pubkey FROM inserted
     UNION ALL
     SELECT u.id, u.pubkey FROM nostr_user u JOIN input i USING (pubkey)
-    """
-).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT)))
+    """).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT)))
 
 _READ = text(
     "SELECT id, pubkey FROM nostr_user WHERE pubkey = ANY(:pubkeys)"
@@ -91,14 +90,12 @@ async def all_user_ids() -> set[int]:
         return set((await db.execute(text("SELECT id FROM nostr_user"))).scalars())
 
 
-_RESTORE = text(
-    """
+_RESTORE = text("""
     INSERT INTO nostr_user (id, pubkey)
     SELECT * FROM unnest(:ids, :pubkeys)
     ON CONFLICT DO NOTHING
     RETURNING id
-    """
-).bindparams(
+    """).bindparams(
     bindparam("ids", type_=ARRAY(INTEGER)), bindparam("pubkeys", type_=ARRAY(TEXT))
 )
 
