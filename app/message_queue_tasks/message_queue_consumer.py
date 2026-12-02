@@ -18,7 +18,7 @@ from app.message_queue_tasks.ingest_gate import (
     may_ingest,
 )
 from app.message_queue_tasks.process_strfry_event import process_strfry_event
-from app.message_queue_tasks.result_queue import consume_result_queue
+from app.message_queue_tasks.result_queue import consume_result_queue, is_stopping
 from app.message_queue_tasks.set_brainstorm_request_as_ongoing import (
     process_job_started_message,
 )
@@ -190,7 +190,7 @@ async def process_message(message: dict):
 async def _consume_results(queue: str, handler, on_lost) -> None:
     logger.info(f"Connected to Redis. Waiting for messages on '{queue}'...")
 
-    while True:
+    while not is_stopping():
         redis_client = None
 
         try:
