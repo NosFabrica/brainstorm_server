@@ -6,11 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.admin_whitelist import get_whitelisted_pubkeys
 from app.core.config import settings
+from app.core.loggr import loggr
 from app.core.redis_db import redis_client
 from app.repos.brainstorm_nsec import (
     brainstorm_nsec_exists_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
 )
+from app.repos.user_id_repo import ids_for
 from app.schemas.schemas import AuthSuccessfulToken
 from app.services.session_service import current_session_version
 from app.utils.auth.auth_util import create_jwt_token
@@ -20,6 +22,8 @@ from app.utils.signed_event import Rejection, SignedEventRejected, verify_signed
 
 CHALLENGE_TTL = 300  # seconds
 LOGIN_KIND = 22242
+
+logger = loggr.get_logger(__name__)
 
 
 def _challenge_key(nonce: str) -> str:
@@ -50,6 +54,16 @@ async def generate_nostr_auth_challenge(pubkey: str) -> str:
     return challenge
 
 
+async def _ensure_user_id(pubkey: str) -> None:
+    # Best-effort: the follow-list write gives the id too.
+    if not settings.user_ids_enabled:
+        return
+    try:
+        await ids_for([pubkey], create=True)
+    except Exception:
+        logger.exception("Could not give %s a user id at login", pubkey)
+
+
 async def verify_nostr_auth_challenge(
     db: AsyncDBSession, request: Request, pubkey: str, raw_event: dict
 ) -> AuthSuccessfulToken:
@@ -75,6 +89,7 @@ async def verify_nostr_auth_challenge(
         await rate_limit_login_new_observer(request)
 
     await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, pubkey)
+    await _ensure_user_id(pubkey)
     return generate_authentication_token(
         pubkey, session_version=await current_session_version(db, pubkey)
     )
