@@ -14,17 +14,22 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
+from neo4j.exceptions import Neo4jError
 from nostr_sdk import PublicKey
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
 from app.core.loggr import loggr
 from app.core.search_relay import SearchRelayUnavailable
+from app.neo4j_db.query_timeout import is_transaction_timeout, neo4j_query_timeout
 from app.routers.open_ranking.availability import PovComputing
 from app.services.mcp_oauth_service import McpCaller
+from app.utils.datetimes import iso_utc_z
 from app.utils.observer import default_observer_pubkey
 
 logger = loggr.get_logger(__name__)
@@ -35,6 +40,9 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "brainstorm", "title": "Brainstorm", "version": "1.0.0"}
 TOOL_TIMEOUT_SECONDS = 40.0
+# Neo4j stops a tool's graph reads itself after this (ADR D20): under the tool
+# deadline, so the server, not only this process, gives up first.
+NEO4J_QUERY_TIMEOUT_SECONDS = 35.0
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -256,14 +264,22 @@ async def call_tool(
     if problem:
         return text_result(problem, is_error=True)
     given = {k: v for k, v in (args or {}).items() if v is not None}
+    too_long = text_result(
+        f"{name} took too long to answer; try again with a narrower question.",
+        is_error=True,
+    )
     try:
-        answer = await asyncio.wait_for(tool.run(given, ctx), TOOL_TIMEOUT_SECONDS)
+        with neo4j_query_timeout(NEO4J_QUERY_TIMEOUT_SECONDS):
+            answer = await asyncio.wait_for(tool.run(given, ctx), TOOL_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         logger.warning("mcp tool %s timed out grant_id=%s", name, ctx.caller.grant_id)
-        return text_result(
-            f"{name} took too long to answer; try again with a narrower question.",
-            is_error=True,
-        )
+        return too_long
+    except Neo4jError as e:
+        if not is_transaction_timeout(e):
+            logger.exception("mcp tool %s failed", name)
+            return text_result(error_text(e), is_error=True)
+        logger.warning("mcp tool %s: Neo4j stopped a read for its timeout", name)
+        return too_long
     except (ToolError, PovComputing, SearchRelayUnavailable, HTTPException) as e:
         if isinstance(e, HTTPException) and e.status_code >= 500:
             logger.warning("mcp tool %s failed: %s", name, e.status_code)
@@ -275,7 +291,42 @@ async def call_tool(
 
 
 def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), default=_json_default
+    )
+
+
+def _json_default(value: Any) -> Any:
+    """Every datetime in an answer is ISO-8601 UTC with Z, to the second (as
+    Connected apps'): naive is UTC by the columns' convention, an aware one
+    (production's timestamptz drift) is converted."""
+    if isinstance(value, datetime):
+        return iso_utc_z(value)
+    return str(value)
+
+
+def json_ready(model: BaseModel, **dump: Any) -> Any:
+    """A model as JSON, pydantic's own JSON form for everything but a field
+    that is a datetime, which is `iso_utc_z`'s: pydantic writes a naive one
+    without Z and an aware one with +00:00. A field with its own serializer
+    (a billing date Flash named as a day stays that day) keeps it."""
+    return _datetimes_as_utc(
+        model.model_dump(mode="python", **dump), model.model_dump(mode="json", **dump)
+    )
+
+
+def _datetimes_as_utc(python: Any, as_json: Any) -> Any:
+    if isinstance(python, datetime):
+        return iso_utc_z(python)
+    if isinstance(python, dict) and isinstance(as_json, dict):
+        return {k: _datetimes_as_utc(python.get(k), v) for k, v in as_json.items()}
+    if (
+        isinstance(python, (list, tuple))
+        and isinstance(as_json, list)
+        and len(python) == len(as_json)
+    ):
+        return [_datetimes_as_utc(p, j) for p, j in zip(python, as_json)]
+    return as_json
 
 
 # --- messages -----------------------------------------------------------------

@@ -86,7 +86,7 @@ from app.utils.auth.mcp_tokens import (
     decode_access_token,
     mint_access_token,
 )
-from app.utils.datetimes import as_naive_utc, utc_now
+from app.utils.datetimes import as_naive_utc, iso_utc_z, utc_now
 from app.utils.rate_limiting.rate_limiting import (
     validate_client_document_fetch_allowed,
     validate_mcp_refresh_allowed,
@@ -969,9 +969,7 @@ async def revoke(db: AsyncDBSession, token: str | None, client_id: str | None) -
 
 
 def _iso_datetime(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return as_naive_utc(value).replace(microsecond=0).isoformat() + "Z"
+    return None if value is None else iso_utc_z(value)
 
 
 def _connected_app(grant: McpGrant) -> dict[str, Any]:

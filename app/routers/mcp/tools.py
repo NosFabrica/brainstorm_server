@@ -26,7 +26,7 @@ from app.repos.brainstorm_nsec import (
     set_graperank_preset_by_pubkey_on_db,
 )
 from app.repos.brainstorm_request_repo import any_request_in_pipeline_for_pubkey_on_db
-from app.routers.mcp.protocol import Tool, ToolContext, ToolError, npub_of
+from app.routers.mcp.protocol import Tool, ToolContext, ToolError, json_ready, npub_of
 from app.routers.open_ranking.recommend import _topic_terms, trusted_merchants
 from app.services import graph_service, network_alerts_service
 from app.services.compromised_service import check_compromised
@@ -487,7 +487,7 @@ async def _my_preset(args: dict[str, Any], ctx: ToolContext) -> Any:
 
 async def _my_subscription(args: dict[str, Any], ctx: ToolContext) -> Any:
     view = await read_subscription_view(ctx.db, ctx.caller.pubkey)
-    return view.model_dump(mode="json")
+    return json_ready(view)
 
 
 # --- my_support -----------------------------------------------------------------
@@ -498,9 +498,9 @@ async def _my_support(args: dict[str, Any], ctx: ToolContext) -> Any:
     if "ticket" in args:
         thread = await get_thread(ctx.db, args["ticket"], pubkey=pubkey)
         return {
-            "ticket": thread.ticket.model_dump(mode="json"),
-            "messages": [m.model_dump(mode="json") for m in thread.messages],
-            "events": [e.model_dump(mode="json") for e in thread.events],
+            "ticket": json_ready(thread.ticket),
+            "messages": [json_ready(m) for m in thread.messages],
+            "events": [json_ready(e) for e in thread.events],
         }
     included = await is_entitled_to_support(ctx.db, pubkey)
     state = await get_support_state(
@@ -511,7 +511,7 @@ async def _my_support(args: dict[str, Any], ctx: ToolContext) -> Any:
     )
     return {
         "support_included": state.support_included,
-        "tickets": [t.model_dump(mode="json") for t in state.tickets.items],
+        "tickets": [json_ready(t) for t in state.tickets.items],
         "total_tickets": state.tickets.total,
         "note": f"Tickets are filed and answered at {settings.frontend_url}.",
     }
@@ -542,7 +542,7 @@ async def _my_assistant(args: dict[str, Any], ctx: ToolContext) -> Any:
             else "The Treasure Map couldn't be checked just now."
         )
     else:
-        answer["treasure_map"] = check.model_dump(mode="json", by_alias=True)
+        answer["treasure_map"] = json_ready(check, by_alias=True)
     return answer
 
 
