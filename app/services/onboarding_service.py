@@ -6,6 +6,8 @@ from neo4j.exceptions import TransientError
 from app.core.loggr import loggr
 from app.message_queue_tasks.process_strfry_event import process_event_kind_3
 from app.neo4j_db.driver import driver as neo4j_driver
+from app.services.compromised_authors import compromised_authors
+from app.services.graph_snapshot import request_graph_snapshot
 from app.utils.nostr import event_tags
 from app.utils.signed_event import Rejection, SignedEventRejected, verify_signed_event
 
@@ -52,6 +54,12 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
         status_code, detail = _REJECTIONS[exc.reason]
         raise HTTPException(status_code=status_code, detail=detail) from exc
 
+    if caller_pubkey in await compromised_authors():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account key is marked compromised",
+        )
+
     follow_count = sum(1 for tag in event_tags(event) if tag and tag[0] == "p")
     # Onboarding is additive-only: this endpoint seeds follows ahead of relay
     # sync. The reused kind-3 handler treats an empty list as "delete all
@@ -66,6 +74,10 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
         )
 
     await _write_follows_with_retry(signed_event)
+    try:
+        await request_graph_snapshot()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"snapshot request after follow list failed: {e!r}")
 
     return follow_count
 

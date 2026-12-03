@@ -26,7 +26,8 @@ from app.db_models import (
     TriggerSource,
 )
 from app.schemas.admin_sort import SortOrder, UsersSort
-from app.utils.datetimes import utc_now
+from app.schemas.error_codes import ErrorCode
+from app.utils.datetimes import as_naive_utc, utc_now
 
 logger = loggr.get_logger(__name__)
 
@@ -351,6 +352,29 @@ async def count_scheduled_publishing_inflight_on_db(db: AsyncDBSession) -> int:
     )
     result = await execute_db_statement(db, statement, __name__)
     return int(result.scalar_one())
+
+
+def counts_toward_limits_condition():
+    """False for a run that failed NO_ELIGIBLE_USERS: it counts toward no quota,
+    block or backoff."""
+    return ~and_(
+        BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+        func.coalesce(BrainstormRequest.error["code"].astext, "")
+        == ErrorCode.NO_ELIGIBLE_USERS.value,
+    )
+
+
+async def select_latest_blocking_manual_request_at_on_db(
+    db: AsyncDBSession, pubkey: str
+) -> datetime | None:
+    """created_at of the latest manual run that counts toward the trigger block."""
+    statement = select(func.max(BrainstormRequest.created_at)).where(
+        BrainstormRequest.pubkey == pubkey,
+        BrainstormRequest.trigger_source == TriggerSource.MANUAL.value,
+        counts_toward_limits_condition(),
+    )
+    result = await execute_db_statement(db, statement, __name__)
+    return as_naive_utc(result.scalar_one_or_none())
 
 
 async def count_successful_manual_runs_in_window_on_db(

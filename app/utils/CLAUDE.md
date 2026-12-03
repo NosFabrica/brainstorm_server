@@ -15,6 +15,7 @@ app/utils/
 │   └── nip98.py             # NIP-98 signed-event validation
 ├── bip39_english.txt        # Vendored BIP-39 wordlist used by assistant_nip05
 ├── encryption.py            # Fernet symmetric encryption for nsec storage
+├── nip44.py                 # NIP-44 v2 encrypt/decrypt through nostr-sdk; errors carry no text (pure)
 ├── neo4j_values.py          # safe_float / safe_int — inf/nan coercion on graph reads
 ├── nostr.py                 # Tiny Nostr helpers (constants, format conversions)
 ├── signed_event.py          # The one parse + kind + id/sig + author check for outside events (pure)
@@ -86,9 +87,14 @@ endpoints that need throttling beyond the per-user "frequent graperank request"
 check in `user_service.py`.
 
 - `RateLimitPolicy(key_prefix, limit, window_seconds)` — one named throttle.
-  `GRAPERANK_POLICY` (`"graperank"`, 3 / 1800s) is shared by `POST
-  /user/graperank` and `POST /user/followList`; `/shorturl` POST defines its own
-  (`"shorturl_create"`, 1 / 1s) in its router.
+  `GRAPERANK_POLICY` (`"graperank"`, 3 / 1800s) is `POST /user/graperank`'s,
+  counted in the handler only for a run it queues; every call first passes
+  `rate_limit_graperank_calls_per_ip` (`GRAPERANK_IP_RATE_LIMIT_PER_10_MINUTES`, 30 / 600s);
+  `/shorturl` POST defines its own (`"shorturl_create"`, 1 / 1s) in its router.
+  `POST /user/followList` has its own, apart from the calculation budget:
+  `validate_follow_list_allowed(pubkey)` per Observer
+  (`FOLLOW_LIST_OBSERVER_RATE_LIMIT_PER_10_MINUTES`, 20) and
+  `rate_limit_follow_list_per_ip` as a backstop (`..._IP_...`, 60), both / 600s.
 - `validate_rate_limit(ip, policy)` — the only per-IP limiter. Counter key is
   `rate_limit:<key_prefix>:<client_bucket(ip)>`; `client_bucket` folds IPv6 to
   its /64 (one host normally holds the whole prefix). Every 429 carries
@@ -136,7 +142,7 @@ not a per-IP limit. It is now `rate_limit:graperank:<real client ip>`.
 
 Two consequences, both intended: live counters were abandoned once on deploy, and
 the throttle changed from global to genuinely per-caller (a large capacity
-increase). `/user/graperank` and `/user/followList` still share the bucket.
+increase). `/user/followList` has had its own buckets since.
 
 Keyed by IP for the anonymous paths, by **pubkey** where the caller is
 authenticated and the cost is per-account: the billing refresh poll, the Flash

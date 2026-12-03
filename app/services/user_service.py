@@ -2,7 +2,7 @@ import asyncio
 import base64
 import binascii
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 
 from fastapi import HTTPException, status
@@ -33,6 +33,7 @@ from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.brainstorm_nsec import select_brainstorm_nsec_history_fields_on_db
 from app.repos.brainstorm_request_repo import (
     count_brainstorm_requests_with_priority_over_one_on_db,
+    select_latest_blocking_manual_request_at_on_db,
     select_latest_brainstorm_request_on_db,
 )
 from app.repos.observer_whitelist_repo import (
@@ -68,6 +69,7 @@ from app.services.brainstorm_request_service import (
 from app.services.compromised_authors import compromised_authors
 from app.services.relationship_sets import set_name
 from app.services.verified_cutoffs import VerifiedCutoffs
+from app.utils.datetimes import utc_now
 from app.utils.neo4j_values import safe_float
 
 MAX_PAGE_SIZE = 200
@@ -176,6 +178,19 @@ async def get_own_latest_graperank(
         brainstorm_request_db_obj=db_obj,
         how_many_others_with_priority=how_many_others_with_priority,
     )
+
+
+async def enforce_graperank_trigger_block(db: AsyncDBSession, pubkey: str) -> None:
+    if not settings.block_frequent_graperank_requests:
+        return
+    latest_at = await select_latest_blocking_manual_request_at_on_db(db, pubkey)
+    if latest_at and latest_at > utc_now() - timedelta(
+        minutes=settings.block_frequent_graperank_requests_minutes
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The last triggered Graperank was too recent",
+        )
 
 
 async def get_user_graph_data(

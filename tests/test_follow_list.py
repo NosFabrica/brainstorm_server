@@ -1,11 +1,30 @@
 """Fast, service-mocked tests for ``POST /user/followList``."""
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from neo4j.exceptions import TransientError
 from nostr_sdk import Keys
 
-from tests.conftest import signed_event, signed_kind3
+from app.core.config import settings
+from app.services.graph_snapshot import WANTED_KEY
+from app.utils.api_validators import verify_token
+from app.utils.auth.auth_models import JWTData
+from app.utils.rate_limiting.rate_limiting import (
+    GRAPERANK_POLICY,
+    rate_limit_graperank_calls_per_ip,
+    validate_rate_limit,
+)
+from tests.conftest import _Caller, signed_event, signed_kind3
+
+
+def _as(other: _Caller):
+    async def _verify(request: Request) -> None:
+        request.state.jwt_data = JWTData(nostr_pubkey=other.pubkey)
+
+    return _verify
 
 
 def test_valid_follow_list_returns_200_with_follow_count(
@@ -82,18 +101,108 @@ def test_author_mismatch_is_rejected_403(client, caller, mock_kind3_write):
     assert mock_kind3_write.await_count == 0
 
 
-def test_rate_limit_exceeded_returns_429(
-    client, caller, mock_kind3_write, mock_rate_limit
+def _follow_body(caller) -> dict:
+    return {
+        "signed_event": signed_kind3(
+            caller.keys, [Keys.generate().public_key().to_hex()]
+        )
+    }
+
+
+def test_observer_limit_returns_429_before_any_write(
+    client, caller, mock_kind3_write, monkeypatch
 ):
-    mock_rate_limit.side_effect = HTTPException(
-        status_code=429, detail="Too many requests"
+    monkeypatch.setattr(settings, "follow_list_observer_rate_limit_per_10_minutes", 2)
+
+    statuses = [
+        client.post("/user/followList", json=_follow_body(caller)).status_code
+        for _ in range(3)
+    ]
+
+    assert statuses == [200, 200, 429]
+    assert mock_kind3_write.await_count == 2
+
+
+def test_ip_backstop_spans_observers(client, caller, mock_kind3_write, monkeypatch):
+    monkeypatch.setattr(settings, "follow_list_ip_rate_limit_per_10_minutes", 2)
+    others = [_Caller() for _ in range(3)]
+
+    statuses = []
+    for other in others:
+        client.app.dependency_overrides[verify_token] = _as(other)
+        statuses.append(
+            client.post("/user/followList", json=_follow_body(other)).status_code
+        )
+
+    assert statuses == [200, 200, 429]
+
+
+def test_follow_changes_leave_the_calculation_budget(
+    client, caller, mock_kind3_write, monkeypatch
+):
+    monkeypatch.setattr(settings, "follow_list_observer_rate_limit_per_10_minutes", 2)
+    for _ in range(3):
+        client.post("/user/followList", json=_follow_body(caller))
+
+    for _ in range(GRAPERANK_POLICY.limit):
+        asyncio.run(validate_rate_limit("testclient", GRAPERANK_POLICY))
+
+
+def test_calculations_leave_the_follow_budget(client, caller, mock_kind3_write):
+    client.app.dependency_overrides.pop(rate_limit_graperank_calls_per_ip, None)
+    for _ in range(GRAPERANK_POLICY.limit):
+        asyncio.run(validate_rate_limit("testclient", GRAPERANK_POLICY))
+    with pytest.raises(HTTPException):
+        asyncio.run(validate_rate_limit("testclient", GRAPERANK_POLICY))
+
+    response = client.post("/user/followList", json=_follow_body(caller))
+
+    assert response.status_code == 200
+
+
+def test_compromised_author_is_refused_with_nothing_written(
+    client, caller, mock_kind3_write, snapshot_redis, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.onboarding_service.compromised_authors",
+        AsyncMock(return_value=frozenset({caller.pubkey})),
     )
-    body = {"signed_event": signed_kind3(caller.keys, [])}
 
-    response = client.post("/user/followList", json=body)
+    response = client.post("/user/followList", json=_follow_body(caller))
 
-    assert response.status_code == 429
-    assert mock_kind3_write.await_count == 0  # rejected before any write
+    assert response.status_code == 403
+    assert mock_kind3_write.await_count == 0
+    assert WANTED_KEY not in snapshot_redis.values
+
+
+def test_a_write_asks_for_a_snapshot_at_once(
+    client, caller, mock_kind3_write, snapshot_redis
+):
+    client.post("/user/followList", json=_follow_body(caller))
+
+    assert WANTED_KEY in snapshot_redis.values
+
+
+def test_a_rejected_list_asks_for_no_snapshot(
+    client, caller, mock_kind3_write, snapshot_redis
+):
+    response = client.post(
+        "/user/followList", json={"signed_event": signed_kind3(caller.keys, [])}
+    )
+
+    assert response.status_code == 400
+    assert WANTED_KEY not in snapshot_redis.values
+
+
+def test_a_failed_write_asks_for_no_snapshot(
+    client, caller, mock_kind3_write, snapshot_redis
+):
+    mock_kind3_write.side_effect = TransientError("deadlock")
+
+    with pytest.raises(TransientError):
+        client.post("/user/followList", json=_follow_body(caller))
+
+    assert WANTED_KEY not in snapshot_redis.values
 
 
 def test_transient_neo4j_error_is_retried_then_succeeds(
@@ -224,9 +333,7 @@ def test_event_that_passes_schema_but_fails_parse_is_400_not_500(
     def _boom(_json: str):
         raise NostrSdkError.Generic("nope")
 
-    monkeypatch.setattr(
-        "app.utils.signed_event.Event.from_json", _boom
-    )
+    monkeypatch.setattr("app.utils.signed_event.Event.from_json", _boom)
     body = {"signed_event": signed_kind3(caller.keys, [])}
 
     response = client.post("/user/followList", json=body)

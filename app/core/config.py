@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     stale_ongoing_brainstorm_request_check_interval_minutes: float = Field(default=30.0)
     block_frequent_graperank_requests: bool = Field(default=False)
     block_frequent_graperank_requests_minutes: int = Field(default=30)
+    # Every /user/graperank call per IP, refused or not.
+    graperank_ip_rate_limit_per_10_minutes: int = Field(default=30)
     # Our proxy's position from the right of X-Forwarded-For (1 = ingress only).
     trusted_proxy_hops: int = Field(default=1)
     # Per-IP login limits. Generous: carrier NAT, offices and VPNs share one IP.
@@ -43,6 +45,9 @@ class Settings(BaseSettings):
     login_verify_rate_limit_per_minute: int = Field(default=30)
     # Verifies that create a new Observer row (throwaway-keypair signups).
     login_new_observer_rate_limit_per_hour: int = Field(default=20)
+    # /user/followList: per Observer, with a per-IP backstop. Apart from /graperank's.
+    follow_list_observer_rate_limit_per_10_minutes: int = Field(default=20)
+    follow_list_ip_rate_limit_per_10_minutes: int = Field(default=60)
     # Origins whose passkeys may open a passkey vault, comma-separated; empty =
     # FRONTEND_URL alone. Each origin's host is its passkeys' relying party, so a
     # staging UI's passkeys open only rows staging's UI wrote.
