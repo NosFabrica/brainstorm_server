@@ -105,7 +105,7 @@ check in `user_service.py`.
   stops a loop).
 - The MCP (ADR public-mcp/0001 D10, D18): `rate_limit_oauth(endpoint)` per IP per `/oauth/*` endpoint
   (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), except `/oauth/register`:
-  `rate_limit_oauth_register` per IP per hour (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10);
+  `rate_limit_oauth_register` per IP per hour (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 600);
   `validate_client_document_fetch_allowed(ip)` (metadata-document fetches, `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`,
   30); `validate_mcp_refresh_allowed(grant_id)`
   (10 / 60s per grant, so one looping client can't spend its app's shared IP budget), and

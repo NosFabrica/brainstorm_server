@@ -128,7 +128,7 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       TypeScript SDK signs in to a running server (discovery, DCR, PKCE) and calls tools
       (`scripts/mcp_sdk_check/`).
 - [x] **AC20 — unauthenticated storage is bounded** (round 3, ADR D18). `/oauth/register` per IP per hour
-      (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10); metadata-document fetches (cache misses) per IP per minute
+      (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 600); metadata-document fetches (cache misses) per IP per minute
       (`OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, 30; over it a 429 page with `Retry-After`; a cached document isn't
       counted); past `MCP_MAX_UNUSED_CLIENTS` (50,000) unused registrations, `/oauth/register` answers 503
       `temporarily_unavailable` with `Retry-After`; a client's callbacks are at most 10 and 2,048 characters in all.

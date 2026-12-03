@@ -222,10 +222,12 @@ profile search, starting runs, anything that signs or publishes. A 500's detail 
   the first draft had 30/min per IP and nothing per grant.)
 - `/mcp`: per person (pubkey), every app and grant together, `MCP_RATE_LIMIT_PER_MINUTE` (60). Over it, a `tools/call`
   gets a tool error saying how long to wait; other methods a 429 with `Retry-After`.
-- Round 3: `/oauth/register` is limited per IP **per hour** instead (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10), and
-  metadata-document fetches per IP per minute (`OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, 30); D18 says why. This
-  pulls against the first bullet's reasoning for an app that registers (DCR) for all its users from shared egress:
-  such an app gets 10 new connections an hour per address. Metadata-document clients (Claude.ai, VS Code) are
+- Round 3: `/oauth/register` is limited per IP **per hour** instead (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 600), and
+  metadata-document fetches per IP per minute (`OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, 30); D18 says why. The
+  hourly figure is 600, not the review round's 10: an app that registers (DCR) for all its users from shared egress
+  (ChatGPT, probably; Claude.ai when it doesn't use a metadata document) would otherwise be held to 10 new
+  connections an hour per address, which is an outage for every one of its users. Storage stays bounded by the
+  global `MCP_MAX_UNUSED_CLIENTS` cap (50,000) and the 24-hour sweep of unused registrations, not by this limit. Metadata-document clients (Claude.ai, VS Code) are
   unaffected after the first fetch (cached an hour, and a cache hit isn't counted). Raise the setting in the chart if
   an app's users are refused.
 
@@ -371,7 +373,7 @@ is not spent; a code is (GETDEL ran first), so an exchange starts again from aut
 
 Before, one address could make per minute 300 `mcp_client` rows (≤ 16 KB, kept a day), 300 cached metadata documents
 and 300 pending requests. Now:
-- `/oauth/register`: `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR` (10) per IP (D10).
+- `/oauth/register`: `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR` (600) per IP (D10).
 - Metadata-document fetches (cache misses at `/oauth/authorize`): `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE` (30) per
   IP; over it, a refusal page with 429 and `Retry-After`.
 - Registrations no grant uses: past `MCP_MAX_UNUSED_CLIENTS` (50,000) in all, `/oauth/register` answers 503
@@ -403,7 +405,8 @@ and 300 pending requests. Now:
   the other's use retired (D15). A token older than the previous one is forgotten: presented, it is "unknown" and
   ends nothing (as in round 1).
 - An app that registers per user (DCR) from a few shared addresses is limited to `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`
-  (10) new registrations an hour per address (D10, D18).
+  (600) new registrations an hour per address (D10, D18); an abuser spread over many addresses is held by the global
+  `MCP_MAX_UNUSED_CLIENTS` cap instead.
 - A native app's code can be intercepted on a device where another app registered the same scheme; PKCE makes it
   unredeemable (D13). Consent phishing under a known app's name and scheme is met only at the consent page.
 

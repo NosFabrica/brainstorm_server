@@ -309,7 +309,8 @@ def test_a_web_callback_still_gets_the_persons_deny(client, h):
 # --- 5: unauthenticated storage growth --------------------------------------------
 
 
-def test_registration_is_limited_per_ip_per_hour(client, h):
+def test_registration_is_limited_per_ip_per_hour(client, h, monkeypatch):
+    monkeypatch.setattr(settings, "oauth_register_rate_limit_per_hour", 10)
     for _ in range(10):
         register(client)
     over = client.post(
@@ -629,3 +630,8 @@ def test_the_sweep_logs_a_db_error_and_keeps_going(monkeypatch):
     assert sleeps == [mcp_oauth_sweep.INTERVAL_SECONDS] * 2
     assert logger.error.call_count == 2
     assert "errored" in str(logger.error.call_args)
+
+
+def test_registration_default_leaves_room_for_an_app_on_shared_egress():
+    # A hosted app registers per user from a few addresses: the default must not be a per-hour trickle.
+    assert settings.oauth_register_rate_limit_per_hour >= 600

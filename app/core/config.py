@@ -240,7 +240,7 @@ class Settings(BaseSettings):
     # Per-IP limit on /oauth/register, per hour: each registration is a row
     # anyone can make. Raise it for an app that registers (DCR) for all its
     # users from a few shared addresses.
-    oauth_register_rate_limit_per_hour: int = Field(default=10, gt=0)
+    oauth_register_rate_limit_per_hour: int = Field(default=600, gt=0)
     # Per-IP limit, per minute, on client metadata documents fetched (cache
     # misses at /oauth/authorize): each is an outbound fetch and a Redis entry.
     oauth_client_document_fetches_per_minute: int = Field(default=30, gt=0)
