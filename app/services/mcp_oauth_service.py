@@ -33,6 +33,7 @@ import hmac
 import json
 import re
 import secrets
+import time
 import unicodedata
 from collections.abc import Mapping
 from contextlib import suppress
@@ -57,7 +58,6 @@ from app.repos.mcp_oauth_repo import (
     delete_stale_mcp_grants_on_db,
     delete_unused_mcp_clients_on_db,
     end_mcp_grant_on_db,
-    end_mcp_grants_for_pubkey_on_db,
     find_mcp_grant_id_by_refresh_hash_on_db,
     insert_mcp_client_on_db,
     insert_mcp_grant_on_db,
@@ -322,7 +322,7 @@ async def register_client(db: AsyncDBSession, body: Any) -> dict[str, Any]:
     logger.info("mcp client registered client_id=%s", client.client_id)
     answer: dict[str, Any] = {
         "client_id": client.client_id,
-        "client_id_issued_at": int(utc_now().timestamp()),
+        "client_id_issued_at": int(time.time()),
         "client_name": name,
         "redirect_uris": redirect_uris,
         "token_endpoint_auth_method": "none",
@@ -509,7 +509,9 @@ async def start_authorization(
         raise refuse("invalid_target", f"resource must be {settings.mcp_public_url}.")
 
     request_id = _new_secret()
-    expires_at = int(utc_now().timestamp()) + REQUEST_TTL_SECONDS
+    # Epoch seconds from the clock itself: a naive UTC datetime's .timestamp()
+    # reads it as the host's local time.
+    expires_at = int(time.time()) + REQUEST_TTL_SECONDS
     pending = {
         "client_id": client.client_id,
         "client_name": client.client_name,
@@ -996,11 +998,6 @@ async def verify_mcp_access_token(db: AsyncDBSession, token: str) -> McpCaller |
         client_id=grant.client_id,
         client_name=grant.client_name,
     )
-
-
-async def end_grants_for_pubkey(db: AsyncDBSession, pubkey: str, reason: str) -> int:
-    """End every live grant of `pubkey` (not committed: the caller's transaction)."""
-    return await end_mcp_grants_for_pubkey_on_db(db, pubkey, reason, utc_now())
 
 
 async def sweep(db: AsyncDBSession) -> tuple[int, int]:

@@ -155,6 +155,20 @@ def args_problem(tool: str, schema: dict[str, Any], args: Any) -> str | None:
     return None
 
 
+def _without_blank_optionals(schema: dict[str, Any], args: Any) -> Any:
+    """`args` without the optional ones sent as empty or blank text: an agent
+    that fills every field it sees (`cursor: ""`, `pubkey: ""`) means "not
+    given", as null does. A required one stays, for its own refusal."""
+    if not isinstance(args, dict):
+        return args
+    required = set(schema.get("required", []))
+    return {
+        k: v
+        for k, v in args.items()
+        if k in required or not (isinstance(v, str) and not v.strip())
+    }
+
+
 def _value_problem(path: str, s: dict[str, Any], v: Any) -> str | None:
     kind = s.get("type")
     if kind == "string":
@@ -237,6 +251,7 @@ async def call_tool(
             f"This server has no tool {name}. Its tools: {_names(sorted(tools))}.",
             is_error=True,
         )
+    args = _without_blank_optionals(tool.input_schema, args)
     problem = args_problem(name, tool.input_schema, args if args is not None else {})
     if problem:
         return text_result(problem, is_error=True)

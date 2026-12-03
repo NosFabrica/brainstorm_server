@@ -58,6 +58,7 @@ MAX_MERCHANTS = 50
 MAX_PATH_HOPS = 30
 PATH_LAYER_SHOWN = 20
 SUPPORT_PAGE_SIZE = 20
+MAX_TICKET_ID = 2**31 - 1
 BUILTIN_PRESETS = ["DEFAULT", "PERMISSIVE", "RESTRICTIVE"]
 CONNECTION_KINDS = [
     "followed_by",
@@ -694,7 +695,10 @@ TOOLS: list[Tool] = [
             "whether their plan includes support; with ticket, that ticket's "
             "whole conversation. Reading only: tickets are filed at Brainstorm."
         ),
-        input_schema=_schema({"ticket": {"type": "integer", "minimum": 1}}),
+        # A ticket id is a PostgreSQL integer: past it, asyncpg fails the query.
+        input_schema=_schema(
+            {"ticket": {"type": "integer", "minimum": 1, "maximum": MAX_TICKET_ID}}
+        ),
         run=_my_support,
     ),
     Tool(
