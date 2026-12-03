@@ -230,7 +230,7 @@ Checked items have a handle; the rest are not covered, with a reason.
       rotation), `test_two_refreshes_interleaved_on_the_lock_keep_the_grant` (2); on real Postgres row locks,
       concurrently, `test_two_refreshes_with_one_token_race_into_a_sibling` (I, 2).
 - [x] **A grant whose retries were raced again and again** stays bounded: past 16 retired tokens a retry ends it,
-      `test_a_grant_that_retried_too_often_ends_at_the_next_retry`. Not derivable from any AC.
+      `test_a_grant_that_retried_too_often_ends_at_the_next_retry`. The cap itself is AC17's; what is not derivable from it is that the retired tokens past the refresh lifetime stop counting toward it.
 - [x] **Round 3, finding 2 — a gzip bomb as a metadata document**: never inflated (a decoder that counts calls proves
       it), any `Content-Encoding` but identity refused, `Accept-Encoding: identity` sent:
       `test_a_gzip_bomb_is_never_inflated`, `test_a_compressed_answer_is_refused_unread` (4),
@@ -276,7 +276,7 @@ Checked items have a handle; the rest are not covered, with a reason.
       trust, profile, connections, alerts), and on a real pool `test_verify_holds_no_connection_once_it_answers` (I:
       `pool.checkedout() == 0`, no `idle in transaction` in `pg_stat_activity`) and
       `test_a_graph_call_reads_postgres_once_and_holds_no_connection_over_neo4j` (E: 0 connections held when Neo4j is
-      called, was 1). Not derivable from an AC: no AC speaks of connections.
+      called, was 1). AC22 states the rule; the sentinel is that `brainstorm_path`, which reads no SQL after verify, still holds none.
 - [x] **Round 4, S2 — a pool timeout at the token endpoint:** `test_a_pool_timeout_at_the_code_exchange_is_a_503_without_internals`,
       `test_a_pool_timeout_at_refresh_is_a_503_and_spends_nothing`, and the code surviving it,
       `test_a_code_a_store_failure_interrupted_still_works_once` (then once only: a second use is `code_reuse`), with
@@ -366,7 +366,7 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
 - AC3 → O `test_registration_makes_a_public_client_with_no_secret`,
   `test_registration_refuses_a_callback_outside_the_rules` (6), `test_registration_refuses_no_callbacks_and_foreign_grant_types`,
   `test_registration_bodies_that_are_not_json_or_too_big`
-- AC4 → C (all 29); O `test_a_metadata_document_client_is_fetched_once_and_cached`,
+- AC4 → C (the 29 round-1 tests; the 19 round-3 C tests are named under AC20); O `test_a_metadata_document_client_is_fetched_once_and_cached`,
   `test_a_metadata_document_that_does_not_stand_gets_a_page` (4), `test_an_unreadable_metadata_document_gets_a_page`
 - AC5 → O `test_a_good_request_goes_to_the_consent_page_and_can_be_read`, `test_an_unknown_client_gets_a_page_and_no_redirect`,
   `test_a_callback_not_registered_is_never_redirected_to` (4), `test_a_callback_given_twice_is_refused_on_a_page`,
@@ -582,16 +582,19 @@ with `nofiles = 0`, a `scorecard` database), `.env` from `env.example` per the R
 Not re-run in round 4: the official SDK check (`scripts/mcp_sdk_check/`) and the live PostgreSQL-down probe; nothing
 in their paths changed shape (the 503s are pinned by H and F tests).
 
-**Gate judges, round 4.** The orchestrator asked for blinded J2 and J3 runs of the `gate-judge` agent. This round's
-session had no agent-spawning tool (only shell, file and repository tools), so no judge could be spawned; the walk
-below is the builder's own and, as before, Gate B should treat it as an unverified claim and spawn the judges.
-J2 (test plan): the round-4 edge cases above include scenarios no AC states (a connection idle in transaction, a host
-outside UTC, a pool timeout's repr, one of two addresses refusing); each external dependency the fixes touch has an
-error-path row (Redis down per endpoint, the pool exhausted, Neo4j slow, one address refusing; `my_assistant`'s relay
-reads and `check_compromised`'s session are listed as not covered, with the reason); AC22 and the round-4 lines under
-AC4/AC5/AC8/AC11/AC17/AC20/AC21 have handles; the plan failed on the pre-fix code (the proof rows above). J3: the gate
-row above (foreground, brace-redirect); the diff stays in the ADR's round-4 blast radius (named there, with the
-non-consumer greps); every handle named in this file exists (`grep -oE` of every backticked `test_` name against `def` lines in `tests/`: 207, none missing); no skip marker in the gate run.
+**Gate judges, round 4.** The fix round's session had no agent-spawning tool, so the orchestrator spawned the
+blinded `gate-judge` runs afterwards on HEAD `8756376` (diff base `faeda3e2c1`), each given only the gate, the rubric
+section, the repo and the two artifacts:
+- **J2 — APPROVE.** Every AC1–AC22 has handles and all 207 named handles exist; every external dependency has an
+  error-path row or a reasoned not-covered line; in a worktree of `1598d65` with this round's
+  `tests/test_mcp_audit_fixes.py`, 37 of 42 failed for their findings' reasons and the 5 named controls passed (42/42
+  at HEAD). Non-blocking notes fixed after: two "not derivable" labels (S1, the retired-token cap) and AC4's count.
+  It noted Flash has no row of its own; `read_subscription_view` absorbs `FlashUnavailable`
+  (`app/core/flash_plan_cache.py`) and anything else is the generic services row.
+- **J3 — APPROVE.** `poe check_all` exit 0 on a clean tree (2754 passed, 281 deselected, mypy clean on 242 files); the
+  story's own commits equal `git diff origin/staging HEAD` and stay inside the ADR's blast radius plus the three
+  named files (the extra files in `git diff faeda3e2c1` come from #144 and #187, merged in from `staging`); all 210
+  backticked handles exist; no skip or vacuous test hides a failure.
 
 ### Gate self-checks (no blinded judge available)
 
