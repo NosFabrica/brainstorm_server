@@ -171,6 +171,12 @@ host's local clock and skews against the columns the database fills with
 `as_naive_utc(dt)` — normalizes a DB value that may come back tz-aware (prod
 timestamptz drift) to naive UTC before comparing against `utc_now()`.
 
+`iso_utc_z(dt)` — a datetime as an answer carries it: ISO-8601 in UTC with `Z`,
+to the second, naive or aware alike (the MCP's answers and Connected apps).
+
+Never `utc_now().timestamp()` for epoch seconds: `.timestamp()` reads a naive
+datetime as the host's local time. Use `time.time()`.
+
 ## constants.py
 
 Currently empty/near-empty (1 line). Reserve for truly app-wide constants

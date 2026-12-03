@@ -14,6 +14,10 @@ under Debt.
 repo fact under it corrected; D7 (app-scheme policy, opaque callbacks shown whole, no redirect to a web callback on an
 authorize fault), D8 (no compression, IPv6 forms of IPv4), D10 and D15 (refreshes serialised per grant, a retry mints a
 sibling) revised; D16–D18 new; the blast radius names the admin route that now also ends grants.
+**Round 4** (a correctness/performance audit, same day; eight findings S1–S8, five plausible P1–P5, two minor): D5,
+D8, D9, D10, D15, D17 and D18 revised, D20 new, one migration (`d2c4f6a8b1e3`). No wire shape changes except that
+every datetime in a tool's answer is now ISO-8601 UTC with `Z` (D9) and an over-the-limit notification gets a bare 429
+(D10).
 
 ## Context
 
@@ -115,11 +119,34 @@ The page reads `GET /oauth/requests/{id}` and posts `POST /oauth/decide` with th
 
 ### D5 — Grants are checked on every call; signing out everywhere ends them
 
-`verify_mcp_access_token` decodes the JWT, then reads its grant by primary key: it must be live, the same person's and
-the same client's; then the person's session version (the same cached read `verify_token` uses). A grant made before a
-bump is ended on the spot (`sessions_revoked`). `revoke_sessions` also ends every grant of the person in its own
-transaction, before it commits. So revocation (`/oauth/revoke`, a reused code or refresh token, sign-out-everywhere)
-takes effect on the next call, not at the token's expiry. `last_used_at` is written at most every 5 minutes.
+`POST /mcp` decodes the JWT (signature, audience, expiry, `kid`: no store asked), applies the per-person limit to its
+subject (D10), and only then reads the grant: one statement, the grant by primary key joined to the person's
+`brainstorm_nsec` row (`select_mcp_grant_with_account_on_db`: the session version, `last_time_calculated_graperank`
+and `graperank_preset`, none of the key columns). The grant must be live, the same person's and the same client's, and
+no older than the session version, which is read from PostgreSQL in that statement, never from the 60 s Redis cache
+`verify_token` uses, so a sign-out-everywhere counts at the next call even when a racing write left the cache behind. A
+grant made before a bump is ended on the spot (`sessions_revoked`). `revoke_sessions` also ends every grant of the
+person in its own transaction, before it commits, with or without an account row. So revocation (`/oauth/revoke`, a
+reused code or refresh token, sign-out-everywhere) takes effect on the next call, not at the token's expiry.
+`last_used_at` is written at most every 5 minutes.
+
+Round 4 (the audit, S1 and S5). `verify_mcp_grant` commits on its success path, written or not, so the connection is
+back in the pool before the tool runs: before, a call that didn't touch `last_used_at` held a connection *idle in
+transaction* through the rate limit and a tool of up to 40 s, and with `pool_timeout` 240 s and the check outside the
+tool's deadline a saturated pool could hang a call for four minutes. The account fields ride on `McpCaller.account`,
+so a graph tool reads neither the scores' availability nor the preset again; the three built-in preset rows are
+cached in-process 60 s (`cached_builtin_preset_params`; an admin's change drops the cache at once on its replica, the
+others within the minute); a graph tool ends its transaction once the cutoffs are read (`_cutoffs`), before any Neo4j
+call. Measured over HTTP on a real pool: `brainstorm_profile` went from 6 PostgreSQL statements (grant; scores;
+preset; preset row; the compromised-key check's two), a Redis GET of the session version and one connection held
+while Neo4j ran, to 3 statements (the grant read, and the compromised-key check's two on its own session), no Redis
+for the check, and none held; `brainstorm_path` from 1 statement + 1 Redis GET to 1 statement, none held.
+
+**Options considered (round 4):**
+- **A (chosen): one joined read, after the limit, committed before the tool.**
+- **B: keep the session version's Redis cache and cache the grant too.** Rejected: revocation must stay immediate
+  (the grant row is read every call), and the cache was the 60 s window this backstop exists to close; one indexed
+  join costs the same round trip as the GET it replaces.
 
 ### D6 — Codes and pending requests live in Redis, spent with GETDEL; the grant is made at the exchange
 
@@ -193,6 +220,14 @@ gzip and decoded before the cap, so one 64 KB chunk could inflate to ~150 MB, fr
 is checked as its IPv4 address (`64:ff9b::a00:1` was `is_global`, and is 10.0.0.1); IPv4-compatible (`::/96`), 6to4
 (`2002::/16`), Teredo and local-use NAT64 (`64:ff9b:1::/48`) are refused.
 
+Round 4 (the audit, S6 and P5). Every address is still checked before any is dialled (one private answer refuses the
+name), but a fetch no longer gives up when the first refuses the connection: each checked address is tried in turn
+while one refuses or doesn't connect within 2 s (`CONNECT_TIMEOUT_SECONDS`, so a second fits in the 5 s); any other
+failure (a status, a read error, the cap) is final. One module-level TLS context serves every fetch (building one
+loaded the CA bundle, ~15 ms with the event loop blocked, per cache miss); the client is still one per fetch, because
+its connection pool is keyed by the address it dials, and a shared one could hand one name's connection, made with
+its SNI, to another name on the same address.
+
 ### D9 — The MCP layer is hand-written JSON-RPC; tools wrap existing services
 
 **Options considered:**
@@ -211,6 +246,16 @@ logic, with a message that says how to get them). `my_preset` is the one writer:
 commits before it answers. Never tools: session revocation, the passkey vault, login, admin, billing writes, webhooks,
 profile search, starting runs, anything that signs or publishes. A 500's detail never reaches the agent.
 
+Round 4 (the audit, S3, S8, P2). An optional argument sent as empty or blank text counts as not given, as null does
+(agents fill every field they see: `cursor: ""` was page one without its total, `pubkey: ""` a refusal instead of the
+signed-in person, `topic: "  "` "requires a topic"); a required one is kept for its own refusal. An integer a
+PostgreSQL column holds carries that column's `maximum` (`my_support`'s `ticket`, 2147483647: past it asyncpg failed
+the query and the agent was told to try again in a minute). Every datetime in an answer is ISO-8601 UTC with `Z`, to
+the second, as Connected apps' (`iso_utc_z`): before, raw ones came out as Python's `str` (`2026-12-03 10:00:00.123`,
+and `+00:00` from production's timestamptz columns) and model fields as pydantic's naive ISO without `Z`. A field
+with its own serializer keeps it: a billing date Flash named as a day stays that day (`YYYY-MM-DD`), as Brainstorm-UI
+gets it.
+
 ### D10 — Rate limits
 
 - `/oauth/*`: per IP, one bucket per endpoint, `OAUTH_RATE_LIMIT_PER_MINUTE` (default **300**). Generous on purpose:
@@ -221,7 +266,12 @@ profile search, starting runs, anything that signs or publishes. A 500's detail 
   spend its app's shared per-IP budget. (Decided with the orchestrator on 2026-12-03 after the k8s side was rendered;
   the first draft had 30/min per IP and nothing per grant.)
 - `/mcp`: per person (pubkey), every app and grant together, `MCP_RATE_LIMIT_PER_MINUTE` (60). Over it, a `tools/call`
-  gets a tool error saying how long to wait; other methods a 429 with `Retry-After`.
+  gets a tool error saying how long to wait; other methods a 429 with `Retry-After`. Round 4: the limit is applied to
+  the verified JWT's subject *before* the grant is read (D5), so a client in a loop costs a Redis INCR, not a
+  PostgreSQL round trip; it now counts every message, notifications included (one per session in practice), and a
+  notification over it gets a bare 429. A revoked but unexpired token still spends its person's budget until it
+  expires (at most `MCP_ACCESS_TOKEN_MINUTES`), as a live stolen one always could. With Redis out of reach the limit
+  fails open (D17).
 - Round 3: `/oauth/register` is limited per IP **per hour** instead (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 600), and
   metadata-document fetches per IP per minute (`OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, 30); D18 says why. The
   hourly figure is 600, not the review round's 10: an app that registers (DCR) for all its users from shared egress
@@ -321,6 +371,16 @@ document's URL).
   - **Bounded.** Past `MAX_RETIRED_REFRESH_TOKENS` (16) retired tokens, a retry ends the grant
     (`refresh_retry_limit`) instead of growing the row. A retry moves neither `refresh_rotated_at` nor the previous
     token, so it doesn't extend the grace.
+  - **Retired tokens age out** (round 4, the audit's P3; migration `d2c4f6a8b1e3`). The bound counted retired tokens
+    over the grant's whole life, so a healthy client losing one refresh answer a week ended its grant after about four
+    months. Each retired token now has its time (`retired_refresh_times`), and a rotation, on the locked grant,
+    forgets those retired longer ago than `MCP_REFRESH_TOKEN_DAYS`; only the rest count toward the 16. Such a token
+    can refresh nothing: its own expiry came at most a lifetime after it was issued, and it was issued before it was
+    retired. Presented, it is unknown and ends nothing, as any token older than the previous one already was. What
+    is given up: reuse detection for a stolen token presented over a lifetime after the race that retired it, the
+    same window every other old token has. The cycling thief of round 3 still meets the bound: sixteen raced retries
+    within one lifetime end the grant, and the clock can't be hurried. Tokens retired before the migration are dated
+    at the grant's last rotation, the latest they can have been retired.
   Round 2's grace *replaced* the live token with the retry's and remembered the replaced one in a single
   `superseded_refresh_hash`: a thief presenting the previous token twice overwrote it, so the client's own token came
   back as "unknown" without ending the grant and the thief kept it (finding 1), and two concurrent refreshes with one
@@ -360,8 +420,27 @@ filter at import (`install_access_log_redaction`). The URL shape (the contract's
 The token endpoint and `/mcp` answer `503 {"error":"temporarily_unavailable"}` with `Retry-After: 5` when the database
 can't be reached (`STORE_UNAVAILABLE`: SQLAlchemy's `OperationalError`, `InterfaceError`, pool `TimeoutError`, and
 `OSError`, which asyncpg's connect errors come through as). Nothing was committed, so no token exists; a refresh token
-is not spent; a code is (GETDEL ran first), so an exchange starts again from authorize. Before, they were a 500
-(J2 asked for this path to be covered).
+is not spent. Before, they were a 500 (J2 asked for this path to be covered).
+
+Round 4 (the audit, S2 and P4):
+- **The session version is read plainly** (`select_session_version_on_db`, a bare `db.execute`) at decide, the
+  exchange and refresh. Through `execute_db_statement` a pool timeout or a dropped connection became
+  `HTTPException(500, detail=repr(ex))`, which `STORE_UNAVAILABLE` didn't catch: with a cold cache `/oauth/token`
+  answered 500 carrying the SQLAlchemy error. It is now the 503.
+- **A code isn't spent by a store failure.** An exchange that passed every check (client, callback, resource,
+  verifier) and then hit `STORE_UNAVAILABLE` before its commit puts the code back for the rest of its five minutes
+  (`SET NX`; the code now carries its `expires_at`), so the client's retry after the 503 works, once. A wrong verifier
+  still spends it. If Redis is what failed, the code can't go back, and the exchange starts again from authorize. A
+  commit that reached PostgreSQL but whose acknowledgement was lost would let the retry make a second grant; the
+  first one's tokens were never delivered, so it lapses unused (D14's list shows it until then).
+- **Redis out of reach** is `STORE_UNAVAILABLE` too (`RedisError`): the code's GETDEL, the per-grant refresh limit, and
+  `/oauth/token`'s per-IP limit, now checked inside the handler so it is the same 503 in the RFC 6749 shape. These
+  **fail closed**: the per-IP limit is the only bound on an unauthenticated caller, an exchange needs Redis anyway, and
+  a refresh refused for a few seconds leaves the client its access token, whose check needs no Redis. `/mcp`'s
+  per-person limit **fails open** (logged): its caller holds a token this server signed, nothing else in a call needs
+  Redis now (D5), and the ingress still limits per IP; failing closed would take the whole MCP down with Redis.
+  The other OAuth endpoints (`register`, `authorize`, `decide`, `grants`, `revoke`) still 500 with Redis down, as
+  every other route (D17's option B, kept for them: a person at a page, or a one-off call).
 
 **Options considered:**
 - **A (chosen): 503 on the two endpoints clients call unattended.**
@@ -378,7 +457,12 @@ and 300 pending requests. Now:
   IP; over it, a refusal page with 429 and `Retry-After`.
 - Registrations no grant uses: past `MCP_MAX_UNUSED_CLIENTS` (50,000) in all, `/oauth/register` answers 503
   `temporarily_unavailable` with `Retry-After: 3600` until the sweep forgets day-old ones
-  (`count_unused_mcp_clients_on_db`).
+  (`count_unused_mcp_clients_on_db`). Round 4 (the audit, S7): the count reads only registrations made within a day
+  and one sweep interval (`SWEEP_INTERVAL`, 6 h, which the cronjob reads too), on `ix_mcp_client_created_at`
+  (migration `d2c4f6a8b1e3`): older unused ones are the sweep's, already gone or about to be. It was an anti-join over
+  every registration on each one, 100–150 ms at 50k clients and 200k grants by the audit's measure (46–65 ms on this
+  sandbox's PostgreSQL 16); now an index range and the anti-join on those rows (7–15 ms). Should the sweep stop
+  running, older unused registrations stop counting toward the cap; its failures are logged each round.
 - A client's callbacks: at most 10 and 2,048 characters in all (registration and metadata documents).
 - Pending requests (`oauth:req:*`) stay bounded by the per-IP authorize limit and their 10-minute life; not changed.
 
@@ -403,6 +487,26 @@ Decided 2026-12-03 by the operator: the relay was built House-unaware and stays 
 
 **Consequence.** An agent that adds the bare `search.brainstorm.world/mcp` without this server is refused until it
 names an npub; Brainstorm's own docs should publish the House URL for that case.
+
+### D20 — A tool's graph reads are stopped by Neo4j itself (round 4)
+
+The audit's P1: the 40 s tool deadline is `asyncio.wait_for`; cancelling the coroutine closes the driver's session,
+but the query keeps running in Neo4j until it finishes, so an agent retrying a heavy question stacks queries the server
+is no longer waiting for. Only shortest paths had a server-side timeout (5 s). Now `call_tool` runs every tool under
+`neo4j_query_timeout(35)` (`app/neo4j_db/query_timeout.py`, a context variable, inherited by the tasks a tool starts),
+and `user_repo` passes every `session.run` through `timed()`, which makes the read a `Query` with that transaction
+timeout while one is set and returns the query unchanged otherwise. 35 s is under the tool's 40, so Neo4j stops first;
+a read it stopped (`TransactionTimedOut…`) is the tool's "took too long". The HTTP routes set no timeout, so their reads
+are byte for byte what they were (pinned by `test_the_http_routes_graph_reads_are_unchanged`); shortest paths keep
+their own `Query` and 5 s.
+
+**Options considered:**
+- **A (chosen): a context variable read where each query is run.** One helper, no signature changes, no effect where
+  it isn't set.
+- **B: a `timeout` parameter on every repo function the tools reach.** Rejected: about twenty functions and every
+  caller, HTTP routes included, changed for one caller's need.
+- **C: Neo4j's server-wide `db.transaction.timeout`.** Rejected: it would also stop the GrapeRank writes and the
+  admin's cleanups, which legitimately run long, and it lives in another repo's chart.
 
 ## Consequences
 
@@ -430,7 +534,12 @@ names an npub; Brainstorm's own docs should publish the House URL for that case.
 **Debt and follow-ups**
 - (Round 1's "no Connected apps" and "native apps can't connect" are closed by D14 and D13.)
 - Claimed-https (universal link) callbacks are plain `web` callbacks; nothing checks that the app owns the domain.
-- Per-call grant lookup is one indexed read; if `/mcp` traffic grows, a short Redis cache of ended grants would do.
+- Per-call grant lookup is one indexed read (round 4: joined with the account row, after the limit); if `/mcp`
+  traffic grows, a short Redis cache of ended grants would do.
+- Round 4, not done: `my_assistant`'s Treasure Map check (`self_map_service`, shared with its HTTP route) holds its
+  session's transaction through its relay reads; `brainstorm_trust` and `brainstorm_profile`'s compromised-key check
+  opens a session of its own (`check_compromised`). Each is bounded by its relay or query time, and neither holds the
+  request's connection any more.
 
 ## Blast radius
 
@@ -443,7 +552,18 @@ names an npub; Brainstorm's own docs should publish the House URL for that case.
   never in the image; `package-lock.json` pins it). Round 3: `app/utils/log_redaction.py` (D16), migration
   `c7a1e5f3b902` (`sibling_refresh_hash`, `retired_refresh_hashes`; `superseded_refresh_hash` dropped), settings
   `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, `MCP_MAX_UNUSED_CLIENTS`,
-  `MCP_APP_SCHEMES`.
+  `MCP_APP_SCHEMES`. Round 4 (the audit): `app/neo4j_db/query_timeout.py` (D20), migration `d2c4f6a8b1e3`
+  (`mcp_grant.retired_refresh_times`, `ix_mcp_client_created_at`), `tests/test_mcp_audit_fixes.py`.
+- **Changed in round 4, outside `routers/mcp` and the MCP services:** `app/repos/user_repo.py` (every `session.run`
+  through `timed()`: unchanged where no timeout is set, i.e. every HTTP route); `app/services/graperank_preset_service.py`
+  (`cached_builtin_preset_params`, used only by `verified_cutoffs.cutoffs_for_saved_preset`, used only by the MCP
+  tools; `update_preset_params`, the admin's `PUT /admin/graperank/preset/{id}`, now also drops that cache);
+  `app/services/verified_cutoffs.py` (the new function only); `app/utils/datetimes.py` (`iso_utc_z`, new);
+  `app/services/session_service.revoke_sessions` (ends grants without an account row too, and commits that, before
+  its None; `POST /user/sessions/revoke` and the admin's route answer as before); `app/cronjobs/mcp_oauth_sweep.py`
+  (its interval read from the service, same 6 h). Non-consumers checked: `grep -rn "neo4j_query_timeout" app/` finds
+  only `routers/mcp/protocol.py`; `grep -rn "cached_builtin_preset_params\|cutoffs_for_saved_preset" app/` only the
+  preset service, `verified_cutoffs` and `routers/mcp/tools.py`.
 - **Changed:** `app/core/config.py` and `env.example` (settings, validator); `app/api.py` (CORS expose headers, the
   sweep cronjob, a startup log line; round 3: the request logger's path redacted and a filter on uvicorn's access
   log, D16); `app/routers/router.py` (mount); `app/services/session_service.revoke_sessions`

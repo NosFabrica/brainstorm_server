@@ -8,6 +8,7 @@ Neo4j async driver bootstrap and the graph's schema. The Cypher queries are in [
 |---|---|
 | `driver.py` | Module-level `driver = AsyncGraphDatabase.driver(...)` singleton. Connects on import. Exports `test_neo4j_driver()` (used by `app/api.py` lifespan to verify connectivity at startup). |
 | `schema.py` | Every constraint and index the server needs, declared once in `SCHEMA`. `ensure_schema(session)` creates what is missing (each statement is `IF NOT EXISTS`); the ingest consumer calls it when it starts, so a rebuilt or restored store gets its schema back. Items marked `needs_user_ids` are created only with `USER_IDS_ENABLED`. There is no migration tool for Neo4j: add a constraint or index here, never in passing elsewhere (`tests/test_neo4j_schema.py` fails otherwise). |
+| `query_timeout.py` | A server-side transaction timeout for one caller's reads (ADR public-mcp/0001 D20): `neo4j_query_timeout(seconds)` sets a context variable (the MCP's tools: 35 s), `timed(query)` makes a read a `Query` with it, or returns it unchanged when none is set (every HTTP route). `user_repo` passes every `session.run` through `timed`; a new read there should too. `is_transaction_timeout` recognises Neo4j stopping one. |
 | `__init__.py` | Empty. |
 
 ## Usage pattern

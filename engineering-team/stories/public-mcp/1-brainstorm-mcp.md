@@ -4,7 +4,8 @@
 callbacks, Connected apps, refresh grace, key rotation, real-stack integration and an official-SDK interop check;
 round 3, the fixes of an independent security review and of three blinded gate judges, J1–J3, who each kicked back
 round 2). J1–J3 re-walked after round 3 (no gate-judge spawn was available in the round-3 session either; see How this
-story was run). Gate B owed.
+story was run). Round 4: the fixes of a correctness/performance audit (S1–S8, P1–P5, two minor notes), each test
+failing on round 3's code first; J2 and J3 judged blind (Checks, Round 4). Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -36,6 +37,13 @@ request routing, a wire format, a new dependency (dev-only: the SDK check's npm 
   (the server adds browser-launcher families, being stricter than the page is safe).
   The round-3 session had no agent-spawning tool either, so the judges' re-runs are self-walked (Gate self-checks);
   Gate B should spawn them.
+- **Round 4** (2026-12-03): a correctness/performance audit of the MCP and OAuth (eight findings S1–S8, five plausible
+  P1–P5 the orchestrator asked to fix too, two minor notes). Each got a test that failed on round 3's code first
+  (`F` = `tests/test_mcp_audit_fixes.py`, and new `I`/`E` integration tests; Checks, Round 4), then the fix, in one
+  commit per area. ADR: D5, D8, D9, D10, D15, D17, D18 revised, D20 new; one migration (`d2c4f6a8b1e3`), already a
+  listed trigger. AC22 new. Outside the old blast radius, each named in the ADR's: `user_repo` (a no-op helper on
+  every read), the preset service's cache, `verified_cutoffs`, `utils/datetimes`, `revoke_sessions`, the sweep's
+  interval constant.
 
 ## User-facing description
 
@@ -136,7 +144,14 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       in IPv6 (NAT64, IPv4-compatible, 6to4, Teredo) is never fetched (ADR D8).
 - [x] **AC21 — PostgreSQL out of reach** (round 3, ADR D17). `/oauth/token` and `/mcp` answer 503
       `temporarily_unavailable` with `Retry-After: 5`; no token is minted, a refresh token isn't spent, the server
-      keeps serving.
+      keeps serving. Round 4: a pool timeout too (never a 500 with the error's repr), and Redis out of reach at
+      `/oauth/token` (fail closed); `/mcp`'s per-person limit fails open; a code that passed every check survives
+      the failure and works once.
+- [x] **AC22 — what a call costs** (round 4, the audit; ADR D5, D10, D20). `/mcp` checks the JWT and the per-person
+      limit before any database read, then reads the grant and the person's account row in one statement (the session
+      version from PostgreSQL, not the cache) and ends that transaction before the tool runs; graph tools read neither
+      the scores nor the preset again (built-in preset rows cached in-process 60 s), and end their transaction before
+      Neo4j. A tool's graph reads carry a 35 s Neo4j transaction timeout; the HTTP routes' don't change.
 
 ## Design (ADR 0001, in brief)
 
@@ -256,6 +271,56 @@ Checked items have a handle; the rest are not covered, with a reason.
 - [x] **A test's Redis client, Neo4j driver or session pool bound to another test's event loop** (found by the full
       integration run: `check_compromised` opens `db_session()` on the global engine): the end-to-end test swaps all
       three wherever a module holds them, and swaps back by identity.
+- [x] **Round 4, S1 — a connection idle in transaction through the tool:** `test_verify_ends_its_read_transaction_when_it_writes_nothing`
+      (a ping that touches nothing still commits), `test_a_graph_tool_ends_its_transaction_before_it_waits_on_neo4j` (4:
+      trust, profile, connections, alerts), and on a real pool `test_verify_holds_no_connection_once_it_answers` (I:
+      `pool.checkedout() == 0`, no `idle in transaction` in `pg_stat_activity`) and
+      `test_a_graph_call_reads_postgres_once_and_holds_no_connection_over_neo4j` (E: 0 connections held when Neo4j is
+      called, was 1). Not derivable from an AC: no AC speaks of connections.
+- [x] **Round 4, S2 — a pool timeout at the token endpoint:** `test_a_pool_timeout_at_the_code_exchange_is_a_503_without_internals`,
+      `test_a_pool_timeout_at_refresh_is_a_503_and_spends_nothing`, and the code surviving it,
+      `test_a_code_a_store_failure_interrupted_still_works_once` (then once only: a second use is `code_reuse`), with
+      its control `test_a_failed_exchange_with_a_wrong_verifier_does_not_restore_the_code`.
+- [x] **Round 4, S3 — empty optional arguments:** `test_an_empty_cursor_is_the_first_page_with_its_total`,
+      `test_an_empty_pubkey_means_the_signed_in_person` (2: `""` and `"   "`, `pubkey` and `from`),
+      `test_a_blank_topic_is_no_topic`; control `test_a_blank_required_argument_is_still_refused`.
+- [x] **Round 4, S4 — a host outside UTC:** `test_times_are_epoch_seconds_on_a_host_outside_utc` (`TZ=Europe/Berlin`;
+      `client_id_issued_at` and a request's `expires_at` were 3600 s early).
+- [x] **Round 4, S5 — round trips per call:** `test_a_client_over_its_limit_costs_no_grant_read`,
+      `test_a_notification_over_the_limit_is_a_bare_429` (written with the fix: the limit now counts notifications),
+      `test_a_graph_call_takes_the_account_from_the_grant_read`, `test_a_graph_call_without_scores_is_refused_from_the_grant_read`,
+      `test_builtin_preset_rows_are_read_once_and_forgotten_on_an_admin_change`; I
+      `test_the_grant_read_brings_the_account_in_one_statement` (one statement, counted by SQLAlchemy's event),
+      `test_a_sign_out_everywhere_is_seen_at_once_whatever_the_cache_says` (a stale cached version no longer lets a
+      call through); E's round-trip count (Checks).
+- [x] **Round 4, S6 — a TLS context per fetch:** `test_a_metadata_fetch_client_builds_no_tls_context_of_its_own`
+      (no CA bundle loaded across three clients; three distinct clients).
+- [x] **Round 4, S7 — the unused-registration count:** `test_the_unused_count_reads_only_registrations_the_sweep_has_not_reached`
+      (the compiled SQL), `test_mcp_client_created_at_is_indexed`, `test_registration_counts_from_a_day_and_one_sweep_back`;
+      I `test_registrations_older_than_the_sweeps_reach_are_not_counted`; timed by hand at 50k/200k (Checks).
+- [x] **Round 4, S8 — a ticket number past PostgreSQL's integer:** `test_a_ticket_number_past_int4_is_refused_before_the_database`.
+- [x] **Round 4, P1 — Neo4j running on after the deadline:** `test_a_tools_graph_reads_carry_a_server_side_timeout`
+      (every read of `brainstorm_trust` reaches the driver as a `Query` with 35 s), its control
+      `test_the_http_routes_graph_reads_are_unchanged`, and `test_a_graph_read_neo4j_stopped_is_said_as_too_long`.
+- [x] **Round 4, P2 — datetimes:** `test_my_graperank_times_are_utc_with_z` (naive with microseconds, and an aware
+      `+01:00`), `test_a_compromised_since_is_utc_with_z`, `test_a_support_threads_times_are_utc_with_z`.
+- [x] **Round 4, P3 — the retry budget over a grant's life:** `test_retired_tokens_past_the_refresh_lifetime_free_the_retry_budget`,
+      `test_a_retired_token_within_its_lifetime_still_ends_the_grant`; I
+      `test_retired_tokens_keep_their_times_and_age_out_against_postgres`; the round-3 bound still holds
+      (`test_a_grant_that_retried_too_often_ends_at_the_next_retry`,
+      `test_a_thief_cycling_retries_cannot_make_the_grant_forget_the_clients_token`, unchanged and green).
+- [x] **Round 4, P4 — Redis out of reach:** `test_redis_down_at_the_code_exchange_is_a_503`,
+      `test_redis_down_at_the_refresh_limit_is_a_503`, `test_redis_down_at_the_token_endpoints_ip_limit_is_a_503`
+      (fail closed), `test_redis_down_at_the_mcp_limit_lets_the_call_through` (fail open).
+- [x] **Round 4, P5 — one address refusing:** `test_the_next_public_address_is_tried_when_one_refuses` (IPv4 then IPv6,
+      both with the name as Host and SNI); controls `test_an_answer_that_is_not_a_connect_failure_is_final`,
+      `test_one_private_address_still_refuses_the_name_before_any_connect`.
+- [x] **Round 4, minor:** `test_revoke_sessions_ends_grants_even_without_an_account_row`;
+      `test_the_unused_grant_ender_is_gone` (dead code; `grep -rn end_grants_for_pubkey app/` finds nothing).
+- [ ] **Not covered (round 4): `my_assistant` holding its session through relay reads.** Its Treasure Map check
+      (`self_map_service.read_assistant_treasure_map`) is shared with the HTTP route and reads the database before and
+      after its relay reads; releasing there is that service's change, not the MCP's (ADR Debt). Nor
+      `check_compromised`'s own session (two reads, no wait on Neo4j).
 - [ ] **Not covered: a client ID metadata document fetched by the official SDK.** The SDK used DCR (it offers a
       metadata document only when the client sets `clientMetadataUrl`, and the fetch needs a public https host). The
       fetch is covered by `tests/test_mcp_client_metadata.py` and the round-1 SNI check; the document's use end to end
@@ -267,15 +332,17 @@ Checked items have a handle; the rest are not covered, with a reason.
 
 | Dependency | Failure | Handling | Handle |
 |---|---|---|---|
-| Redis (requests, codes) | down | the endpoint 500s; no code or request is half-made (each is one SET/GETDEL) | not covered: shared by every Redis-backed route |
+| Redis (requests, codes) | down | `/oauth/token`: 503 `temporarily_unavailable` (round 4, ADR D17); `/oauth/authorize` and `/oauth/decide`: 500, as every Redis-backed route; no code or request is half-made (each is one SET/GETDEL) | F `test_redis_down_at_the_code_exchange_is_a_503`; the 500s not covered: shared |
 | Redis (document cache, spent-code memory) | write fails | logged, the flow goes on (a reuse then can't end the grant) | not covered: best-effort by design |
-| Redis (rate limits) | down | 500, as every limiter here | not covered: shared |
+| Redis (rate limits) | down | `/oauth/token` per IP and per grant: 503, fail closed; `/mcp` per person: fails open, logged; the other OAuth endpoints: 500, as every limiter here (ADR D17) | F `test_redis_down_at_the_token_endpoints_ip_limit_is_a_503`, `test_redis_down_at_the_refresh_limit_is_a_503`, `test_redis_down_at_the_mcp_limit_lets_the_call_through`; the 500s not covered: shared |
+| PostgreSQL | pool exhausted (`pool_timeout`) at `/oauth/token` | 503, never `execute_db_statement`'s 500 with the error's repr; a code that passed its checks is put back (round 4) | F `test_a_pool_timeout_at_the_code_exchange_is_a_503_without_internals`, `test_a_code_a_store_failure_interrupted_still_works_once`, `test_a_pool_timeout_at_refresh_is_a_503_and_spends_nothing` |
 | PostgreSQL | down at `/oauth/token` or `/mcp` | 503 `temporarily_unavailable`, `Retry-After: 5`; nothing minted, the refresh token not spent; the server keeps serving (ADR D17) | H `test_the_token_endpoint_answers_503_and_mints_nothing_while_postgres_is_down`, `test_a_refresh_answers_503_while_postgres_is_down`, `test_the_mcp_answers_503_while_postgres_is_down`; live, Postgres stopped (Checks, Round 3) |
 | PostgreSQL | down at `/oauth/register`, `/oauth/authorize`, `/oauth/decide`, `/oauth/grants`, `/oauth/revoke` | 500, as every other route; nothing is claimed saved that isn't committed | not covered: a person at a browser page or a one-off call, retried by hand; shared with every DB-backed route |
 | PostgreSQL | two refreshes at once | the grant locked by id and read fresh: one rotates; with the grace, the other is the first retry (a sibling), without it a reuse | I `test_two_refreshes_with_one_token_race_into_a_sibling` (2), `test_two_refreshes_with_one_token_rotate_it_once_without_a_grace`; H `test_two_refreshes_interleaved_on_the_lock_keep_the_grant` (2) |
 | PostgreSQL | down during the sweep cronjob | logged ("errored"), the loop sleeps its interval and tries again; the process isn't stopped | H `test_the_sweep_logs_a_db_error_and_keeps_going` |
 | A client's metadata document | unreachable, slow, too big, redirecting, private, not JSON, not naming itself, compressed, behind an IPv6 form of a private address | an HTML page naming why; nothing redirected | `tests/test_mcp_client_metadata.py` (29 + 19 in round 3), `test_a_metadata_document_that_does_not_stand_gets_a_page` |
-| Neo4j (graph tools) | slow | 40 s tool deadline → tool error | `test_a_slow_tool_is_cut_off` |
+| A client's metadata document | one address refuses the connection | the next checked address (round 4, ADR D8) | F `test_the_next_public_address_is_tried_when_one_refuses` |
+| Neo4j (graph tools) | slow | Neo4j stops the read at 35 s (round 4, ADR D20) → "took too long"; the 40 s tool deadline behind it | F `test_a_tools_graph_reads_carry_a_server_side_timeout`, `test_a_graph_read_neo4j_stopped_is_said_as_too_long`; `test_a_slow_tool_is_cut_off` |
 | Neo4j / services | 500 | tool error without the detail | `test_a_500s_detail_is_never_shown`, `test_an_unexpected_exception_is_a_tool_error` |
 | `/shortestPath` repo | timeout (504) | its own sentence | `test_path_only_hops_and_a_timeout` |
 | Search relay (merchants) | unavailable | tool error | `test_merchants_when_the_search_relay_is_down` |
@@ -291,7 +358,7 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
 `T` = `tests/test_mcp_tools.py`, `I` = `tests/integration/test_mcp_oauth_integration.py`; round 2: `N` =
 `tests/test_mcp_native_apps.py`, `A` = `tests/test_mcp_connected_apps.py`, `R` = `tests/test_mcp_token_robustness.py`,
 `E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`; round 3: `H` =
-`tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`.
+`tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`; round 4: `F` = `tests/test_mcp_audit_fixes.py`.
 
 - AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_a_p256_key_and_an_origin_when_on`
 - AC2 → O `test_protected_resource_metadata_names_the_mcp_url_and_its_issuer`,
@@ -387,7 +454,37 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
   `test_nat64_of_a_public_address_is_public`; I `test_registrations_no_grant_uses_are_counted_against_postgres`
 - AC21 → H `test_the_token_endpoint_answers_503_and_mints_nothing_while_postgres_is_down`,
   `test_a_refresh_answers_503_while_postgres_is_down`, `test_the_mcp_answers_503_while_postgres_is_down`,
-  `test_the_sweep_logs_a_db_error_and_keeps_going`; live (Checks, Round 3)
+  `test_the_sweep_logs_a_db_error_and_keeps_going`; live (Checks, Round 3); round 4: F
+  `test_a_pool_timeout_at_the_code_exchange_is_a_503_without_internals`,
+  `test_a_code_a_store_failure_interrupted_still_works_once`, `test_a_failed_exchange_with_a_wrong_verifier_does_not_restore_the_code`,
+  `test_a_pool_timeout_at_refresh_is_a_503_and_spends_nothing`, `test_redis_down_at_the_code_exchange_is_a_503`,
+  `test_redis_down_at_the_refresh_limit_is_a_503`, `test_redis_down_at_the_token_endpoints_ip_limit_is_a_503`,
+  `test_redis_down_at_the_mcp_limit_lets_the_call_through`
+- AC22 → F `test_verify_ends_its_read_transaction_when_it_writes_nothing`,
+  `test_a_graph_tool_ends_its_transaction_before_it_waits_on_neo4j` (4), `test_a_client_over_its_limit_costs_no_grant_read`,
+  `test_a_notification_over_the_limit_is_a_bare_429`,
+  `test_a_graph_call_takes_the_account_from_the_grant_read`, `test_a_graph_call_without_scores_is_refused_from_the_grant_read`,
+  `test_builtin_preset_rows_are_read_once_and_forgotten_on_an_admin_change`,
+  `test_a_tools_graph_reads_carry_a_server_side_timeout`, `test_the_http_routes_graph_reads_are_unchanged`,
+  `test_a_graph_read_neo4j_stopped_is_said_as_too_long`; I `test_verify_holds_no_connection_once_it_answers`,
+  `test_the_grant_read_brings_the_account_in_one_statement`,
+  `test_a_sign_out_everywhere_is_seen_at_once_whatever_the_cache_says`; E
+  `test_a_graph_call_reads_postgres_once_and_holds_no_connection_over_neo4j`
+- Round 4, under earlier ACs: AC4 → F `test_a_metadata_fetch_client_builds_no_tls_context_of_its_own`,
+  `test_the_next_public_address_is_tried_when_one_refuses`, `test_an_answer_that_is_not_a_connect_failure_is_final`,
+  `test_one_private_address_still_refuses_the_name_before_any_connect`; AC3/AC5 → F
+  `test_times_are_epoch_seconds_on_a_host_outside_utc`; AC8 → F
+  `test_revoke_sessions_ends_grants_even_without_an_account_row`; AC11 → F
+  `test_an_empty_cursor_is_the_first_page_with_its_total`, `test_an_empty_pubkey_means_the_signed_in_person` (2),
+  `test_a_blank_topic_is_no_topic`, `test_a_blank_required_argument_is_still_refused`,
+  `test_a_ticket_number_past_int4_is_refused_before_the_database`, `test_my_graperank_times_are_utc_with_z`,
+  `test_a_compromised_since_is_utc_with_z`, `test_a_support_threads_times_are_utc_with_z`; AC17 → F
+  `test_retired_tokens_past_the_refresh_lifetime_free_the_retry_budget`,
+  `test_a_retired_token_within_its_lifetime_still_ends_the_grant`; I
+  `test_retired_tokens_keep_their_times_and_age_out_against_postgres`; AC20 → F
+  `test_the_unused_count_reads_only_registrations_the_sweep_has_not_reached`, `test_mcp_client_created_at_is_indexed`,
+  `test_registration_counts_from_a_day_and_one_sweep_back`; I
+  `test_registrations_older_than_the_sweeps_reach_are_not_counted`; minor → F `test_the_unused_grant_ender_is_gone`
 
 ## Checks
 
@@ -464,6 +561,37 @@ Brainstorm-UI on vite. Drivers: the session's scratchpad `e2e/`.
 
 Nothing in this server's MCP or OAuth failed. Seen and left: `POST /user/assistantProfile` (called by the UI after
 sign-in) answers 500 with a traceback when no public relay is reachable, as in this sandbox; not the MCP's.
+
+### Round 4 (2026-12-03, Python 3.12.3): the correctness/performance audit
+
+Stores as plain containers (`postgres:16`, `redis:7`, `neo4j:5` with bolt on 7688, `ghcr.io/hoytech/strfry` on 7778
+with `nofiles = 0`, a `scorecard` database), `.env` from `env.example` per the README.
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Baseline (round 3's code, `1598d65`) | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all`, foreground, brace-redirect | 0 | 2712 passed, 275 deselected; mypy clean |
+| Proof first, fast (round 3's code + the new tests, commit `7457227`) | `pytest tests/test_mcp_audit_fixes.py` | 1 | 36 failed, 5 passed (of 41; a 42nd, `test_a_notification_over_the_limit_is_a_bare_429`, was written with the S5 fix, for the behaviour it adds). Every finding's tests failed for the finding's reason: S1 (no commit after a read-only verify; `['sql','sql','neo4j']` with no commit between, ×4 tools), S2 (`QueuePool … timed out` came out of the token endpoint as `execute_db_statement`'s 500, ×3), S3 (`'' is None`; "pubkey is not an npub … ''" ×2; "requires a topic"), S4 (3600.49 s off under `TZ=Europe/Berlin`), S5 (one grant read while over the limit; no `McpAccount`; no preset cache), S6 (`[1, 1, 1]` CA loads for three clients), S7 (no `created_after`; no index; the count called without a bound), S8 (the ticket accepted), P1 (`str` reads, no `Query`; a Neo4j timeout said as "try again in a minute"), P2 (`'2026-12-03 10:00:00.123456'`, `'… .000005+00:00'`, `'….000999'`), P3 (16 old retired tokens kept and the retry refused; no `retired_refresh_times`), P4 (`redis.exceptions.ConnectionError` raised out of the endpoint, ×4), P5 (`could not be fetched` after one refused address), minor (no grants ended without an account row; `end_grants_for_pubkey` present). The 5 passing are the controls (a wrong verifier doesn't restore a code; a blank required argument is refused; HTTP reads unchanged; a non-connect failure is final; one private address refuses the name) |
+| Proof first, integration (same commit) | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 1 | 7 failed, 11 passed: `pool.checkedout() == 1` after verify (S1); a stale cached version let the call through (S5); `McpCaller` has no `account` (S5); the count takes no bound (S7, ×2, one of them the existing test, whose call now names its bound); no `retired_refresh_times` (P3); the E2E count `6 == 3` (S1/S5). The other 11 (round 3's) passed |
+| Round trips per call, measured | `test_a_graph_call_reads_postgres_once_and_holds_no_connection_over_neo4j -s` (HTTP, a real pool with pre-ping, warm caches) | — | **Before** (round 3): `brainstorm_profile` 6 PostgreSQL statements (grant; scores; preset; preset row; the compromised-key check's 2), 2 pool checkouts, 4 Redis commands (session-version GET + the overview's 3 SCARD), 1 limiter INCR, **1 connection held while Neo4j ran**; `brainstorm_path` 1 statement, 1 checkout, 1 Redis GET, 1 INCR, 1 held. (With a cold session-version cache, one statement more each.) **After**: `brainstorm_profile` 3 statements (the grant+account read; the compromised-key check's 2 on its own session), 2 checkouts, 3 Redis (the SCARDs), 1 INCR, **0 held**; `brainstorm_path` 1 statement, 1 checkout, 0 Redis, 1 INCR, **0 held**. Each checkout is one pre-ping round trip in production (`pool_pre_ping`). Over the limit: 1 INCR, no statement (was 1 statement) |
+| S7, timed by hand | 50,000 `mcp_client` (created over 90 days), 200,000 `mcp_grant` over 40,000 of them, `ANALYZE`, `EXPLAIN ANALYZE` ×4 each, PostgreSQL 16 | — | old count: 46–65 ms (parallel hash anti-join over every client); new: 7–15 ms (`ix_mcp_client_created_at` range, ~700 rows, nested-loop anti-join) |
+| Migration | `alembic upgrade head`; `downgrade -1`; `upgrade head`; `alembic check`; `alembic heads` | 0 / 0 / 0 / 255 / 0 | single head `d2c4f6a8b1e3`; `alembic check` reports only the two documented orphaned columns. By hand: a grant with two retired tokens and `refresh_rotated_at` 2026-11-01 10:00 got both dated so; one with none got `{}` |
+| Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all`, foreground, brace-redirect | 0 | black, isort, flake8 clean; mypy clean (242 files); 2754 passed, 281 deselected, none skipped, 11 warnings (as the baseline). Run without `.env`, as CI |
+| Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 0 | 18 passed (12 + 6 new), 0 skipped |
+| Integration, whole suite | `SCORECARD_DB_URL=… USER_IDS_ENABLED=true pytest -m integration -rs`, fresh `scorecard` database and empty graph each run | 1 | 280 passed, 1 failed, 0 skipped. The failure, `test_login_user_id_integration.py::test_login_makes_the_id_once_and_keeps_it` ("Event loop is closed": a pooled connection the TestClient's loop left, pinged from `asyncio.run`), fails the same way on round 3's code in this environment (a worktree of `1598d65`, same stores: 274 passed, that 1 failed), so it isn't this round's; not touched. The first run here also failed `test_the_connection_lists_agree[get_list_of_pubkeys_following_user]` the same way: the new E2E test's sign-in left the Scorecard engine bound to its loop. `loop_local_stores` now disposes that engine too (with the two files alone: 1 failed before, 51 passed after). One run also failed `test_reconcile_stops_when_an_id_went_to_another_pubkey`, whose `victim` and `moved` are the same random node about one run in six (its expected list names one pubkey twice); not this round's |
+
+Not re-run in round 4: the official SDK check (`scripts/mcp_sdk_check/`) and the live PostgreSQL-down probe; nothing
+in their paths changed shape (the 503s are pinned by H and F tests).
+
+**Gate judges, round 4.** The orchestrator asked for blinded J2 and J3 runs of the `gate-judge` agent. This round's
+session had no agent-spawning tool (only shell, file and repository tools), so no judge could be spawned; the walk
+below is the builder's own and, as before, Gate B should treat it as an unverified claim and spawn the judges.
+J2 (test plan): the round-4 edge cases above include scenarios no AC states (a connection idle in transaction, a host
+outside UTC, a pool timeout's repr, one of two addresses refusing); each external dependency the fixes touch has an
+error-path row (Redis down per endpoint, the pool exhausted, Neo4j slow, one address refusing; `my_assistant`'s relay
+reads and `check_compromised`'s session are listed as not covered, with the reason); AC22 and the round-4 lines under
+AC4/AC5/AC8/AC11/AC17/AC20/AC21 have handles; the plan failed on the pre-fix code (the proof rows above). J3: the gate
+row above (foreground, brace-redirect); the diff stays in the ADR's round-4 blast radius (named there, with the
+non-consumer greps); every handle named in this file exists (`grep -oE` of every backticked `test_` name against `def` lines in `tests/`: 207, none missing); no skip marker in the gate run.
 
 ### Gate self-checks (no blinded judge available)
 

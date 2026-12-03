@@ -203,6 +203,7 @@ at all: [ADR 0005](../../docs/adr/0005-passkey-vault.md).
 The Brainstorm MCP's OAuth state ([ADR public-mcp/0001](../../engineering-team/decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md)).
 `mcp_client` holds only clients that registered (RFC 7591, public: no secret column); a client known by a metadata
 document is never stored. `client_id` is `bmc_` + 22 url-safe characters; `redirect_uris` JSONB, compared exactly.
+`ix_mcp_client_created_at`: the registration cap counts only unused registrations the sweep hasn't reached.
 
 `mcp_grant`: one row per connection (one app, one person, one approval; two devices are two grants).
 
@@ -216,7 +217,8 @@ document is never stored. `client_id` is `bmc_` + 22 url-safe characters; `redir
 | `refresh_hash` / `prev_refresh_hash` | str(64), unique / indexed | sha256 of the live refresh token and the one it replaced; the replaced one presented again ends the grant, unless it is the first retry within `MCP_REFRESH_REUSE_GRACE_SECONDS` of `refresh_rotated_at` |
 | `refresh_rotated_at` | DateTime, nullable | when `prev_refresh_hash` was replaced; a retry doesn't move it |
 | `sibling_refresh_hash` | str(64), nullable, indexed | the second live token a retry within the grace minted (one per rotation); the first of it and `refresh_hash` used wins |
-| `retired_refresh_hashes` | varchar(64)[], not null, default `{}`, GIN | every token a sibling's race left unused; presented, it ends the grant. At most 16 (`MAX_RETIRED_REFRESH_TOKENS`), then a retry ends the grant (`refresh_retry_limit`) |
+| `retired_refresh_hashes` | varchar(64)[], not null, default `{}`, GIN | every token a sibling's race left unused; presented, it ends the grant. Forgotten at a rotation once older than `MCP_REFRESH_TOKEN_DAYS` (it could refresh nothing). At most 16 within that lifetime (`MAX_RETIRED_REFRESH_TOKENS`), then a retry ends the grant (`refresh_retry_limit`) |
+| `retired_refresh_times` | timestamp[], not null, default `{}` | when each of `retired_refresh_hashes` was retired, same order (migration `d2c4f6a8b1e3` dated earlier ones at `refresh_rotated_at`) |
 | `refresh_expires_at` | DateTime | sliding: each refresh moves it `MCP_REFRESH_TOKEN_DAYS` out |
 | `session_version` | int | the person's at approval; a later bump ends the grant |
 | `last_used_at` | DateTime, nullable | written at most every 5 min |
