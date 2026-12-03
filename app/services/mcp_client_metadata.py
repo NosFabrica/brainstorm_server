@@ -7,8 +7,10 @@ the stranger's choice, so the fetch (ADR public-mcp/0001 D8):
 - takes https only, on port 443, a DNS name (no IP literal, no userinfo, no
   fragment, a real path);
 - resolves the name itself and refuses it unless *every* address is public
-  (`is_global`), then connects to the address it checked, with the name as TLS
-  SNI and Host, so a second lookup can't rebind it to an internal address;
+  (`is_global`), then connects to an address it checked, with the name as TLS
+  SNI and Host, so a second lookup can't rebind it to an internal address; when
+  one refuses the connection (or doesn't take it within
+  `CONNECT_TIMEOUT_SECONDS`), the next checked address is tried;
 - follows no redirect, ignores proxy settings, and gives up after
   `FETCH_TIMEOUT_SECONDS` in all (lookup included) or past `MAX_DOCUMENT_BYTES`;
 - asks for and takes only an uncompressed body (`Accept-Encoding: identity`;
@@ -22,6 +24,7 @@ import asyncio
 import ipaddress
 import json
 import socket
+import ssl
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -32,6 +35,8 @@ from app.core.loggr import loggr
 logger = loggr.get_logger(__name__)
 
 FETCH_TIMEOUT_SECONDS = 5.0
+# Per address, so a second one is still tried within FETCH_TIMEOUT_SECONDS.
+CONNECT_TIMEOUT_SECONDS = 2.0
 MAX_DOCUMENT_BYTES = 64 * 1024
 MAX_CLIENT_ID_LENGTH = 2048
 
@@ -105,14 +110,27 @@ async def _resolve(host: str) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
+# One TLS context for every fetch, as httpx would build it for this client
+# (certifi's CAs, no SSL_CERT_FILE: trust_env is off): building one loads the CA
+# bundle, ~15 ms with the event loop blocked. The context holds no connection
+# and the SNI is set per connection, so sharing it is safe; the client is never
+# shared, because its pool is keyed by the address it dials, not the name.
+_TLS_CONTEXT: ssl.SSLContext = httpx.create_ssl_context(trust_env=False)
+
+
 def _client() -> httpx.AsyncClient:
     """A client that goes only where it is told (patched in tests)."""
     return httpx.AsyncClient(
         follow_redirects=False,
         trust_env=False,
-        timeout=FETCH_TIMEOUT_SECONDS,
+        verify=_TLS_CONTEXT,
+        timeout=httpx.Timeout(FETCH_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
         headers={"User-Agent": "brainstorm-mcp-oauth"},
     )
+
+
+class _Unreachable(Exception):
+    """An address that didn't take the connection: the next may."""
 
 
 async def _fetch(client_id: str) -> dict[str, Any]:
@@ -123,9 +141,24 @@ async def _fetch(client_id: str) -> dict[str, Any]:
         raise ClientMetadataError(f"{host} could not be resolved.")
     if not addresses:
         raise ClientMetadataError(f"{host} could not be resolved.")
+    # Every address is checked before any is dialled: one private answer
+    # refuses the name, whichever address would have been used.
     if not all(_is_public(a) for a in addresses):
         raise ClientMetadataError(f"{host} is not a public address.")
-    address = addresses[0].split("%", 1)[0]
+    for address in addresses:
+        try:
+            return await _fetch_from(client_id, host, path, address)
+        except _Unreachable:
+            continue
+    raise ClientMetadataError(f"{client_id} could not be fetched.")
+
+
+async def _fetch_from(
+    client_id: str, host: str, path: str, address: str
+) -> dict[str, Any]:
+    """The document from one checked address; `_Unreachable` when it doesn't
+    take the connection, ClientMetadataError for anything else."""
+    address = address.split("%", 1)[0]
     netloc = f"[{address}]" if ":" in address else address
     url = urlunsplit(("https", netloc, path.split("?", 1)[0], urlsplit(path).query, ""))
     async with _client() as client:
@@ -143,6 +176,8 @@ async def _fetch(client_id: str) -> dict[str, Any]:
         )
         try:
             response = await client.send(request, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise _Unreachable from None
         except httpx.HTTPError:
             raise ClientMetadataError(f"{client_id} could not be fetched.")
         try:
