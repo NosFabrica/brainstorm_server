@@ -24,7 +24,7 @@ sign in only by the MCP authorization spec: protected-resource metadata (RFC 972
 (RFC 8414), the authorization code grant with PKCE, and either a client ID metadata document (CIMD) or dynamic
 registration (RFC 7591).
 
-Under the Light profile (`../../workflows/light-profile.md` § Gate A) this trips six irreversibility triggers, so it
+Under the Light profile (`../../workflows/light-profile.md` § Gate A) this trips seven irreversibility triggers, so it
 owes this ADR and runs the Standard phases:
 - an **auth/trust default**: a new kind of bearer token, a second signing key, and who may act as whom;
 - a **schema and migration**: tables `mcp_client` and `mcp_grant` (revision `e4b7c2a9d1f6`);

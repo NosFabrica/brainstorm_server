@@ -10,7 +10,7 @@ story was run). Gate B owed.
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
 **ADR:** [`public-mcp/0001`](../../decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md)
 **Classification:** ADR. Triggers: an auth default, a schema and migration, a cross-repo contract, response headers,
-request routing, a wire format (ADR § Context). Under [`workflows/light-profile.md`](../../workflows/light-profile.md)
+request routing, a wire format, a new dependency (dev-only: the SDK check's npm packages) (ADR § Context). Under [`workflows/light-profile.md`](../../workflows/light-profile.md)
 § Gate A that escalates the story to the Standard phases.
 
 ## How this story was run
@@ -85,7 +85,7 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       detail never shown). Graph tools rank through the signed-in person and their preset, and say how to get scores
       when there are none. `my_preset` sets only a built-in preset. No tool starts runs, publishes, signs, or touches
       sessions, passkeys, admin, billing writes or webhooks.
-- [x] **AC12 — limits.** `/oauth/*` per IP (300/min default; `/oauth/register` 10/hour instead, AC20), refreshes per
+- [x] **AC12 — limits.** `/oauth/*` per IP (300/min default; `/oauth/register` 600/hour instead, AC20), refreshes per
       grant (10/min), `/mcp` per person (60/min, every app together; a refused `tools/call` says how long to wait).
 - [x] **AC13 — secrets.** Codes, request ids and refresh tokens are stored only hashed; no code or token reaches a log
       line, and no consent request id either (the request logger and uvicorn's access log write
@@ -378,7 +378,7 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
   against a running server (Checks)
 - AC19 → E `test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j`,
   `test_a_sign_out_everywhere_ends_every_connected_app`; S
-- AC20 → H `test_registration_is_limited_per_ip_per_hour`, `test_metadata_document_fetches_are_limited_per_ip`,
+- AC20 → H `test_registration_is_limited_per_ip_per_hour`, `test_registration_default_leaves_room_for_an_app_on_shared_egress`, `test_metadata_document_fetches_are_limited_per_ip`,
   `test_a_cached_metadata_document_is_not_counted`, `test_registration_stops_with_503_past_the_unused_cap`,
   `test_a_used_registration_does_not_count_toward_the_cap`, `test_registration_refuses_callbacks_over_2kb_in_all`,
   `test_a_metadata_document_with_callbacks_over_2kb_gets_a_page`; C `test_the_fetch_asks_for_no_compression`,
@@ -436,6 +436,7 @@ Same stores as round 2 (plain containers `postgres:16`, `redis:7`, `neo4j:5` on 
 | Proof first (round 2's code) | the round-3 tests (`H`, the new `C` and `V` tests) run in a worktree of round 2's commit `36d78f7`, with its own harness | 1 | 80 failed, 67 passed. Every code finding's tests failed: findings 1/3 (second retry, thief erasing the client's token, keeping the rotation's answer), 2 (identity asked, compressed refused, the bomb inflated), 4 (5 web faults redirected), 5 (register limit, fetch limit, unused cap, 2 KB), 6 (40 of 42 schemes accepted; opaque `redirect_host`), 7 (5 NAT64/IPv4-compatible addresses fetched), 8 (the id in the request log; no access-log filter), J2's 503 paths. Passing there, as they should: controls (loopback/app faults still go back, allowed schemes, the Deny, a cached document, already-refused IPv6 forms) and the tests of behaviour round 2 already had (J1 admin revocation, J2 sweep error path, J2 `at+jwt` refusal: proved by mutation below) |
 | Mutation (J2) | `decrypt_jwt_token`'s `at+jwt` refusal disabled; every MCP and session test file run | 1 | exactly 3 failed: `test_an_hs256_at_jwt_without_aud_is_never_a_session` (3); the other 437 passed, as the judge found (refusal restored after) |
 | Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all`, foreground, exit by brace-redirect | 0 | black, isort, flake8 clean; mypy clean (236 files); 2598 passed, 267 deselected, none skipped (round 2: 2436 / 264) |
+| Gate, after `ffb7151` (register limit default 10 → 600 an hour; its floor pinned by `test_registration_default_leaves_room_for_an_app_on_shared_egress`) | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all`, foreground, exit by brace-redirect | 0 | black, isort, flake8 clean; mypy clean (236 files); 2599 passed, 267 deselected, none skipped |
 | Migration | `alembic upgrade head`; `downgrade -1`; `upgrade head`; `alembic check`; single head `c7a1e5f3b902` | 0 / 0 / 0 / 255 | `alembic check` reports only the two documented orphaned columns. By hand: a grant with `superseded_refresh_hash` gets it in `retired_refresh_hashes` on upgrade, and back on downgrade |
 | Integration, whole suite | `SCORECARD_DB_URL=… USER_IDS_ENABLED=true poetry run pytest -m integration` | 0 | 267 passed, 0 skipped (12 in `I`+`E`). A second run on the same `scorecard` database failed `test_reconcile_stops_when_an_id_went_to_another_pubkey` (user ids, not this story: it leaves an id 7000 that its next run collides with); on a freshly migrated `scorecard` database, 267 passed |
 | Official SDK interop | the round-2 command, `npm ci` from the new `package-lock.json`, `POSTGRES_CONTAINER`/`NEO4J_CONTAINER` naming the stores | 0 | 67 checks passed (grace retry included: one retry is still taken) |
