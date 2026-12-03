@@ -104,7 +104,9 @@ The limits are counted in memory, per pod, until traffic shows a shared counter 
 - "Connected apps" in Settings lists the person's grants and disconnects them (`GET`/`DELETE /oauth/grants`; contract
   addendum, built in round 2, ADR public-mcp/0001 D14).
 - Native apps (Cursor, VS Code, mobile) connect with their own scheme (`cursor://…`), PKCE mandatory; the page warns
-  that it hands access to an app on this device (ADR D13).
+  that it hands access to an app on this device (ADR D13). Contract Addendum 2: the scheme must be reverse-DNS or in
+  `MCP_APP_SCHEMES` (default `cursor,vscode,vscode-insiders,windsurf,zed`) and off an extended blocklist; the page
+  doesn't follow a Deny to an app; the server shows an opaque app callback whole (ADR D7, round 3).
 
 **Tools, from what brainstorm_server already does.**
 
@@ -132,7 +134,7 @@ Graph answers rank through the signed-in person.
 - `/webhooks`;
 - ORE-05 `/search/pubkeys`: profile search is the Events MCP's.
 
-**Limits.** The Redis limiter already there: `/mcp` per pubkey (`MCP_RATE_LIMIT_PER_MINUTE`, 60), `/oauth/*` per IP (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), refreshes per grant.
+**Limits.** The Redis limiter already there: `/mcp` per pubkey (`MCP_RATE_LIMIT_PER_MINUTE`, 60), `/oauth/*` per IP (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), refreshes per grant. After the security review (ADR D18): registration per IP per hour (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10), metadata-document fetches per IP per minute (30), and a cap on unused registrations (`MCP_MAX_UNUSED_CLIENTS`, 50,000).
 
 ## Order of work
 

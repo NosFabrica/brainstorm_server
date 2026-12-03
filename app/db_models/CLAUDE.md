@@ -213,13 +213,14 @@ document is never stored. `client_id` is `bmc_` + 22 url-safe characters; `redir
 | `client_id` | str(2048), indexed | a registration's id or a metadata document's URL |
 | `client_uri` | str(2048), nullable | the app's homepage, for Connected apps |
 | `redirect_uri` | str(2048) | the callback the person approved; Connected apps shows its kind and host |
-| `refresh_hash` / `prev_refresh_hash` | str(64), unique / indexed | sha256 of the live refresh token and the one it replaced; the replaced one presented again ends the grant, unless within `MCP_REFRESH_REUSE_GRACE_SECONDS` of `refresh_rotated_at` (a retry) |
+| `refresh_hash` / `prev_refresh_hash` | str(64), unique / indexed | sha256 of the live refresh token and the one it replaced; the replaced one presented again ends the grant, unless it is the first retry within `MCP_REFRESH_REUSE_GRACE_SECONDS` of `refresh_rotated_at` |
 | `refresh_rotated_at` | DateTime, nullable | when `prev_refresh_hash` was replaced; a retry doesn't move it |
-| `superseded_refresh_hash` | str(64), nullable, indexed | the token a retry replaced (never handed out again); presented, it ends the grant |
+| `sibling_refresh_hash` | str(64), nullable, indexed | the second live token a retry within the grace minted (one per rotation); the first of it and `refresh_hash` used wins |
+| `retired_refresh_hashes` | varchar(64)[], not null, default `{}`, GIN | every token a sibling's race left unused; presented, it ends the grant. At most 16 (`MAX_RETIRED_REFRESH_TOKENS`), then a retry ends the grant (`refresh_retry_limit`) |
 | `refresh_expires_at` | DateTime | sliding: each refresh moves it `MCP_REFRESH_TOKEN_DAYS` out |
 | `session_version` | int | the person's at approval; a later bump ends the grant |
 | `last_used_at` | DateTime, nullable | written at most every 5 min |
-| `ended_at` / `ended_reason` | nullable | `revoked` (by the app, RFC 7009), `revoked_by_user` (Connected apps), `refresh_reuse`, `code_reuse`, `idle`, `sessions_revoked`. Deleted by the sweep 30 days later |
+| `ended_at` / `ended_reason` | nullable | `revoked` (by the app, RFC 7009), `revoked_by_user` (Connected apps), `refresh_reuse`, `refresh_retry_limit`, `code_reuse`, `idle`, `sessions_revoked`. Deleted by the sweep 30 days later |
 
 ### `SupportTicket` — `support_ticket`
 

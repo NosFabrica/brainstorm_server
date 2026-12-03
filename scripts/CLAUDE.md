@@ -278,7 +278,7 @@ Held by `tests/test_rebuild_neo4j.py`; the whole procedure is rehearsed end to e
 ### `mcp_sdk_check/` (Node, not Python)
 
 Signs in to the Brainstorm MCP with the **official MCP TypeScript SDK** (`@modelcontextprotocol/sdk`, pinned in its
-`package.json`) the way an MCP client does — the 401, RFC 9728 and RFC 8414 discovery, dynamic registration, PKCE,
+`package.json` and `package-lock.json`) the way an MCP client does — the 401, RFC 9728 and RFC 8414 discovery, dynamic registration, PKCE,
 the code exchange, the SDK's own refresh — and then lists and calls tools. The one browser step (Brainstorm-UI's
 `/connect`) is done as that page does it: a throwaway nostr key signs in through `/authChallenge` (kind 22242), then
 `GET /oauth/requests/{id}` and `POST /oauth/decide` with the session. It also checks both discovery documents field
@@ -286,13 +286,13 @@ by field, a refresh retry within the grace, and Connected apps (list, disconnect
 `public-mcp/1`'s Checks record its runs.
 
 ```bash
-cd scripts/mcp_sdk_check && npm install       # node_modules is git-ignored
+cd scripts/mcp_sdk_check && npm ci            # from package-lock.json; node_modules is git-ignored
 # a server with MCP_ENABLED=true MCP_PUBLIC_URL=http://localhost:8765 on port 8765, then:
 SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs
 ```
 
 `SEED_LOCAL=1` marks the account's scores computed and seeds a three-node graph in the local test containers
-(`bsmcp-postgres`, `bsmcp-neo4j`), checks the numbers the graph tools return, and removes the graph after; without
+(`POSTGRES_CONTAINER` and `NEO4J_CONTAINER`, default `bsmcp-postgres` and `bsmcp-neo4j`), checks the numbers the graph tools return, and removes the graph after; without
 it the graph tools answer with a tool error (no scores yet), which still exercises the protocol. Each run signs in
 with a new key, so it creates a Brainstorm account: point `MCP_URL`/`API_URL` at staging only knowingly, never at
 production. Exit 0 only if every check passed. Dev tooling: never part of the server's image or the Python gate.

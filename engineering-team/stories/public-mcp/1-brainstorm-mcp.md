@@ -1,9 +1,10 @@
 # Story 1: The Brainstorm MCP and its OAuth 2.1 sign-in
 
-**Status:** Built on branch `claude/determined-curie-sb0hpb` in two rounds (round 2, the contract addendum: native-app
-callbacks, Connected apps, refresh grace, key rotation, real-stack integration and an official-SDK interop check);
-J1–J3 self-checked (no gate-judge spawn was available in either building session; see How this story was run).
-Gate B owed.
+**Status:** Built on branch `claude/determined-curie-sb0hpb` in three rounds (round 2, the contract addendum: native-app
+callbacks, Connected apps, refresh grace, key rotation, real-stack integration and an official-SDK interop check;
+round 3, the fixes of an independent security review and of three blinded gate judges, J1–J3, who each kicked back
+round 2). J1–J3 re-walked after round 3 (no gate-judge spawn was available in the round-3 session either; see How this
+story was run). Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -25,6 +26,16 @@ request routing, a wire format (ADR § Context). Under [`workflows/light-profile
 - **Round 2** (the contract's addendum of 2026-12-03, which wins over the contract): AC14–AC19 and ADR D7 (revised),
   D13–D15. Same gate classification (ADR; the triggers it adds — a migration, a cross-repo contract, an auth default —
   were already listed). Brainstorm-UI built its side (Connected apps, app callbacks on `/connect`) in parallel.
+- **Round 3** (2026-12-03): an independent security review (eight findings, numbered below as in the review) and three
+  blinded gate judges (J1 design, J2 test plan, J3 readiness: all KICK_BACK) on round 2, plus the contract's
+  Addendum 2 (app-scheme policy, Deny, consent display), which Brainstorm-UI implemented in parallel. Each code finding
+  got a test that failed on round 2's code first (Checks, Round 3), then the fix. ADR: D4 and its repo fact corrected,
+  D7, D8, D10, D15 revised, D16–D18 new, the admin route named in the blast radius; one more trigger listed (the
+  dev-only npm dependency). AC20–AC21 new; AC5, AC9, AC12–AC15, AC17 revised. The orchestrator settled the blocklist's
+  reading with Brainstorm-UI mid-round: `ms-`, `itms`, `x-apple` are prefix families, every other listed name exact
+  (the server adds browser-launcher families, being stricter than the page is safe).
+  The round-3 session had no agent-spawning tool either, so the judges' re-runs are self-walked (Gate self-checks);
+  Gate B should spawn them.
 
 ## User-facing description
 
@@ -46,7 +57,8 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
 - [x] **AC4 — metadata documents.** An https `client_id` is fetched (https:443 only, public addresses only, pinned,
       no redirects, ≤ 5 s, ≤ 64 KB), must name itself as `client_id`, is cached an hour.
 - [x] **AC5 — authorize.** An unknown client or a callback not exactly registered (loopback: any port) gets an HTML
-      page and never a redirect. After that, faults go back to the callback with `error=`, `state`, `iss`. PKCE S256
+      page and never a redirect. After that, faults go back to a loopback or app callback with `error=`, `state`,
+      `iss`, and are a page for a web callback (no open redirector; round 3, ADR D7). PKCE S256
       only; `resource` absent or ours. A good request is kept 10 min and the browser goes to
       `<FRONTEND_URL>/connect?request=<id>`. `GET /oauth/requests/{id}` answers `{client_id, client_name, client_uri,
       logo_uri?, redirect_kind, redirect_uri, redirect_host, resource, expires_at}` (AC15); 404 when unknown or
@@ -61,7 +73,8 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
 - [x] **AC8 — revocation.** `POST /oauth/revoke` ends the grant behind a refresh or access token (silent for unknown
       tokens and other clients); sign-out-everywhere ends every grant; either stops the next `/mcp` call.
 - [x] **AC9 — the two token kinds never cross.** `/mcp` refuses session JWTs; every `verify_token` route refuses MCP
-      tokens; an HS256 token shaped like an access token is refused by both.
+      tokens; an HS256 token shaped like an access token is refused by both, including one under `AUTH_SECRET_KEY`
+      without `aud` (which only the `typ: at+jwt` refusal stops; round 3).
 - [x] **AC10 — the MCP.** `POST /mcp` without a live token is a 401 with
       `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`.
       `initialize` negotiates among the three versions and names the person's npub and Events URL in the contract's
@@ -72,29 +85,38 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       detail never shown). Graph tools rank through the signed-in person and their preset, and say how to get scores
       when there are none. `my_preset` sets only a built-in preset. No tool starts runs, publishes, signs, or touches
       sessions, passkeys, admin, billing writes or webhooks.
-- [x] **AC12 — limits.** `/oauth/*` per IP (300/min default), refreshes per grant (10/min), `/mcp` per person
-      (60/min, every app together; a refused `tools/call` says how long to wait).
+- [x] **AC12 — limits.** `/oauth/*` per IP (300/min default; `/oauth/register` 10/hour instead, AC20), refreshes per
+      grant (10/min), `/mcp` per person (60/min, every app together; a refused `tools/call` says how long to wait).
 - [x] **AC13 — secrets.** Codes, request ids and refresh tokens are stored only hashed; no code or token reaches a log
-      line; neither signing key is in the settings' repr.
+      line, and no consent request id either (the request logger and uvicorn's access log write
+      `/oauth/requests/[redacted]`, and blank `code`/`state`/token values in a query; round 3, ADR D16); neither
+      signing key is in the settings' repr.
 - [x] **AC14 — native-app callbacks** (round 2; ADR D7, D13). Registration and metadata documents take `web`
       (`https://…`), `loopback` (`http://localhost|127.0.0.1|[::1][:port]/…`, any port) and `app` callbacks: a scheme
-      matching `^[a-z][a-z0-9+.-]{1,63}$`, not on the contract's blocklist, then something. `cursor://…`, `vscode://…`
-      and `com.example.app:/oauth2redirect` work. Refused: every blocklisted scheme, uppercase spellings (never
+      matching `^[a-z][a-z0-9+.-]{1,63}$`, not blocked, and reverse-DNS or in `MCP_APP_SCHEMES` (round 3, contract
+      Addendum 2), then something. `cursor://…`, `vscode://…`, `vscode-insiders://…`, `windsurf://…`, `zed://…` and
+      `com.example.app:/oauth2redirect` work. Refused: every blocklisted scheme (exact names; the families `ms-`,
+      `itms`, `x-apple`; browser launchers `microsoft-edge`, `x-safari-`, `googlechrome`, `firefox`, `opera`,
+      `brave`, `edge`), a scheme neither reverse-DNS nor listed (`myapp://`), uppercase spellings (never
       normalised into a match), http(s) lookalikes, whitespace or controls anywhere, fragments (even empty), userinfo,
       backslashes, non-ASCII. An app callback matches exactly; PKCE (S256) is mandatory for it as for every client.
 - [x] **AC15 — the callback on the consent page and in the redirect.** `GET /oauth/requests/{id}` adds
       `redirect_kind` and `redirect_uri` and keeps `redirect_host` (host or host:port, `[::1]` bracketed, for web and
-      loopback; `<scheme>://<authority>` or `<scheme>:` for an app). `/oauth/decide`'s `redirect_to` is the callback
+      loopback; `<scheme>://<authority>` for an app with an authority, and the whole callback without its query for an
+      opaque one, round 3). `/oauth/decide`'s `redirect_to` is the callback
       byte for byte, then `?` (or `&` when it has a query) and the parameters.
 - [x] **AC16 — Connected apps** (ADR D14). `GET /oauth/grants` (session) answers `{"grants": [...]}`: the caller's
       live grants, newest first, each `{id, client_id, client_name, client_uri|null, redirect_kind, redirect_host,
       created_at, last_used_at|null}`. `DELETE /oauth/grants/{id}` (session) ends one (`revoked_by_user`), committed,
       204; 404 when not the caller's, already ended or malformed. Its access tokens are refused at the next MCP call,
       its refresh token at the next refresh. An MCP access token can do neither.
-- [x] **AC17 — refresh reuse grace** (ADR D15). `MCP_REFRESH_REUSE_GRACE_SECONDS` (default 30; 0 off): the previous
-      refresh token, from its client, within the grace of its rotation, rotates again and keeps the grant; the token
-      that retry superseded, presented later, ends the grant; retrying doesn't extend the grace; outside it, reuse
-      ends the grant.
+- [x] **AC17 — refresh reuse grace** (ADR D15, revised in round 3). `MCP_REFRESH_REUSE_GRACE_SECONDS` (default 30; 0
+      off). Refreshes of one grant are serialised (found by any token, locked by id, read fresh). The previous
+      refresh token, from its client, within the grace of its rotation, the first time, gets a sibling and keeps the
+      grant, the rotation's token staying live too; the first of the two used wins and the other is retired; a
+      retired token, or a second retry in the same rotation, ends the grant; two refreshes with one token keep the
+      grant whichever answer the client keeps; retrying doesn't extend the grace; outside it, reuse ends the grant;
+      past 16 retired tokens a retry ends the grant (`refresh_retry_limit`).
 - [x] **AC18 — signing-key rotation** (ADR D15). Every access token carries `kid`, the RFC 7638 thumbprint.
       `MCP_SIGNING_KEY_PREVIOUS` (optional, checked as a P-256 PEM when on, not in the repr) verifies only: tokens it
       signed work while it is set and are refused once it is removed; a `kid` naming no key we hold, naming none, or
@@ -105,6 +127,16 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       `my_preset`, refresh, a grace retry, Connected apps, revocation, sign-out-everywhere). The official MCP
       TypeScript SDK signs in to a running server (discovery, DCR, PKCE) and calls tools
       (`scripts/mcp_sdk_check/`).
+- [x] **AC20 — unauthenticated storage is bounded** (round 3, ADR D18). `/oauth/register` per IP per hour
+      (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10); metadata-document fetches (cache misses) per IP per minute
+      (`OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, 30; over it a 429 page with `Retry-After`; a cached document isn't
+      counted); past `MCP_MAX_UNUSED_CLIENTS` (50,000) unused registrations, `/oauth/register` answers 503
+      `temporarily_unavailable` with `Retry-After`; a client's callbacks are at most 10 and 2,048 characters in all.
+      A metadata document is fetched uncompressed only and counted in raw bytes; an address hiding a private IPv4 one
+      in IPv6 (NAT64, IPv4-compatible, 6to4, Teredo) is never fetched (ADR D8).
+- [x] **AC21 — PostgreSQL out of reach** (round 3, ADR D17). `/oauth/token` and `/mcp` answer 503
+      `temporarily_unavailable` with `Retry-After: 5`; no token is minted, a refresh token isn't spent, the server
+      keeps serving.
 
 ## Design (ADR 0001, in brief)
 
@@ -115,10 +147,24 @@ The ADR is the design. In brief:
   spent by GETDEL (D6), strict callbacks (D7), an SSRF-safe document fetch (D8), and a hand-written JSON-RPC router
   over the existing services (D9). Round 2: native apps' private-use schemes with PKCE (D13), the person's
   Connected apps (D14), a refresh retry grace and key rotation by `kid` (D15).
-- **Rejected alternative:** HS256 access tokens under `AUTH_SECRET_KEY` (D4 B): the session verifier ignores `aud`, so
-  only a separate key makes the two kinds impossible to swap.
+- **Rejected alternative:** HS256 access tokens under `AUTH_SECRET_KEY` (D4 B): kept apart from sessions only by PyJWT's
+  default refusal of an `aud` the verifier didn't ask for and by our `typ` check, both of which a refactor can drop;
+  a separate ES256 key keeps them apart by construction (corrected in round 3: round 2 said the verifier "ignores
+  `aud`", which isn't so).
 - **Blast radius:** ADR § Blast radius. Grep-verified non-consumers: `/.well-known/open-ranking.json` and
   `/.well-known/nostr.json` (other paths), every `verify_token` route (refuses only `at+jwt`, which no session is).
+  Consumers of the changed `revoke_sessions` (`grep -rn revoke_sessions app/`): `POST /user/sessions/revoke` and the
+  admin's `POST /admin/users/{pubkey}/sessions/revoke`, which now also ends that person's MCP grants (round 3, the J1
+  judge; `test_an_admin_revocation_also_ends_the_users_mcp_grants`).
+- **Outside the ADR's blast radius, named (the J3 judge):**
+  - `.dockerignore` (`scripts/mcp_sdk_check/`, `node_modules/`) and `.gitignore` (`node_modules`): keep the SDK check's
+    Node packages out of the image and the repo. Needed by AC19's check, nothing else.
+  - `README.md`: the fast-suite note on `MCP_ENABLED` (round 2: following the README literally unmounted the MCP
+    under the fast suite) and the paragraph on running the whole integration suite without the one-click checkout
+    (plain containers, strfry's `nofiles`, the Scorecard database so nothing skips). The latter is about every
+    integration test, not only this story's; it is here because AC19's Checks needed the whole suite green with
+    nothing skipped, and those steps are how the round-2 and round-3 runs were made. Kept, so the Checks can be
+    re-run; a reviewer who wants it split out can move it to its own doc change.
 
 ## Out of scope
 
@@ -142,8 +188,9 @@ Checked items have a handle; the rest are not covered, with a reason.
 - [x] **A registration whose last grant the sweep removes** is removed in the same sweep: found by the integration test
       against Postgres (the first build checked clients before deleting grants);
       `test_the_sweep_deletes_stale_grants_before_unused_clients` holds it in the fast suite.
-- [x] **Two refreshes racing with one token rotate it once:** `test_two_refreshes_with_one_token_rotate_it_once`
-      (integration, row lock).
+- [x] **Two refreshes racing with one token, the grace off:** one rotates and the other is reuse,
+      `test_two_refreshes_with_one_token_rotate_it_once_without_a_grace` (integration, row lock). With the grace on,
+      see the round-3 items below.
 - [x] **One app connected twice (two devices)** gets two grants, so one device's refresh never ends the other's:
       ADR D6; `test_the_limit_is_per_person_not_per_grant` connects twice and both tokens stand.
 - [x] **A name built to mislead** (bidi override, NUL): `test_registration_cleans_a_name_meant_to_mislead`.
@@ -152,10 +199,53 @@ Checked items have a handle; the rest are not covered, with a reason.
 - [x] **`my_assistant` for someone with no account** doesn't create an Assistant key:
       `test_my_assistant_never_creates_an_assistant`.
 - [x] **A client that loses a refresh answer and retries** (round 1 listed this as not covered): within the grace it
-      keeps its grant, `test_a_retry_within_the_grace_keeps_the_grant`; two refreshes racing with one token both
-      succeed, `test_two_refreshes_with_one_token_race_into_a_retry` (integration, row lock).
-- [x] **A thief racing the client within the grace**: whichever comes back with the superseded token ends the grant,
-      `test_the_token_a_retry_superseded_ends_the_grant`. Not derivable from AC17's wording.
+      keeps its grant, `test_a_retry_within_the_grace_keeps_the_grant`; the rotation's token stays live beside the
+      retry's, `test_a_retry_leaves_the_rotations_token_live_beside_its_own`.
+- [x] **A thief racing the client within the grace**: whichever comes back with the token the other's use retired
+      ends the grant, `test_the_token_a_sibling_race_retired_ends_the_grant`. Not derivable from AC17's wording.
+- [x] **Round 3, security review finding 1 — a thief presenting the previous token twice within the grace** (round 2
+      forgot the client's token, so it came back "unknown" and the thief kept the grant):
+      `test_a_second_retry_of_one_token_ends_the_grant`,
+      `test_a_thief_retrying_twice_cannot_make_the_grant_forget_the_clients_token`,
+      `test_a_thief_cycling_retries_cannot_make_the_grant_forget_the_clients_token` (retry, rotate, retry, rotate:
+      every retired token is still remembered), `test_a_thief_retrying_twice_ends_the_grant_against_postgres` (I).
+- [x] **Round 3, finding 3 — two refreshes with one token, the client keeping either answer** (round 2 ended the grant
+      if it kept the first): `test_keeping_either_answer_of_a_duplicate_refresh_keeps_the_grant` (2, serialised);
+      the interleaving step by step on a real asyncio lock (B finds the grant while A holds it, then reads A's
+      rotation), `test_two_refreshes_interleaved_on_the_lock_keep_the_grant` (2); on real Postgres row locks,
+      concurrently, `test_two_refreshes_with_one_token_race_into_a_sibling` (I, 2).
+- [x] **A grant whose retries were raced again and again** stays bounded: past 16 retired tokens a retry ends it,
+      `test_a_grant_that_retried_too_often_ends_at_the_next_retry`. Not derivable from any AC.
+- [x] **Round 3, finding 2 — a gzip bomb as a metadata document**: never inflated (a decoder that counts calls proves
+      it), any `Content-Encoding` but identity refused, `Accept-Encoding: identity` sent:
+      `test_a_gzip_bomb_is_never_inflated`, `test_a_compressed_answer_is_refused_unread` (4),
+      `test_the_fetch_asks_for_no_compression`, `test_identity_said_out_loud_is_taken`.
+- [x] **Round 3, finding 7 — IPv6 addresses that carry a private IPv4 one** (NAT64 of 10.0.0.1 was `is_global`):
+      `test_an_ipv6_address_hiding_a_private_one_is_never_fetched` (11), `test_nat64_of_a_public_address_is_public`.
+- [x] **Round 3, finding 4 — an anonymously registered `https://evil/x` used as an open redirector**:
+      `test_an_authorize_fault_on_a_web_callback_is_a_page_not_a_redirect` (5); loopback and app still go back,
+      `test_an_authorize_fault_on_a_loopback_or_app_callback_still_goes_back` (2); the person's Deny still goes back
+      to a web callback, `test_a_web_callback_still_gets_the_persons_deny`.
+- [x] **Round 3, finding 5 — storage anyone can grow**: `test_registration_is_limited_per_ip_per_hour`,
+      `test_metadata_document_fetches_are_limited_per_ip`, `test_a_cached_metadata_document_is_not_counted`,
+      `test_registration_stops_with_503_past_the_unused_cap`, `test_a_used_registration_does_not_count_toward_the_cap`,
+      `test_registration_refuses_callbacks_over_2kb_in_all`,
+      `test_a_metadata_document_with_callbacks_over_2kb_gets_a_page`,
+      `test_registrations_no_grant_uses_are_counted_against_postgres` (I).
+- [x] **Round 3, finding 6 — schemes that open a browser or an OS handler** (`microsoft-edge:https://evil/`,
+      `ms-msdt:`, `search-ms:`, ...): `test_an_app_scheme_outside_the_policy_is_refused` (42),
+      `test_an_app_scheme_inside_the_policy_is_taken` (7), `test_the_allow_list_is_a_setting`,
+      `test_exact_blocked_names_do_not_refuse_a_longer_reverse_dns_scheme` (3, the reading agreed with Brainstorm-UI),
+      and an opaque callback shown whole, `test_an_opaque_app_callback_is_shown_whole` (5).
+- [x] **Round 3, finding 8 — the consent request id in the logs**:
+      `test_the_request_logger_never_writes_a_consent_request_id`,
+      `test_the_access_log_redacts_the_request_id_and_secret_query_values`; seen live in uvicorn's output (Checks).
+- [x] **Round 3, J2 — an HS256 `at+jwt` under `AUTH_SECRET_KEY` without `aud`**, which PyJWT's audience default
+      doesn't stop: `test_an_hs256_at_jwt_without_aud_is_never_a_session` (3) and its control
+      `test_the_same_token_without_the_at_jwt_header_is_a_session`. With the `typ` refusal disabled, these three
+      fail and nothing else does (mutation run, Checks).
+- [x] **Round 3, J1 — an admin's session revocation** also ends the person's grants:
+      `test_an_admin_revocation_also_ends_the_users_mcp_grants`.
 - [x] **A callback with a query of its own** (`?tenant=a%20b&flag`): round 1 re-encoded it (`%20` → `+`), so
       `redirect_to` didn't start with the registered callback; `test_decide_appends_to_a_callback_that_already_has_a_query`.
 - [x] **Every blocklisted scheme, in both `scheme://` and `scheme:` shapes**, and 53 other refused shapes:
@@ -180,9 +270,11 @@ Checked items have a handle; the rest are not covered, with a reason.
 | Redis (requests, codes) | down | the endpoint 500s; no code or request is half-made (each is one SET/GETDEL) | not covered: shared by every Redis-backed route |
 | Redis (document cache, spent-code memory) | write fails | logged, the flow goes on (a reuse then can't end the grant) | not covered: best-effort by design |
 | Redis (rate limits) | down | 500, as every limiter here | not covered: shared |
-| PostgreSQL | down | token/register/verify 500 before answering; nothing is claimed saved that isn't committed | integration suite (happy paths) |
-| PostgreSQL | two refreshes at once | `FOR UPDATE`: one rotates, the other is a reuse | `test_two_refreshes_with_one_token_rotate_it_once` |
-| A client's metadata document | unreachable, slow, too big, redirecting, private, not JSON, not naming itself | an HTML page naming why; nothing redirected | `tests/test_mcp_client_metadata.py` (29), `test_a_metadata_document_that_does_not_stand_gets_a_page` |
+| PostgreSQL | down at `/oauth/token` or `/mcp` | 503 `temporarily_unavailable`, `Retry-After: 5`; nothing minted, the refresh token not spent; the server keeps serving (ADR D17) | H `test_the_token_endpoint_answers_503_and_mints_nothing_while_postgres_is_down`, `test_a_refresh_answers_503_while_postgres_is_down`, `test_the_mcp_answers_503_while_postgres_is_down`; live, Postgres stopped (Checks, Round 3) |
+| PostgreSQL | down at `/oauth/register`, `/oauth/authorize`, `/oauth/decide`, `/oauth/grants`, `/oauth/revoke` | 500, as every other route; nothing is claimed saved that isn't committed | not covered: a person at a browser page or a one-off call, retried by hand; shared with every DB-backed route |
+| PostgreSQL | two refreshes at once | the grant locked by id and read fresh: one rotates; with the grace, the other is the first retry (a sibling), without it a reuse | I `test_two_refreshes_with_one_token_race_into_a_sibling` (2), `test_two_refreshes_with_one_token_rotate_it_once_without_a_grace`; H `test_two_refreshes_interleaved_on_the_lock_keep_the_grant` (2) |
+| PostgreSQL | down during the sweep cronjob | logged ("errored"), the loop sleeps its interval and tries again; the process isn't stopped | H `test_the_sweep_logs_a_db_error_and_keeps_going` |
+| A client's metadata document | unreachable, slow, too big, redirecting, private, not JSON, not naming itself, compressed, behind an IPv6 form of a private address | an HTML page naming why; nothing redirected | `tests/test_mcp_client_metadata.py` (29 + 19 in round 3), `test_a_metadata_document_that_does_not_stand_gets_a_page` |
 | Neo4j (graph tools) | slow | 40 s tool deadline → tool error | `test_a_slow_tool_is_cut_off` |
 | Neo4j / services | 500 | tool error without the detail | `test_a_500s_detail_is_never_shown`, `test_an_unexpected_exception_is_a_tool_error` |
 | `/shortestPath` repo | timeout (504) | its own sentence | `test_path_only_hops_and_a_timeout` |
@@ -198,7 +290,8 @@ Checked items have a handle; the rest are not covered, with a reason.
 Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py`, `P` = `tests/test_mcp_protocol.py`,
 `T` = `tests/test_mcp_tools.py`, `I` = `tests/integration/test_mcp_oauth_integration.py`; round 2: `N` =
 `tests/test_mcp_native_apps.py`, `A` = `tests/test_mcp_connected_apps.py`, `R` = `tests/test_mcp_token_robustness.py`,
-`E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`.
+`E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`; round 3: `H` =
+`tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`.
 
 - AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_a_p256_key_and_an_origin_when_on`
 - AC2 → O `test_protected_resource_metadata_names_the_mcp_url_and_its_issuer`,
@@ -220,14 +313,17 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
   `test_the_token_endpoint_takes_a_form_once_per_field`, `test_http_basic_names_the_client_and_must_agree_with_the_form`,
   `test_refresh_rotates_and_a_replaced_token_ends_the_grant`, `test_another_clients_refresh_token_is_refused_and_not_spent`,
   `test_an_idle_refresh_token_ends_the_grant`; I `test_the_whole_flow_against_postgres_and_redis`,
-  `test_refresh_rotation_and_reuse_against_postgres`, `test_two_refreshes_with_one_token_rotate_it_once_without_a_grace`
+  `test_refresh_rotation_and_reuse_against_postgres`, `test_two_refreshes_with_one_token_rotate_it_once_without_a_grace`;
+  H `test_the_token_endpoint_answers_503_and_mints_nothing_while_postgres_is_down`
 - AC8 → O `test_revoking_the_refresh_token_ends_the_grant_and_its_access_token`, `test_revoking_with_the_access_token_ends_the_grant`,
   `test_revoking_is_silent_for_unknown_tokens_and_other_clients`, `test_a_sign_out_everywhere_ends_the_grant_at_refresh`,
   `test_a_sign_out_everywhere_ends_the_grant_at_the_next_call`, `test_revoke_sessions_ends_every_grant_in_its_transaction`,
-  `test_a_grant_ended_or_handed_to_another_person_is_refused`; I `test_ending_every_grant_of_a_person_and_the_sweep`
+  `test_a_grant_ended_or_handed_to_another_person_is_refused`; I `test_ending_every_grant_of_a_person_and_the_sweep`;
+  V `test_an_admin_revocation_also_ends_the_users_mcp_grants`
 - AC9 → O `test_a_session_token_is_refused_at_mcp`, `test_an_mcp_token_is_never_a_session`,
   `test_an_hs256_token_shaped_like_an_access_token_is_refused`, `test_tokens_with_another_key_audience_or_an_expiry_are_refused`,
-  `test_an_mcp_access_token_cannot_decide`
+  `test_an_mcp_access_token_cannot_decide`; V `test_an_hs256_at_jwt_without_aud_is_never_a_session` (3),
+  `test_the_same_token_without_the_at_jwt_header_is_a_session`
 - AC10 → O `test_no_token_is_a_401_naming_the_resource_metadata`, `test_cors_exposes_the_sign_in_challenge_and_protocol_version`;
   P `test_initialize_negotiates_the_version` (5), `test_the_instructions_name_the_person_and_their_events_url`, `test_ping`,
   `test_notifications_and_responses_get_202_and_no_body`, `test_protocol_faults_are_json_rpc_errors` (5),
@@ -237,34 +333,61 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
   `test_arguments_are_checked_against_the_tools_own_schema` (12), `test_an_events_tool_asked_here_points_to_brainstorm_events`,
   `test_an_unknown_tool_lists_the_tools`, `test_tools_call_without_a_name_is_invalid_params`; T (all 24)
 - AC12 → P `test_over_the_limit_a_call_is_told_how_long_to_wait`, `test_the_limit_is_per_person_not_per_grant`;
-  O `test_a_grant_refreshing_in_a_loop_is_held_back_on_its_own`
+  O `test_a_grant_refreshing_in_a_loop_is_held_back_on_its_own`; H `test_registration_is_limited_per_ip_per_hour`
 - AC13 → O `test_no_code_or_token_reaches_a_log_line`, `test_the_signing_key_never_shows_in_the_settings_repr`,
   `test_a_good_request_goes_to_the_consent_page_and_can_be_read` (no raw id in Redis),
   `test_approving_mints_a_code_for_the_callback_and_spends_the_request` (no raw code in Redis),
   `test_the_code_becomes_an_es256_at_jwt_for_the_person` (refresh stored hashed); R
-  `test_the_previous_key_never_shows_in_the_settings_repr`
+  `test_the_previous_key_never_shows_in_the_settings_repr`; H
+  `test_the_request_logger_never_writes_a_consent_request_id`,
+  `test_the_access_log_redacts_the_request_id_and_secret_query_values`
 - AC14 → N `test_each_kind_of_callback_and_how_it_is_shown` (12), `test_a_callback_outside_the_rules_is_refused` (96),
   `test_non_strings_are_refused`, `test_the_longest_scheme_allowed_is_64_characters`,
   `test_an_app_callback_matches_exactly_and_loopback_on_any_port`, `test_registration_takes_native_app_callbacks` (4),
   `test_registration_refuses_a_dangerous_scheme_or_shape` (11), `test_an_app_callback_not_registered_exactly_gets_a_page` (6),
   `test_pkce_is_still_required_for_an_app`, `test_an_app_code_needs_its_verifier_and_its_exact_callback`,
-  `test_a_metadata_document_may_name_app_callbacks`, `test_a_metadata_document_naming_a_blocked_scheme_gets_a_page`
+  `test_a_metadata_document_may_name_app_callbacks`, `test_a_metadata_document_naming_a_blocked_scheme_gets_a_page`;
+  H `test_an_app_scheme_outside_the_policy_is_refused` (42), `test_an_app_scheme_inside_the_policy_is_taken` (7),
+  `test_the_allow_list_is_a_setting`, `test_exact_blocked_names_do_not_refuse_a_longer_reverse_dns_scheme` (3)
 - AC15 → N `test_an_app_callback_is_shown_with_its_kind_and_exact_uri`, `test_the_request_names_the_callback_it_will_use` (4),
   `test_params_follow_the_callback_byte_for_byte`, `test_decide_appends_to_a_callback_that_already_has_a_query`,
-  `test_an_app_denial_and_a_refusal_go_back_to_the_app`; E (both kinds)
+  `test_an_app_denial_and_a_refusal_go_back_to_the_app`; E (both kinds); H
+  `test_an_opaque_app_callback_is_shown_whole` (5)
+- AC5 (round 3) → H `test_an_authorize_fault_on_a_web_callback_is_a_page_not_a_redirect` (5),
+  `test_an_authorize_fault_on_a_loopback_or_app_callback_still_goes_back` (2), `test_a_web_callback_still_gets_the_persons_deny`
 - AC16 → A (all 13); I `test_connected_apps_against_postgres`; E `test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j`
   (mint → call → disconnect → call refused → refresh refused, over HTTP); S
 - AC17 → R `test_the_default_grace_is_30_seconds`, `test_a_retry_within_the_grace_keeps_the_grant`,
-  `test_retrying_again_in_the_same_grace_still_works`, `test_a_retry_does_not_extend_the_grace`,
-  `test_reuse_after_the_grace_ends_the_grant`, `test_the_token_a_retry_superseded_ends_the_grant`,
+  `test_a_retry_leaves_the_rotations_token_live_beside_its_own`, `test_a_retry_does_not_extend_the_grace`,
+  `test_reuse_after_the_grace_ends_the_grant`, `test_the_token_a_sibling_race_retired_ends_the_grant`,
+  `test_a_grant_that_retried_too_often_ends_at_the_next_retry`,
   `test_a_grace_of_zero_makes_any_reuse_end_the_grant`, `test_another_client_retrying_is_refused_and_ends_nothing`,
-  `test_a_retry_on_an_ended_grant_is_refused`, `test_revoking_with_a_superseded_token_ends_the_grant`; I
-  `test_two_refreshes_with_one_token_race_into_a_retry`, `test_the_reuse_grace_against_postgres`; E; S
+  `test_a_retry_on_an_ended_grant_is_refused`, `test_revoking_with_a_retired_token_ends_the_grant`; H
+  `test_a_second_retry_of_one_token_ends_the_grant`,
+  `test_a_thief_retrying_twice_cannot_make_the_grant_forget_the_clients_token`,
+  `test_a_thief_cycling_retries_cannot_make_the_grant_forget_the_clients_token`,
+  `test_keeping_either_answer_of_a_duplicate_refresh_keeps_the_grant` (2),
+  `test_two_refreshes_interleaved_on_the_lock_keep_the_grant` (2); I
+  `test_two_refreshes_with_one_token_race_into_a_sibling` (2), `test_a_thief_retrying_twice_ends_the_grant_against_postgres`,
+  `test_the_reuse_grace_against_postgres`; E; S. (Round 2's two R tests "retrying again in the same grace still works" and "the token a
+  retry superseded ends the grant" asserted the behaviour the review found unsafe; they were removed, replaced by the
+  H tests and `test_a_retry_leaves_the_rotations_token_live_beside_its_own` /
+  `test_the_token_a_sibling_race_retired_ends_the_grant`.)
 - AC18 → R `test_every_token_names_its_key_by_rfc7638_thumbprint`, `test_a_rotated_key_keeps_old_tokens_while_previous_is_set`,
   `test_an_unknown_missing_or_mismatched_kid_is_refused`, `test_settings_check_the_previous_key_when_on`; by hand
   against a running server (Checks)
 - AC19 → E `test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j`,
   `test_a_sign_out_everywhere_ends_every_connected_app`; S
+- AC20 → H `test_registration_is_limited_per_ip_per_hour`, `test_metadata_document_fetches_are_limited_per_ip`,
+  `test_a_cached_metadata_document_is_not_counted`, `test_registration_stops_with_503_past_the_unused_cap`,
+  `test_a_used_registration_does_not_count_toward_the_cap`, `test_registration_refuses_callbacks_over_2kb_in_all`,
+  `test_a_metadata_document_with_callbacks_over_2kb_gets_a_page`; C `test_the_fetch_asks_for_no_compression`,
+  `test_a_compressed_answer_is_refused_unread` (4), `test_a_gzip_bomb_is_never_inflated`,
+  `test_identity_said_out_loud_is_taken`, `test_an_ipv6_address_hiding_a_private_one_is_never_fetched` (11),
+  `test_nat64_of_a_public_address_is_public`; I `test_registrations_no_grant_uses_are_counted_against_postgres`
+- AC21 → H `test_the_token_endpoint_answers_503_and_mints_nothing_while_postgres_is_down`,
+  `test_a_refresh_answers_503_while_postgres_is_down`, `test_the_mcp_answers_503_while_postgres_is_down`,
+  `test_the_sweep_logs_a_db_error_and_keeps_going`; live (Checks, Round 3)
 
 ## Checks
 
@@ -303,7 +426,35 @@ callback's own query (AC15); following the README literally (`cp env.example .en
 which unmounted the MCP under the fast suite (36 errors in `P` alone); `env.example` now leaves it commented and the
 README says so.
 
+### Round 3 (2026-12-03, Python 3.12.3, Node 24.23.0)
+
+Same stores as round 2 (plain containers `postgres:16`, `redis:7`, `neo4j:5` on 7688, strfry on 7778 with
+`nofiles = 0`, a `scorecard` database), `.env` from `env.example` per the README.
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Proof first (round 2's code) | the round-3 tests (`H`, the new `C` and `V` tests) run in a worktree of round 2's commit `36d78f7`, with its own harness | 1 | 80 failed, 67 passed. Every code finding's tests failed: findings 1/3 (second retry, thief erasing the client's token, keeping the rotation's answer), 2 (identity asked, compressed refused, the bomb inflated), 4 (5 web faults redirected), 5 (register limit, fetch limit, unused cap, 2 KB), 6 (40 of 42 schemes accepted; opaque `redirect_host`), 7 (5 NAT64/IPv4-compatible addresses fetched), 8 (the id in the request log; no access-log filter), J2's 503 paths. Passing there, as they should: controls (loopback/app faults still go back, allowed schemes, the Deny, a cached document, already-refused IPv6 forms) and the tests of behaviour round 2 already had (J1 admin revocation, J2 sweep error path, J2 `at+jwt` refusal: proved by mutation below) |
+| Mutation (J2) | `decrypt_jwt_token`'s `at+jwt` refusal disabled; every MCP and session test file run | 1 | exactly 3 failed: `test_an_hs256_at_jwt_without_aud_is_never_a_session` (3); the other 437 passed, as the judge found (refusal restored after) |
+| Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all`, foreground, exit by brace-redirect | 0 | black, isort, flake8 clean; mypy clean (236 files); 2598 passed, 267 deselected, none skipped (round 2: 2436 / 264) |
+| Migration | `alembic upgrade head`; `downgrade -1`; `upgrade head`; `alembic check`; single head `c7a1e5f3b902` | 0 / 0 / 0 / 255 | `alembic check` reports only the two documented orphaned columns. By hand: a grant with `superseded_refresh_hash` gets it in `retired_refresh_hashes` on upgrade, and back on downgrade |
+| Integration, whole suite | `SCORECARD_DB_URL=… USER_IDS_ENABLED=true poetry run pytest -m integration` | 0 | 267 passed, 0 skipped (12 in `I`+`E`). A second run on the same `scorecard` database failed `test_reconcile_stops_when_an_id_went_to_another_pubkey` (user ids, not this story: it leaves an id 7000 that its next run collides with); on a freshly migrated `scorecard` database, 267 passed |
+| Official SDK interop | the round-2 command, `npm ci` from the new `package-lock.json`, `POSTGRES_CONTAINER`/`NEO4J_CONTAINER` naming the stores | 0 | 67 checks passed (grace retry included: one retry is still taken) |
+| PostgreSQL down, live | uvicorn with the MCP on; a live grant; `docker stop` of the Postgres container; `POST /oauth/token` (refresh) and `POST /mcp`; `docker start`; both again | — | both `503` `temporarily_unavailable`, `Retry-After: 5`, `/health` 200 throughout, no traceback; after the restart `/mcp` 200 and the same refresh token rotates (it wasn't spent) |
+| Log redaction, live | the SDK run's server output | — | `path=/oauth/requests/[redacted]` (request logger) and `"GET /oauth/requests/[redacted] HTTP/1.1"` (uvicorn's access log) |
+
 ### Gate self-checks (no blinded judge available)
+
+Round 3 (after three blinded judges kicked round 2 back; the round-3 session could not spawn them again). J1: the
+ADR's repo fact on `decrypt_jwt_token` is now what PyJWT 2.15.1 does (reproduced: an `aud`-bearing token raises
+`InvalidAudienceError`), D4 B's rejection rests on that default being droppable and on key separation; the blast
+radius names the admin route (`grep -rn revoke_sessions app/`: two routes) with a test; the dev-only npm dependency
+is a listed trigger with a lockfile; D15–D18 each name their modules and settings, with real rejected options (D15 D,
+D16 B, D17 B, D18 B). J2: the Postgres-down row is covered (fast and live), the sweep's DB error has a row and a
+test, the stale handles are gone, the `at+jwt` refusal is measured (mutation above). Round-3 edge cases not derivable
+from an AC: the thief cycling retries, the retired-token cap, the exact-name reading. Every handle named in this
+file was checked to exist (`grep -oE` of every backticked `test_` name against `def` lines in `tests/`: 161, none
+missing). J3: gate and integration above; outside the ADR's blast radius only `.dockerignore`, `.gitignore` and
+`README.md`, named and justified under Design; no skip markers in the run (`grep -ci skipped`: 0).
 
 Round 2 walked the same rubrics: J1, D13–D15 each name modules, endpoints and settings, with real rejected options
 (D13 B/C, D14 B, D15 B/C), and the blast radius adds the new module, migration, endpoints, settings and script
@@ -323,4 +474,5 @@ Round 1:
   two devices); every external dependency has an error-path row; every AC has handles; the plan fails on the
   pre-implementation code (no `/oauth/*` or `/mcp` route existed: every O/P test 404s there).
 - **J3 (readiness):** the gate command's result is in the table above; the diff stays inside the ADR's blast radius
-  (plus docs and tests); every planned handle exists; `grep -n skip` over the new tests finds none.
+  (plus docs and tests); every planned handle exists; `grep -n skip` over the new tests finds none. (Round 2's
+  renames left two stale handles in this file, which the round-2 J3 judge found; round 3 checks this mechanically.)

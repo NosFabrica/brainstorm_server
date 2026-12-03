@@ -10,6 +10,10 @@ addendum of the same day (round 2: native-app callbacks, Connected apps, token r
 differ. Brainstorm-UI's `/connect` page and Settings, and brainstorm-k8s' `mcp` host, were built in parallel against it.
 **Round 2** (D7 revised, D13–D15 new) changed no earlier decision's direction; it closed the gaps the first round listed
 under Debt.
+**Round 3** (the security review and the gate judges, same day; the contract's Addendum 2): D4's rejection reason and the
+repo fact under it corrected; D7 (app-scheme policy, opaque callbacks shown whole, no redirect to a web callback on an
+authorize fault), D8 (no compression, IPv6 forms of IPv4), D10 and D15 (refreshes serialised per grant, a retry mints a
+sibling) revised; D16–D18 new; the blast radius names the admin route that now also ends grants.
 
 ## Context
 
@@ -29,12 +33,17 @@ owes this ADR and runs the Standard phases:
 - **response headers**: CORS now exposes `WWW-Authenticate` and `Mcp-Protocol-Version`; the MCP answers
   `Mcp-Protocol-Version`;
 - **request routing**: root-mounted `/mcp`, `/oauth/*`, `/.well-known/oauth-*`;
-- a **wire format**: the access token's claims and the MCP tools' names and inputs.
+- a **wire format**: the access token's claims and the MCP tools' names and inputs;
+- a **new dependency**, dev-only: `scripts/mcp_sdk_check/` installs `@modelcontextprotocol/sdk` and `nostr-tools` from
+  npm (pinned in its `package.json` and `package-lock.json`) to sign in with the official MCP SDK. It is never in the
+  server's image (`.dockerignore`) nor in `poetry.lock`; the server itself takes no new dependency (D9).
 
 ### Repo facts this builds on
 
-- Session tokens are HS256 JWTs signed with `AUTH_SECRET_KEY` (`utils/auth/auth_util.py`); `decrypt_jwt_token` pins
-  the algorithm but never checks `aud` or `iss`. `verify_token` adds a `session_version` check (Redis-cached 60 s;
+- Session tokens are HS256 JWTs signed with `AUTH_SECRET_KEY` (`utils/auth/auth_util.py`). `decrypt_jwt_token` pins
+  the algorithm and passes no `audience`, so PyJWT (2.15.1) refuses any token that *carries* an `aud` claim
+  (`InvalidAudienceError`, its default `verify_aud`); a token without `aud` is checked for neither audience nor
+  issuer. Sessions carry neither. `verify_token` adds a `session_version` check (Redis-cached 60 s;
   `POST /user/sessions/revoke` bumps it).
 - Every graph read takes an observer and that observer's preset cutoffs (`resolve_verified_cutoffs`); ORE's
   `ensure_pov_available` is the "scores exist for this pov" gate.
@@ -93,9 +102,14 @@ The page reads `GET /oauth/requests/{id}` and posts `POST /oauth/decide` with th
 
 **Options considered:**
 - **A (chosen): as above.**
-- **B: HS256 access tokens under `AUTH_SECRET_KEY`.** Rejected: the session verifier ignores `aud`, so a token minted
-  with the same key and algorithm could be replayed as a session; a separate asymmetric key makes that impossible by
-  construction, not by a check someone can drop.
+- **B: HS256 access tokens under `AUTH_SECRET_KEY`.** Rejected. Today an `aud`-bearing access token would be refused
+  by the session verifier, but only by PyJWT's default of refusing `aud` when no audience is passed, plus our `typ`
+  check: drop either (a refactor that passes an audience, a library change, a token minted without `aud`) and a token
+  with the same key and algorithm verifies as a session; the other way round, the MCP verifier would have to refuse
+  sessions by their claims alone. And every holder of `AUTH_SECRET_KEY` could mint MCP tokens. A separate ES256 key
+  makes the separation hold by construction, whatever either verifier checks, and lets the MCP key rotate on its own
+  (D15). `test_an_hs256_at_jwt_without_aud_is_never_a_session` pins the `typ` refusal for the one case the audience
+  default doesn't cover (it fails with the refusal removed).
 - **C: opaque access tokens stored hashed** (the team connector's). Rejected: a token row written per hour per grant
   and a lookup by hash per call, where the JWT needs only the grant's primary key (D5).
 
@@ -127,10 +141,18 @@ takes effect on the next call, not at the token's expiry. `last_used_at` is writ
 
 - **web**: `https://host/…`;
 - **loopback**: `http://localhost|127.0.0.1|[::1][:port]/…`;
-- **app**: a private-use scheme (D13), `<scheme>:…`, the scheme matching `^[a-z][a-z0-9+.-]{1,63}$` and not on the
-  contract's blocklist (`http`, `https`, `javascript`, `data`, `file`, `vbscript`, `about`, `blob`, `filesystem`, `ftp`,
+- **app**: a private-use scheme (D13), `<scheme>:…`, the scheme matching `^[a-z][a-z0-9+.-]{1,63}$`, not blocked, and
+  either reverse-DNS (it has a `.`, RFC 8252 § 7.1) or named in `MCP_APP_SCHEMES` (default
+  `cursor,vscode,vscode-insiders,windsurf,zed`), the contract's Addendum 2. Blocked, by exact name: the first
+  addendum's list (`http`, `https`, `javascript`, `data`, `file`, `vbscript`, `about`, `blob`, `filesystem`, `ftp`,
   `ws`, `wss`, `mailto`, `tel`, `sms`, `intent`, `content`, `view-source`, `chrome`, `chrome-extension`,
-  `moz-extension`, `ms-browser-extension`).
+  `moz-extension`, `ms-browser-extension`) and Addendum 2's OS handlers (`search`, `search-ms`, `shell`, `jar`, `res`,
+  `facetime`, `facetime-audio`, `skype`, `steam`, `smb`, `nfs`, `afp`, `ldap`, `telnet`, `ssh`, `callto`, `sip`,
+  `sips`, `vnc`, `rdp`, `webcal`, `irc`, `magnet`, `market`, `itunes`); by prefix: the families `ms-`, `itms` and
+  `x-apple` (as Brainstorm-UI reads them, so the page never refuses a scheme accepted here), and, from the security
+  review, schemes that open a browser on a URL of their own (`microsoft-edge`, `x-safari-`, `googlechrome`,
+  `firefox`, `opera`, `brave`, `edge`: `microsoft-edge:https://evil/` was accepted before). The blocklist wins over
+  the allow-list. (Round 2 had only the first list and took any other scheme.)
 
 Every kind: ASCII only; no whitespace, control character or backslash anywhere; no fragment (not even an empty `#`);
 no userinfo; at most 2048 characters. A spelling that would only match after normalising (an uppercase scheme, `HTTPS:`)
@@ -139,14 +161,22 @@ callback is compared to the client's list as a string, exactly, except that a lo
 (RFC 8252 § 7.3: a native app picks its port when it listens; Claude Code's metadata document lists port-less loopback
 callbacks). An app callback never matches loosely: not on another port, path, case or query. Until the client and its
 callback both stand, `/oauth/authorize` answers with an HTML page (CSP `default-src 'none'`, `frame-ancestors 'none'`)
-and never a redirect.
+and never a redirect. After that, a fault (no `response_type`, no PKCE, another resource) goes back to a loopback or
+app callback with `error=`, but is a page for a **web** callback: anyone may register `https://evil/x` anonymously,
+and a link to `/oauth/authorize` would otherwise make the MCP's domain redirect there (an open redirector, RFC 9700
+§ 4.11.2; the security review). A Deny at `/oauth/decide` still goes back to a web callback: it is a signed-in
+person's click on Brainstorm's own page, not a stranger's link, and the client needs the answer (contract
+Addendum 2).
 
 Parameters are appended to the callback exactly as registered (`?`, or `&` when it has a query): the first round
 re-encoded the callback's own query (`%20` became `+`), so a `redirect_to` no longer started with the registered
 callback byte for byte, which is what the consent page checks before following it.
 
 `GET /oauth/requests/{id}` names the callback (`redirect_uri`), its kind (`redirect_kind`) and `redirect_host`: the host
-(with a non-default port; `[::1]` bracketed) for web and loopback, `<scheme>://<authority>` or `<scheme>:` for an app.
+(with a non-default port; `[::1]` bracketed) for web and loopback; for an app with an authority (`scheme://…`)
+`<scheme>://<authority>`, and for an opaque one (no `//`) the whole callback without its query (round 2 showed
+`<scheme>:`, so `microsoft-edge:https://evil/` would have shown as `microsoft-edge:`). Either way the callback equals
+`redirect_host` or continues it with `/` or `?`, which is what Brainstorm-UI checks.
 
 ### D8 — Metadata documents are fetched without an SSRF hole
 
@@ -155,6 +185,13 @@ resolved by the server and refused unless every address is `is_global` (IPv4-map
 connected to that checked address with the name as TLS SNI and Host, so DNS rebinding can't swap the target. No
 redirects, no proxy (`trust_env=False`), 5 s for everything including the lookup, 64 KB, JSON object only. Cached in
 Redis an hour (`oauth:cimd:<sha256(url)>`); failures aren't cached.
+
+Round 3 (the security review): the request says `Accept-Encoding: identity`, an answer with any other
+`Content-Encoding` is refused unread, and the 64 KB are counted in raw bytes (`aiter_raw`): before, httpx asked for
+gzip and decoded before the cap, so one 64 KB chunk could inflate to ~150 MB, from an unauthenticated
+`/oauth/authorize`. IPv6 forms that carry an IPv4 address are unwrapped or refused: NAT64 (`64:ff9b::/96`, RFC 6052)
+is checked as its IPv4 address (`64:ff9b::a00:1` was `is_global`, and is 10.0.0.1); IPv4-compatible (`::/96`), 6to4
+(`2002::/16`), Teredo and local-use NAT64 (`64:ff9b:1::/48`) are refused.
 
 ### D9 — The MCP layer is hand-written JSON-RPC; tools wrap existing services
 
@@ -185,6 +222,12 @@ profile search, starting runs, anything that signs or publishes. A 500's detail 
   the first draft had 30/min per IP and nothing per grant.)
 - `/mcp`: per person (pubkey), every app and grant together, `MCP_RATE_LIMIT_PER_MINUTE` (60). Over it, a `tools/call`
   gets a tool error saying how long to wait; other methods a 429 with `Retry-After`.
+- Round 3: `/oauth/register` is limited per IP **per hour** instead (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10), and
+  metadata-document fetches per IP per minute (`OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, 30); D18 says why. This
+  pulls against the first bullet's reasoning for an app that registers (DCR) for all its users from shared egress:
+  such an app gets 10 new connections an hour per address. Metadata-document clients (Claude.ai, VS Code) are
+  unaffected after the first fetch (cached an hour, and a cache hit isn't counted). Raise the setting in the chart if
+  an app's users are refused.
 
 ### D11 — Mounting, headers and settings
 
@@ -259,14 +302,27 @@ document's URL).
 
 ### D15 — Token robustness: a refresh retry grace, and key rotation without a round of 401s
 
-- **Refresh reuse grace** (`MCP_REFRESH_REUSE_GRACE_SECONDS`, default 30, 0 turns it off, at most 300). Presenting the
-  immediately previous refresh token, from its own client, within the grace of its rotation (`refresh_rotated_at`) is
-  a retry of a refresh whose answer was lost: it rotates again, without ending the grant. The token the lost answer
-  carried is then remembered as superseded (`superseded_refresh_hash`), and presenting *it* later ends the grant: so if
-  a thief raced the client within the grace, whichever of the two comes back with the other token ends the grant, as
-  reuse detection should. A retry neither moves `refresh_rotated_at` nor the previous token, so retrying doesn't
-  extend the grace. Outside it, reuse ends the grant as before. Two refreshes racing with one token (row lock) now both
-  succeed, the second as a retry.
+- **Refresh reuse grace** (`MCP_REFRESH_REUSE_GRACE_SECONDS`, default 30, 0 turns it off, at most 300), as revised
+  in round 3 after the security review (migration `c7a1e5f3b902`):
+  - **Refreshes of one grant run one at a time.** The grant is found by any of its tokens (live, sibling, previous,
+    retired; one indexed `OR`, no lock), then locked by id (`SELECT … FOR UPDATE`) and read fresh, and only then is
+    the token placed. So a second refresh with the same token waits for the first and sees its rotation.
+  - **A retry mints a sibling.** The previous token, from its own client, within the grace of its rotation
+    (`refresh_rotated_at`), the first time since that rotation, is a retry of a refresh whose answer was lost: it gets
+    a new token (`sibling_refresh_hash`) and the rotation's token stays live too. The first of the two used for the
+    next rotation wins; the other is retired (`retired_refresh_hashes`, kept while the grant lives), and presenting a
+    retired token ends the grant (`refresh_reuse`). So a client that sent one refresh twice keeps its grant whichever
+    answer it kept, and a thief racing the client within the grace still ends the grant when either comes back with
+    the token the other's use retired.
+  - **One retry per rotation.** The previous token presented again once a sibling exists ends the grant: a lost
+    answer is retried once; a second retry is a thief (or a broken client). After the grace, as before.
+  - **Bounded.** Past `MAX_RETIRED_REFRESH_TOKENS` (16) retired tokens, a retry ends the grant
+    (`refresh_retry_limit`) instead of growing the row. A retry moves neither `refresh_rotated_at` nor the previous
+    token, so it doesn't extend the grace.
+  Round 2's grace *replaced* the live token with the retry's and remembered the replaced one in a single
+  `superseded_refresh_hash`: a thief presenting the previous token twice overwrote it, so the client's own token came
+  back as "unknown" without ending the grant and the thief kept it (finding 1), and two concurrent refreshes with one
+  token left the client holding a token that ended the grant if it kept the first answer (finding 3).
 - **Key rotation.** Every access token's header names its key (`kid`, the RFC 7638 thumbprint of the public key).
   `MCP_SIGNING_KEY_PREVIOUS` (optional PEM, verify only, checked like the signing key when on) is accepted alongside it.
   A token whose `kid` names neither, or names none, is refused before any signature is checked, and a token signed by
@@ -277,8 +333,57 @@ document's URL).
 - **A (chosen): as above.**
 - **B: return the same new token to a retry** (cache the answer for the grace). Rejected: the plaintext refresh token
   would have to be kept, against D4's "only hashes are stored".
+- **D: a table of every refresh token a grant issued** (a token family, each row spent or live). Rejected for now:
+  a row per refresh per grant (hourly, for months) and a second table, where the grant row with one sibling slot and
+  a bounded retired list serves the only case that needs more than the previous token (a raced retry). Revisit if
+  reuse of tokens older than the previous one must also end a grant.
 - **C: a JWKS endpoint and `kid` lookup by clients.** Rejected: only this server verifies its tokens; nobody else needs
   the keys.
+
+### D16 — Secrets in a URL stay out of the logs
+
+`GET /oauth/requests/{id}` carries the consent request's only secret in its path, and the request logger
+(`app.api.log_requests`, `path=`) and uvicorn's access log both wrote it (the security review). Both now go through
+`app/utils/log_redaction.redact_path`: the id becomes `[redacted]`, and so do the values of `code`, `state`, `request`,
+`code_verifier` and token parameters wherever a client put them in a query; uvicorn's `uvicorn.access` logger gets a
+filter at import (`install_access_log_redaction`). The URL shape (the contract's) is unchanged.
+
+**Options considered:**
+- **A (chosen): redact where the line is written.**
+- **B: move the id to a header or body.** Rejected: the shape is the contract's, and the consent page and the ingress
+  already use it.
+
+### D17 — PostgreSQL out of reach: 503 with Retry-After at `/oauth/token` and `/mcp`
+
+The token endpoint and `/mcp` answer `503 {"error":"temporarily_unavailable"}` with `Retry-After: 5` when the database
+can't be reached (`STORE_UNAVAILABLE`: SQLAlchemy's `OperationalError`, `InterfaceError`, pool `TimeoutError`, and
+`OSError`, which asyncpg's connect errors come through as). Nothing was committed, so no token exists; a refresh token
+is not spent; a code is (GETDEL ran first), so an exchange starts again from authorize. Before, they were a 500
+(J2 asked for this path to be covered).
+
+**Options considered:**
+- **A (chosen): 503 on the two endpoints clients call unattended.**
+- **B: a 500, as every other route.** Rejected: an MCP client takes a 500 at `/mcp` or the token endpoint as a broken
+  server or a refused sign-in; a 503 with `Retry-After` says to try again, and `/mcp` must not answer 401 (sign in
+  again) for a grant it couldn't check.
+
+### D18 — Unauthenticated storage is bounded (the security review)
+
+Before, one address could make per minute 300 `mcp_client` rows (≤ 16 KB, kept a day), 300 cached metadata documents
+and 300 pending requests. Now:
+- `/oauth/register`: `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR` (10) per IP (D10).
+- Metadata-document fetches (cache misses at `/oauth/authorize`): `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE` (30) per
+  IP; over it, a refusal page with 429 and `Retry-After`.
+- Registrations no grant uses: past `MCP_MAX_UNUSED_CLIENTS` (50,000) in all, `/oauth/register` answers 503
+  `temporarily_unavailable` with `Retry-After: 3600` until the sweep forgets day-old ones
+  (`count_unused_mcp_clients_on_db`).
+- A client's callbacks: at most 10 and 2,048 characters in all (registration and metadata documents).
+- Pending requests (`oauth:req:*`) stay bounded by the per-IP authorize limit and their 10-minute life; not changed.
+
+**Options considered:**
+- **A (chosen): per-IP limits plus a global cap, all settings.**
+- **B: require a registration to be used within minutes.** Rejected: the sweep already forgets unused ones daily, and
+  a shorter window would break a person who takes a while at the consent page.
 
 ## Consequences
 
@@ -293,8 +398,12 @@ document's URL).
   brainstorm-k8s and every connected app; changing one is a coordinated change.
 - A key rotation needs two deploys an hour apart (add the new key with the old as PREVIOUS; remove PREVIOUS), or every
   app takes one round of 401s and refreshes (refresh tokens aren't signed, so they survive either way).
-- A client that retries a lost refresh *after* the grace ends its own grant; within it, a thief holding the previous
-  token can rotate the chain once, until the client comes back with its token and ends the grant (D15).
+- A client that retries a lost refresh *after* the grace, or twice within it, ends its own grant; within it, a thief
+  holding the previous token gets one sibling, and the grant ends when the client or the thief next uses the token
+  the other's use retired (D15). A token older than the previous one is forgotten: presented, it is "unknown" and
+  ends nothing (as in round 1).
+- An app that registers per user (DCR) from a few shared addresses is limited to `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`
+  (10) new registrations an hour per address (D10, D18).
 - A native app's code can be intercepted on a device where another app registered the same scheme; PKCE makes it
   unredeemable (D13). Consent phishing under a known app's name and scheme is met only at the consent page.
 
@@ -311,15 +420,25 @@ document's URL).
   `e4b7c2a9d1f6`, models `McpClient` / `McpGrant`. Round 2: `app/services/mcp_redirect_uris.py`, migration
   `b3f8d2e6a1c4` (four `mcp_grant` columns), `GET`/`DELETE /oauth/grants`, settings `MCP_SIGNING_KEY_PREVIOUS` and
   `MCP_REFRESH_REUSE_GRACE_SECONDS`, `scripts/mcp_sdk_check/` (dev tooling: the official MCP TypeScript SDK signing in;
-  never in the image).
+  never in the image; `package-lock.json` pins it). Round 3: `app/utils/log_redaction.py` (D16), migration
+  `c7a1e5f3b902` (`sibling_refresh_hash`, `retired_refresh_hashes`; `superseded_refresh_hash` dropped), settings
+  `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, `MCP_MAX_UNUSED_CLIENTS`,
+  `MCP_APP_SCHEMES`.
 - **Changed:** `app/core/config.py` and `env.example` (settings, validator); `app/api.py` (CORS expose headers, the
-  sweep cronjob, a startup log line); `app/routers/router.py` (mount); `app/services/session_service.revoke_sessions`
+  sweep cronjob, a startup log line; round 3: the request logger's path redacted and a filter on uvicorn's access
+  log, D16); `app/routers/router.py` (mount); `app/services/session_service.revoke_sessions`
   (ends grants); `app/utils/auth/auth_util.decrypt_jwt_token` (refuses `at+jwt`); `app/utils/rate_limiting`
   (`rate_limit_oauth`, `validate_mcp_call_allowed`, `validate_mcp_refresh_allowed`); `tests/conftest.py` (MCP on with
   a generated key).
 - **Consumers:** Brainstorm-UI `/connect` (reads `/oauth/requests/{id}`, posts `/oauth/decide`) and Settings'
   Connected apps (`GET`/`DELETE /oauth/grants`); brainstorm-k8s (the
-  mcp host's routes, `MCP_*` env, the `brainstorm-mcp-secrets` Secret); MCP clients. Every existing route keeps its
-  behaviour: verified non-consumers include the ORE routers (`/.well-known/open-ranking.json` is a different path),
-  NIP-05 (`/.well-known/nostr.json`), and every `verify_token` route, whose only change is refusing an `at+jwt`,
-  which no session ever was.
+  mcp host's routes, `MCP_*` env, the `brainstorm-mcp-secrets` Secret); MCP clients. Two existing routes change
+  behaviour, both through `revoke_sessions`: `POST /user/sessions/revoke` (sign out everywhere) and the admin's
+  `POST /admin/users/{pubkey}/sessions/revoke` (`routers/admin/users/router.py`) now also end every MCP grant of that
+  person (`sessions_revoked`), so an admin revoking someone's sessions disconnects their apps too
+  (`test_an_admin_revocation_also_ends_the_users_mcp_grants`). That is intended: a revocation is for a key or
+  session that may be in the wrong hands, and an app connected as the person is one more such session. (Round 2's
+  text said every existing route kept its behaviour, which missed the admin route; the J1 judge.) Every other existing
+  route keeps its behaviour: verified non-consumers include the ORE routers (`/.well-known/open-ranking.json` is a
+  different path), NIP-05 (`/.well-known/nostr.json`), and every `verify_token` route, whose only change is refusing
+  an `at+jwt`, which no session ever was (`grep -rn "revoke_sessions" app/` finds only the two routes above).
