@@ -1,6 +1,6 @@
 # Epic: public MCPs for Brainstorm
 
-**Status:** Proposed. This is a draft plan, not an accepted decision. Each repo writes its own ADR before building (see Order of work).
+**Status:** Active. Gate A held on 2026-12-03 ("Let's develop it all the way. Let's make sure this is a first class feature"). The cross-repo contract of 2026-12-03 fixed the details below where this plan first differed; each repo writes its own ADR (brainstorm_server: [`decisions/public-mcp/0001`](../decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md), story [`stories/public-mcp/1-brainstorm-mcp.md`](../stories/public-mcp/1-brainstorm-mcp.md)).
 **Source:** A design conversation of 2026-12-02 and 2026-12-03, first drafted in NosFabrica/brainstorm-connector and moved here.
 
 Brainstorm's functions become available to anyone's AI agent through two MCPs, split by workload. This replaces the idea of opening NosFabrica/brainstorm-connector to outside users (its ADR 0001 left that "a later decision"). That connector stays the team's and doesn't change. Its guide, which serves the docs, stays team-only: NosFabrica/docs is public on GitHub for outside readers.
@@ -16,17 +16,18 @@ There are two MCPs, split by the kind of work they do:
 | Data | Vespa | Neo4j and Postgres, through the services that already exist |
 | Load | High throughput, streamed | Ordinary request and response, small bounded answers |
 | Sign-in | None. An npub in the URL picks whose trust ranks the results. | Required for every tool, with any nostr key |
-| Address | `mcp.brainstorm.world/events` and `/events/npub1…` | `mcp.brainstorm.world` |
+| Address | `https://search.brainstorm.world/mcp` and `/mcp/npub1…` | `https://mcp.brainstorm.world` (staging: `mcp-staging.brainstorm.world`) |
+| Cluster | brainstormk2, beside the relay | brainstormk1, beside the server |
 
-The two MCPs never call each other, and no capability appears in both.
+The two MCPs never call each other, and no capability appears in both. The Events MCP is on the search relay's own host, not under `mcp.brainstorm.world`, because the relay and the server run on different clusters: one host can't route to both without a cross-cluster hop.
 
 ## How an agent knows which to use
 
 - **One rule.** Events, posts, notes, lists, labels, or many of them go to Events. People, trust, connections, or your Brainstorm account go to Brainstorm.
-- **Names.** The servers are "Brainstorm events" and "Brainstorm". Event tools start `events_`. Graph tools start `brainstorm_`, and account tools start `my_`.
+- **Names.** The servers are "Brainstorm events" (`brainstorm-events`) and "Brainstorm" (`brainstorm`). Event tools start `events_`. Graph tools start `brainstorm_`, and account tools start `my_`.
 - **Instructions that point to each other.**
-  - Events: "Reads nostr events, ranked through an npub's web of trust. For trust scores, connections, paths between people, or your Brainstorm account, use Brainstorm at `mcp.brainstorm.world`. If it isn't connected, tell the person to add it."
-  - Brainstorm: "People, trust and your account, as the signed-in person. To search, count or export events ranked through you, use Brainstorm events at `mcp.brainstorm.world/events/<your npub>`." It knows the signed-in npub, so it hands over the exact URL.
+  - Events: "Reads nostr events from Brainstorm's search relay, ranked through an npub's web of trust (this URL's npub, an `observer:` in the query, or Brainstorm's default view). For trust scores, followers, paths between people, alerts, or your own Brainstorm account, use the Brainstorm MCP at https://mcp.brainstorm.world (sign-in); if it isn't connected, tell the person to add it."
+  - Brainstorm: "People, trust and your Brainstorm account, as the signed-in person (<npub>). To search, count or export nostr events ranked through you, use Brainstorm events at https://search.brainstorm.world/mcp/<npub of the signed-in person>; if it isn't connected, tell the person to add that URL." It knows the signed-in npub, so it hands over the exact URL.
 - **Answers that redirect a wrong guess.** A call that belongs on the other server says where to go, and doesn't return an empty answer.
 - **The same identifiers on both.** npubs, event ids and `kind:pubkey:d` addresses are written the same way, so an agent can carry results from one to the other unchanged.
 - **People connect them, agents can't.** An instruction can only tell the person which URL to add.
@@ -37,14 +38,18 @@ The two MCPs never call each other, and no capability appears in both.
 
 | Setting | What it is | On mcp.brainstorm.world |
 |---|---|---|
-| `MCP_ENABLED` | Mounts the MCP; off by default, like `ORE_ENABLED` | on |
+| `MCP_ENABLED` | Mounts `POST /mcp`, `POST /mcp/{npub}`, `GET /mcp/export`; off by default, like `ORE_ENABLED` | on |
 | `MCP_DEFAULT_OBSERVER` | Whose trust ranks a search that names no npub. The relay has no house observer of its own. Unset, an anonymous search must name one. | Brainstorm's House observer |
-| `MAX_LIMIT`, `DEFAULT_LIMIT` | The relay's own. A tool's `limit` means what a REQ's `limit` means. | `MAX_LIMIT=20000` on the MCP instance only; the serving relay keeps 5,000 |
+| `MAX_LIMIT`, `DEFAULT_LIMIT` | The relay's own. A tool's `limit` means what a REQ's `limit` means; above `MAX_LIMIT` it is clamped and the answer says so. | `MAX_LIMIT=20000`, `DEFAULT_LIMIT=500` on the MCP instance only; the serving relay keeps 5,000 |
+| `MCP_CONCURRENCY` | Calls and exports in flight; above it, "busy, retry in N s" | 8 |
+| `MCP_BRAINSTORM_URL`, `MCP_PUBLIC_URL` | Named in the instructions; base of export links | defaults |
+| `RELAY_READ_ONLY` | A new relay mode, independent of the MCP: opens the store read-only, refuses EVENT (`blocked: read-only relay`), starts no ingest, mirror, sweeper, stats, reconcile, profile publish or schema deploy | on (the MCP instance) |
 
 **Routes.**
 - The HTTP routes go in `:relay`, beside `OpenRankingRoutes` and `HttpRelayRoutes`.
 - The transport is Streamable HTTP with stateless JSON, one message per request, as in NosFabrica/brainstorm-connector's `server/mcp.ts`.
-- `/events` ranks by an `observer:` in the query, else `MCP_DEFAULT_OBSERVER`. `/events/<npub>` ranks through that npub. There's no token anywhere: trust scores are public, so naming an npub proves nothing and needs nothing.
+- `/mcp` ranks by an `observer:` in the query, else `MCP_DEFAULT_OBSERVER`. `/mcp/<npub>` ranks through that npub. There's no token anywhere: trust scores are public, so naming an npub proves nothing and needs nothing.
+- The JSON-RPC layer is hand-written (no SDK), in both repos: stateless, JSON answers, one message per POST, protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, batches refused, GET 405, tool failures as `isError` results.
 
 **Tools.**
 - **`events_search`** takes a query in the search box's language, compiled on the server into NIP-01 filter fields and NIP-50 text. It's read through the same path as a REQ (`NostrRelayServer.query`), behind the same admission control. `limit` runs up to `MAX_LIMIT`. Results that fit in one answer come inline. Otherwise the answer gives:
@@ -53,12 +58,12 @@ The two MCPs never call each other, and no capability appears in both.
   - a summary by kind, author and time span;
   - a link to the whole result as JSONL, sent as an MCP `resource_link` and also as a plain URL.
 
-  The link is a GET form of the same query (`/events/export?…`). It holds no state and needs no key, since making it is no different from making the call. Opening it streams the result from the store as NDJSON lines through a gzip flushed line by line, as NIP-FE does, so the server holds one page at a time.
+  The link is a GET form of the same query (`/mcp/export?…`). It holds no state and needs no key, since making it is no different from making the call. Opening it streams the result from the store as NDJSON lines through a gzip flushed line by line, as NIP-FE does, so the server holds one page at a time.
 - **`events_count`** counts and groups with Vespa's own grouping. Examples: the reviews of one place with average stars, the most active authors on `#x` in a month, how many of a list's items fall in each category. Its guards are under Load.
 
 **Compiling the search language.** The language is parsed in JavaScript today: vespa-relay's `web/shared/query.js`, and Brainstorm-UI's grammar, which the team connector's search tool vendors. The server needs a Kotlin compiler. The build generates test cases from the JavaScript (node already runs for `:web:jsTest`) and fails when the Kotlin output differs.
 
-**Its own instance.** It's the same image, run as a separate deployment with `MCP_ENABLED` and its own pod, JVM heap and memory limit. It reads the same Vespa and accepts no publishes. A spike or a bug restarts that pod, not the relay brainstorm.world searches through.
+**Its own instance.** It's the same image, run as a separate deployment (`vespa-relay-mcp`) with `MCP_ENABLED` and `RELAY_READ_ONLY`, its own pod, JVM heap and memory limit. It reads the same Vespa and accepts no publishes. A spike or a bug restarts that pod, not the relay brainstorm.world searches through.
 
 ### Load and abuse
 
@@ -80,17 +85,17 @@ The limits are counted in memory, per pod, until traffic shows a shared counter 
 
 ## Brainstorm MCP (brainstorm_server)
 
-**One thin router.** `app/routers/mcp/` calls the services the HTTP routes already use. It adds a way into existing features, not new logic.
+**One thin router.** `app/routers/mcp/` calls the services the HTTP routes already use. It adds a way into existing features, not new logic. Its JSON-RPC layer is hand-written, so no new dependency (open question 6).
 
 **Sign-in for every tool, with any nostr key.**
 - brainstorm_server becomes an OAuth authorization server for its own MCP:
   - `/.well-known/oauth-authorization-server`;
   - registration by client ID metadata document, plus dynamic registration for older clients;
-  - `/oauth/authorize`, which redirects the browser to Brainstorm-UI's `brainstorm.world/connect`;
-  - `/oauth/decide`, which Brainstorm-UI calls with the session JWT (`verify_token`);
-  - `/oauth/token`, with PKCE.
-- Access tokens last an hour, with `aud` = `https://mcp.brainstorm.world` and a `typ` that session tokens don't carry. Refresh tokens rotate, and only their hash is stored.
-- One table of grants: an Alembic migration. Bumping `session_version` (`sessions/revoke`) also ends MCP grants.
+  - `/oauth/authorize`, which redirects the browser to Brainstorm-UI's `<FRONTEND_URL>/connect?request=<id>`;
+  - `GET /oauth/requests/{id}`, which the consent page reads, and `/oauth/decide`, which it calls with the session JWT (`verify_token`);
+  - `/oauth/token`, with PKCE S256 only, and `/oauth/revoke`.
+- Access tokens are ES256 JWTs (`typ: at+jwt`, their own P-256 key `MCP_SIGNING_KEY`), last an hour, with `iss` = `aud` = `MCP_PUBLIC_URL`. Refresh tokens rotate, and only their hash is stored; reusing a replaced one ends the grant.
+- Two tables, `mcp_client` and `mcp_grant`: one Alembic migration. Bumping `session_version` (`sessions/revoke`) also ends MCP grants.
 - The MCP checks tokens in the same process, so no keys travel between services.
 
 **The consent page: `/connect` in Brainstorm-UI.**
@@ -124,7 +129,7 @@ Graph answers rank through the signed-in person.
 - `/webhooks`;
 - ORE-05 `/search/pubkeys`: profile search is the Events MCP's.
 
-**Limits.** The Redis limiter already there, per pubkey.
+**Limits.** The Redis limiter already there: `/mcp` per pubkey (`MCP_RATE_LIMIT_PER_MINUTE`, 60), `/oauth/*` per IP (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), refreshes per grant.
 
 ## Order of work
 
@@ -142,7 +147,7 @@ Graph answers rank through the signed-in person.
 6. **Brainstorm MCP router.** The v1 tools above, over the existing services.
 7. **Hosting** through brainstorm-k8s:
    - the relay's MCP instance, with no ingest and its own memory limit;
-   - ingress paths on `mcp.brainstorm.world`: `/events*` to the relay instance, everything else to brainstorm_server.
+   - `mcp.brainstorm.world`: exact `/` → `/mcp`, `/mcp`, `/.well-known/oauth-*` and `/oauth/` to brainstorm_server, anything else 404; `/mcp` on `search.brainstorm.world` to the relay's MCP instance.
 
    A merge to brainstorm_server's `main` reaches production only when its pod restarts, so plan that restart.
 8. **Try it** with Claude, ChatGPT and a phone, under a load test. Then announce it.
@@ -151,15 +156,15 @@ Steps 2–3 and 4–6 don't depend on each other, so they can run in parallel.
 
 ## Open questions
 
-1. **Which grammar is the reference.** The relay's `web/shared/query.js` or Brainstorm-UI's. Agree on one before writing the Kotlin compiler.
+1. ~~**Which grammar is the reference.**~~ Settled by the contract: the relay's `web/shared/query.js`, with parity fixtures generated from it.
 2. **The relay's owners.** Do they want this in their codebase, and another instance to run?
-3. **An instance that accepts no publishes.** Can the relay run read-only today, or is that a new setting?
+3. ~~**An instance that accepts no publishes.**~~ A new setting, `RELAY_READ_ONLY`, independent of the MCP.
 4. **Vespa at depth.**
    - Does a page come back from Vespa as one response or stream? (Confirm in vespa-eventstore.)
    - Does `maxHits` allow 20,000?
    - Can a search sorted by trust rank go 20,000 deep under `maxOffset`, or does it have to return the top ranks first and the rest by time?
 5. **Export links in chat apps.** Can Claude.ai's and ChatGPT's code sandboxes fetch from `mcp.brainstorm.world`? If not, the person downloads the file and the model works from the summary.
-6. **The Python MCP layer.** The official `mcp` SDK, which is a new dependency, or a small hand-written JSON-RPC handler like NosFabrica/brainstorm-connector's `server/mcp.ts`?
+6. ~~**The Python MCP layer.**~~ Hand-written (ADR public-mcp/0001 D9).
 7. **The team tool.** A6.13 (NosFabrica/brainstorm-connector, `docs/loom/A6.13.md`) retires the team `brainstorm_search` when E5.2 ships. Do these MCPs count as that, or is E5 still separate?
 8. **Brainstorm-UI access.** That repo isn't in this session, so the `/connect` design is from its outside. Its owners should check how it reads the session.
 
