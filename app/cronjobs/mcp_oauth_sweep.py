@@ -3,11 +3,11 @@ import asyncio
 from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
-from app.services.mcp_oauth_service import sweep
+from app.services.mcp_oauth_service import SWEEP_INTERVAL, sweep
 
 logger = loggr.get_logger(__name__)
 
-INTERVAL_SECONDS = 6 * 3600
+INTERVAL_SECONDS = int(SWEEP_INTERVAL.total_seconds())
 
 
 async def mcp_oauth_sweep_cronjob():

@@ -132,25 +132,29 @@ async def rotate_mcp_refresh_on_db(
     *,
     new_hash: str,
     old_hash: str,
-    retire: str | None,
+    retired_hashes: list[str],
+    retired_times: list[datetime],
     expires_at: datetime,
     now: datetime,
 ) -> None:
-    """`old_hash` (the live token or the sibling) is spent for `new_hash`; the
-    other of the two, if there was a sibling, is retired for good."""
-    values: dict = {
-        "refresh_hash": new_hash,
-        "sibling_refresh_hash": None,
-        "prev_refresh_hash": old_hash,
-        "refresh_rotated_at": now,
-        "refresh_expires_at": expires_at,
-        "last_used_at": now,
-    }
-    if retire is not None:
-        values["retired_refresh_hashes"] = func.array_append(
-            McpGrant.retired_refresh_hashes, retire
+    """`old_hash` (the live token or the sibling) is spent for `new_hash`, and
+    the retired tokens become `retired_hashes` (with when each was retired):
+    the service computed them on the locked grant, the other of a sibling pair
+    added and those past the refresh lifetime dropped."""
+    await db.execute(
+        update(McpGrant)
+        .where(McpGrant.id == grant_id)
+        .values(
+            refresh_hash=new_hash,
+            sibling_refresh_hash=None,
+            prev_refresh_hash=old_hash,
+            refresh_rotated_at=now,
+            refresh_expires_at=expires_at,
+            last_used_at=now,
+            retired_refresh_hashes=retired_hashes,
+            retired_refresh_times=retired_times,
         )
-    await db.execute(update(McpGrant).where(McpGrant.id == grant_id).values(**values))
+    )
 
 
 async def add_mcp_refresh_sibling_on_db(
@@ -224,12 +228,19 @@ async def touch_mcp_grant_on_db(
     )
 
 
-async def count_unused_mcp_clients_on_db(db: AsyncDBSession) -> int:
-    """Registrations no grant names (the sweep forgets them after a day)."""
+async def count_unused_mcp_clients_on_db(
+    db: AsyncDBSession, created_after: datetime
+) -> int:
+    """Registrations no grant names, made since `created_after`: the ones the
+    sweep (which forgets them after a day) hasn't reached. A range on
+    `ix_mcp_client_created_at`, then the anti-join on those rows only."""
     result = await db.execute(
         select(func.count())
         .select_from(McpClient)
-        .where(~exists().where(McpGrant.client_id == McpClient.client_id))
+        .where(
+            McpClient.created_at >= created_after,
+            ~exists().where(McpGrant.client_id == McpClient.client_id),
+        )
     )
     return int(result.scalar_one())
 

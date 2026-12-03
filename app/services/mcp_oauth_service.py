@@ -104,14 +104,18 @@ TOUCH_INTERVAL = timedelta(minutes=5)
 # Registrations no grant uses are forgotten after this; ended grants after the other.
 UNUSED_CLIENT_AGE = timedelta(days=1)
 ENDED_GRANT_AGE = timedelta(days=30)
+# How often the sweep runs (app/cronjobs/mcp_oauth_sweep.py): an unused
+# registration lives at most UNUSED_CLIENT_AGE and one interval.
+SWEEP_INTERVAL = timedelta(hours=6)
 
 REGISTERED_CLIENT_PREFIX = "bmc_"
 REFRESH_TOKEN_PREFIX = "bsr_"
 MAX_REDIRECT_URIS = 10
 # All of a client's callbacks together, in characters (each is ASCII).
 MAX_REDIRECT_URIS_LENGTH = 2048
-# Tokens a grant remembers as retired (one per retry within the grace that was
-# then raced): a retry past this ends the grant instead (ADR D15).
+# Tokens a grant remembers as retired within one refresh lifetime (one per
+# retry within the grace that was then raced): a retry past this ends the grant
+# instead (ADR D15). Older ones are forgotten at the next rotation.
 MAX_RETIRED_REFRESH_TOKENS = 16
 # The 503's Retry-After when registrations are past MCP_MAX_UNUSED_CLIENTS.
 UNUSED_CAP_RETRY_SECONDS = 3600
@@ -322,7 +326,11 @@ async def register_client(db: AsyncDBSession, body: Any) -> dict[str, Any]:
                 f"{field} may name only {', '.join(sorted(allowed))}.",
             )
     redirect_uris = list(dict.fromkeys(uris))
-    if await count_unused_mcp_clients_on_db(db) >= settings.mcp_max_unused_clients:
+    unswept = utc_now() - UNUSED_CLIENT_AGE - SWEEP_INTERVAL
+    if (
+        await count_unused_mcp_clients_on_db(db, unswept)
+        >= settings.mcp_max_unused_clients
+    ):
         logger.warning("mcp registrations refused: too many unused registrations")
         raise OAuthError(
             "temporarily_unavailable",
@@ -758,6 +766,7 @@ async def _grant_for_code(
         redirect_uri=bound["redirect_uri"],
         refresh_hash=_sha256(refresh_token),
         retired_refresh_hashes=[],
+        retired_refresh_times=[],
         refresh_expires_at=_refresh_expiry(),
         session_version=current,
         last_used_at=utc_now(),
@@ -859,7 +868,7 @@ async def refresh(
     if place in ("previous", "retired") and not retry:
         reason = (
             "refresh_retry_limit"
-            if place == "previous" and _retries_exhausted(grant)
+            if place == "previous" and _retries_exhausted(grant, now)
             else "refresh_reuse"
         )
         if await end_mcp_grant_on_db(db, grant.id, reason, now):
@@ -905,12 +914,16 @@ async def refresh(
             retire = grant.sibling_refresh_hash
         else:
             retire = grant.refresh_hash
+        kept = _live_retired(grant, now)
+        if retire is not None:
+            kept.append((retire, now))
         await rotate_mcp_refresh_on_db(
             db,
             grant.id,
             new_hash=_sha256(new_token),
             old_hash=token_hash,
-            retire=retire,
+            retired_hashes=[h for h, _ in kept],
+            retired_times=[t for _, t in kept],
             expires_at=_refresh_expiry(),
             now=now,
         )
@@ -927,17 +940,33 @@ def _within_reuse_grace(grant: McpGrant, now: datetime) -> bool:
     return now - as_naive_utc(grant.refresh_rotated_at) <= timedelta(seconds=grace)
 
 
-def _retries_exhausted(grant: McpGrant) -> bool:
-    return len(grant.retired_refresh_hashes or []) >= MAX_RETIRED_REFRESH_TOKENS
+def _live_retired(grant: McpGrant, now: datetime) -> list[tuple[str, datetime]]:
+    """The grant's retired tokens that could still have refreshed: retired
+    within the refresh lifetime. A token's own expiry came at most a lifetime
+    after it was issued, so one retired longer ago can refresh nothing, and is
+    forgotten like any token older than the previous one (presented, it is
+    unknown). One without a time (made before its column) counts as retired
+    at the grant's last rotation."""
+    hashes = list(grant.retired_refresh_hashes or [])
+    times = list(grant.retired_refresh_times or [])
+    fallback = grant.refresh_rotated_at or now
+    times += [fallback] * (len(hashes) - len(times))
+    oldest = now - timedelta(days=settings.mcp_refresh_token_days)
+    return [(h, t) for h, t in zip(hashes, times) if as_naive_utc(t) > oldest]
+
+
+def _retries_exhausted(grant: McpGrant, now: datetime) -> bool:
+    return len(_live_retired(grant, now)) >= MAX_RETIRED_REFRESH_TOKENS
 
 
 def _may_retry(grant: McpGrant, now: datetime) -> bool:
     """The previous token may be retried once per rotation, within the grace,
-    while the grant has room to remember another retired token."""
+    while the grant has room to remember another retired token (within the
+    refresh lifetime)."""
     return (
         grant.sibling_refresh_hash is None
         and _within_reuse_grace(grant, now)
-        and not _retries_exhausted(grant)
+        and not _retries_exhausted(grant, now)
     )
 
 

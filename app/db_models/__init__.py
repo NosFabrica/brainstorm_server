@@ -769,6 +769,9 @@ class McpClient(TimestampMixin, Base):
     """
 
     __tablename__ = "mcp_client"
+    # The unused-registration cap counts only what the sweep hasn't reached
+    # (`count_unused_mcp_clients_on_db`): a range on this.
+    __table_args__ = (Index("ix_mcp_client_created_at", "created_at"),)
     client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     client_name: Mapped[str] = mapped_column(String(100), nullable=False)
     client_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
@@ -812,10 +815,16 @@ class McpGrant(TimestampMixin, Base):
     sibling_refresh_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )
-    # Every token a sibling's race invalidated, kept while the grant lives:
-    # presented, it ends the grant. At most MAX_RETIRED_REFRESH_TOKENS.
+    # Every token a sibling's race invalidated: presented, it ends the grant.
+    # Kept until it is older than the refresh-token lifetime (it could no
+    # longer refresh anything), then forgotten at the next rotation. At most
+    # MAX_RETIRED_REFRESH_TOKENS within one lifetime (ADR D15).
     retired_refresh_hashes: Mapped[list[str]] = mapped_column(
         ARRAY(String(64)), nullable=False, default=list, server_default="{}"
+    )
+    # When each of `retired_refresh_hashes` was retired, in the same order.
+    retired_refresh_times: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime), nullable=False, default=list, server_default="{}"
     )
     refresh_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     # The person's session version when they allowed it; a bump ends the grant.

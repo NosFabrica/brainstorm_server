@@ -95,7 +95,7 @@ class Store:
     async def lock(self, db, grant_id):
         return self.grants.get(grant_id)
 
-    async def count_unused_clients(self, db) -> int:
+    async def count_unused_clients(self, db, created_after) -> int:
         used = {g.client_id for g in self.grants.values()}
         return sum(1 for c in self.clients if c not in used)
 
@@ -108,13 +108,22 @@ class Store:
         return sorted(live, key=lambda g: g.created_at, reverse=True)
 
     async def rotate(
-        self, db, grant_id, *, new_hash, old_hash, retire, expires_at, now
+        self,
+        db,
+        grant_id,
+        *,
+        new_hash,
+        old_hash,
+        retired_hashes,
+        retired_times,
+        expires_at,
+        now,
     ) -> None:
         grant = self.grants[grant_id]
         grant.refresh_hash, grant.prev_refresh_hash = new_hash, old_hash
         grant.sibling_refresh_hash = None
-        if retire is not None:
-            grant.retired_refresh_hashes = [*grant.retired_refresh_hashes, retire]
+        grant.retired_refresh_hashes = list(retired_hashes)
+        grant.retired_refresh_times = list(retired_times)
         grant.refresh_rotated_at = now
         grant.refresh_expires_at, grant.last_used_at = expires_at, now
 
