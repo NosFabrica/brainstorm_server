@@ -7,7 +7,7 @@ commits: `services/mcp_oauth_service.py` commits before it answers.
 from datetime import datetime
 from typing import cast
 
-from sqlalchemy import CursorResult, delete, exists, or_, select, update
+from sqlalchemy import CursorResult, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.db_models import McpClient, McpGrant
@@ -35,40 +35,37 @@ async def select_mcp_grant_on_db(db: AsyncDBSession, grant_id: str) -> McpGrant 
     return result.scalar_one_or_none()
 
 
-async def lock_mcp_grant_by_refresh_hash_on_db(
+async def find_mcp_grant_id_by_refresh_hash_on_db(
     db: AsyncDBSession, refresh_hash: str
-) -> McpGrant | None:
-    """The grant whose live refresh token hashes to `refresh_hash`, locked until
-    commit: two refreshes with one token can't both rotate it."""
+) -> str | None:
+    """The grant holding a refresh token that hashes to `refresh_hash`, live,
+    sibling, previous or retired. Not locked: the caller locks the grant by id
+    (`lock_mcp_grant_on_db`) and reads where the token stands from that."""
     result = await db.execute(
-        select(McpGrant).where(McpGrant.refresh_hash == refresh_hash).with_for_update()
+        select(McpGrant.id)
+        .where(
+            or_(
+                McpGrant.refresh_hash == refresh_hash,
+                McpGrant.sibling_refresh_hash == refresh_hash,
+                McpGrant.prev_refresh_hash == refresh_hash,
+                McpGrant.retired_refresh_hashes.contains([refresh_hash]),
+            )
+        )
+        .limit(1)
     )
     return result.scalar_one_or_none()
 
 
-async def lock_mcp_grant_by_prev_refresh_hash_on_db(
-    db: AsyncDBSession, refresh_hash: str
-) -> McpGrant | None:
-    """The grant whose replaced refresh token hashes to `refresh_hash`, locked."""
+async def lock_mcp_grant_on_db(db: AsyncDBSession, grant_id: str) -> McpGrant | None:
+    """The grant, locked until commit and read fresh: refreshes of one grant
+    run one at a time, each seeing what the one before it committed."""
     result = await db.execute(
         select(McpGrant)
-        .where(McpGrant.prev_refresh_hash == refresh_hash)
+        .where(McpGrant.id == grant_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    return result.scalars().first()
-
-
-async def lock_mcp_grant_by_superseded_refresh_hash_on_db(
-    db: AsyncDBSession, refresh_hash: str
-) -> McpGrant | None:
-    """The grant whose refresh token was superseded by a retry within the reuse
-    grace (never handed out again), locked."""
-    result = await db.execute(
-        select(McpGrant)
-        .where(McpGrant.superseded_refresh_hash == refresh_hash)
-        .with_for_update()
-    )
-    return result.scalars().first()
+    return result.scalar_one_or_none()
 
 
 async def select_live_mcp_grants_for_pubkey_on_db(
@@ -94,40 +91,43 @@ async def rotate_mcp_refresh_on_db(
     *,
     new_hash: str,
     old_hash: str,
+    retire: str | None,
     expires_at: datetime,
     now: datetime,
 ) -> None:
-    await db.execute(
-        update(McpGrant)
-        .where(McpGrant.id == grant_id)
-        .values(
-            refresh_hash=new_hash,
-            prev_refresh_hash=old_hash,
-            refresh_rotated_at=now,
-            refresh_expires_at=expires_at,
-            last_used_at=now,
+    """`old_hash` (the live token or the sibling) is spent for `new_hash`; the
+    other of the two, if there was a sibling, is retired for good."""
+    values: dict = {
+        "refresh_hash": new_hash,
+        "sibling_refresh_hash": None,
+        "prev_refresh_hash": old_hash,
+        "refresh_rotated_at": now,
+        "refresh_expires_at": expires_at,
+        "last_used_at": now,
+    }
+    if retire is not None:
+        values["retired_refresh_hashes"] = func.array_append(
+            McpGrant.retired_refresh_hashes, retire
         )
-    )
+    await db.execute(update(McpGrant).where(McpGrant.id == grant_id).values(**values))
 
 
-async def retry_mcp_refresh_on_db(
+async def add_mcp_refresh_sibling_on_db(
     db: AsyncDBSession,
     grant_id: str,
     *,
-    new_hash: str,
-    superseded_hash: str,
+    sibling_hash: str,
     expires_at: datetime,
     now: datetime,
 ) -> None:
-    """A refresh retried within the reuse grace: a new live token, the one it
-    replaces remembered as superseded; the previous token and the time of the
-    rotation stay, so the grace isn't extended by retrying."""
+    """A retry within the reuse grace: a second live token beside the one the
+    rotation gave. The rotation's time and the previous token stay, so the
+    grace isn't extended by retrying."""
     await db.execute(
         update(McpGrant)
         .where(McpGrant.id == grant_id)
         .values(
-            refresh_hash=new_hash,
-            superseded_refresh_hash=superseded_hash,
+            sibling_refresh_hash=sibling_hash,
             refresh_expires_at=expires_at,
             last_used_at=now,
         )
@@ -170,6 +170,16 @@ async def touch_mcp_grant_on_db(
     await db.execute(
         update(McpGrant).where(McpGrant.id == grant_id).values(last_used_at=now)
     )
+
+
+async def count_unused_mcp_clients_on_db(db: AsyncDBSession) -> int:
+    """Registrations no grant names (the sweep forgets them after a day)."""
+    result = await db.execute(
+        select(func.count())
+        .select_from(McpClient)
+        .where(~exists().where(McpGrant.client_id == McpClient.client_id))
+    )
+    return int(result.scalar_one())
 
 
 async def delete_unused_mcp_clients_on_db(

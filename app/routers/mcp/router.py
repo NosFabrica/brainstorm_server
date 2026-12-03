@@ -1,7 +1,8 @@
 """`POST /mcp`: the Brainstorm MCP, Streamable HTTP, stateless, JSON answers.
 
 Order of checks: the bearer token (401 with the resource metadata's URL before
-anything is parsed), the protocol-version header, the body, then the
+anything is parsed; 503 with Retry-After while the database can't be
+reached), the protocol-version header, the body, then the
 per-person rate limit (a refused `tools/call` is a tool error saying how long
 to wait; anything else a 429). GET and DELETE are 405: the server sends
 nothing unasked and keeps no session.
@@ -31,7 +32,11 @@ from app.routers.mcp.protocol import (
     text_result,
 )
 from app.routers.mcp.tools import TOOLS_BY_NAME
-from app.services.mcp_oauth_service import verify_mcp_access_token
+from app.services.mcp_oauth_service import (
+    STORE_UNAVAILABLE,
+    rollback_quietly,
+    verify_mcp_access_token,
+)
 from app.utils.rate_limiting.rate_limiting import validate_mcp_call_allowed
 
 logger = loggr.get_logger(__name__)
@@ -80,7 +85,22 @@ def _answer(body: dict[str, Any], version: str, status: int = 200) -> JSONRespon
 @router.post("/mcp", include_in_schema=False)
 async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
     token = _bearer(request)
-    caller = await verify_mcp_access_token(db, token) if token else None
+    try:
+        caller = await verify_mcp_access_token(db, token) if token else None
+    except STORE_UNAVAILABLE:
+        # The grant can't be checked, so the token isn't taken: a 503 the
+        # client retries, not a 401 that would send it to sign in again.
+        await rollback_quietly(db)
+        logger.warning("mcp: the database is unreachable")
+        return JSONResponse(
+            {
+                "error": "temporarily_unavailable",
+                "error_description": "Brainstorm can't reach its database right "
+                "now; try again shortly.",
+            },
+            status_code=503,
+            headers={**NO_STORE, "Retry-After": "5"},
+        )
     if caller is None:
         return unauthorized(token is not None)
 

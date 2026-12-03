@@ -16,7 +16,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -783,6 +783,13 @@ class McpGrant(TimestampMixin, Base):
     young, so a reused refresh token still finds the grant it ends."""
 
     __tablename__ = "mcp_grant"
+    __table_args__ = (
+        Index(
+            "ix_mcp_grant_retired_refresh_hashes",
+            "retired_refresh_hashes",
+            postgresql_using="gin",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     pubkey: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     # A registered client's id, or a metadata document's https URL.
@@ -792,17 +799,23 @@ class McpGrant(TimestampMixin, Base):
     # The callback the person approved: Connected apps shows its kind and host.
     redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
     # sha256 (hex) of the live refresh token, and of the one it replaced: a
-    # replaced token presented again ends the grant, unless within
-    # MCP_REFRESH_REUSE_GRACE_SECONDS of `refresh_rotated_at` (a retry).
+    # replaced token presented again ends the grant, unless it is the first
+    # retry within MCP_REFRESH_REUSE_GRACE_SECONDS of `refresh_rotated_at`.
     refresh_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     prev_refresh_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )
     refresh_rotated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # The token a retry within the grace replaced (never handed out again):
-    # presented, it ends the grant.
-    superseded_refresh_hash: Mapped[str | None] = mapped_column(
+    # The second live token that one retry within the grace minted (ADR D15):
+    # the first of it and `refresh_hash` to be used wins, and the other is
+    # retired. At most one per rotation.
+    sibling_refresh_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
+    )
+    # Every token a sibling's race invalidated, kept while the grant lives:
+    # presented, it ends the grant. At most MAX_RETIRED_REFRESH_TOKENS.
+    retired_refresh_hashes: Mapped[list[str]] = mapped_column(
+        ARRAY(String(64)), nullable=False, default=list, server_default="{}"
     )
     refresh_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     # The person's session version when they allowed it; a bump ends the grant.

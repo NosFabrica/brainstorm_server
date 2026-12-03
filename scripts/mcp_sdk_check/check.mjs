@@ -19,10 +19,10 @@
 //               sign-in with a new key creates a Brainstorm account, so don't
 //               point this at production)
 //   SEED_LOCAL  "1": mark the account's scores as computed and seed a tiny graph
-//               in the local test stack's containers (bsmcp-postgres,
-//               bsmcp-neo4j), so the graph tools answer with numbers, which are
-//               then checked; the graph is removed at the end (the account row
-//               stays)
+//               in the local test stack's containers (POSTGRES_CONTAINER and
+//               NEO4J_CONTAINER, default bsmcp-postgres and bsmcp-neo4j), so
+//               the graph tools answer with numbers, which are then checked;
+//               the graph is removed at the end (the account row stays)
 //   VERBOSE     "1": print each tool's whole answer
 //
 // Exits non-zero on the first thing that doesn't hold, naming it.
@@ -42,6 +42,8 @@ import * as nip19 from 'nostr-tools/nip19';
 const MCP_URL = new URL(process.env.MCP_URL ?? 'http://localhost:8765/mcp');
 const API_URL = new URL(process.env.API_URL ?? MCP_URL.origin);
 const REDIRECT = 'http://127.0.0.1:53682/callback';
+const POSTGRES_CONTAINER = process.env.POSTGRES_CONTAINER ?? 'bsmcp-postgres';
+const NEO4J_CONTAINER = process.env.NEO4J_CONTAINER ?? 'bsmcp-neo4j';
 
 let failures = 0;
 function check(what, ok, detail) {
@@ -196,14 +198,14 @@ const bob = getPublicKey(generateSecretKey());
 
 function seedLocal() {
   const sql = `UPDATE brainstorm_nsec SET last_time_calculated_graperank = now() WHERE pubkey = '${pubkey}'`;
-  execFileSync('docker', ['exec', 'bsmcp-postgres', 'psql', '-U', 'postgres', '-q', '-c', sql]);
+  execFileSync('docker', ['exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-q', '-c', sql]);
   const key = `influence_${pubkey}`;
   const cypher =
     `MERGE (me:NostrUser {pubkey: '${pubkey}'}) SET me.\`${key}\` = 1.0 ` +
     `MERGE (a:NostrUser {pubkey: '${alice}'}) SET a.\`${key}\` = 0.9 ` +
     `MERGE (b:NostrUser {pubkey: '${bob}'}) SET b.\`${key}\` = 0.4 ` +
     'MERGE (me)-[:FOLLOWS]->(a) MERGE (a)-[:FOLLOWS]->(b)';
-  execFileSync('docker', ['exec', 'bsmcp-neo4j', 'cypher-shell', '-u', 'neo4j', '-p', 'password', cypher]);
+  execFileSync('docker', ['exec', NEO4J_CONTAINER, 'cypher-shell', '-u', 'neo4j', '-p', 'password', cypher]);
 }
 
 async function main() {
@@ -307,7 +309,7 @@ async function main() {
   check('after disconnecting, the access token is refused (401)', after.status === 401, `${after.status}`);
   await client.close();
   if (process.env.SEED_LOCAL === '1') {
-    execFileSync('docker', ['exec', 'bsmcp-neo4j', 'cypher-shell', '-u', 'neo4j', '-p', 'password',
+    execFileSync('docker', ['exec', NEO4J_CONTAINER, 'cypher-shell', '-u', 'neo4j', '-p', 'password',
       `MATCH (u:NostrUser) WHERE u.pubkey IN ['${pubkey}', '${alice}', '${bob}'] DETACH DELETE u`]);
     console.log('     removed the seeded graph');
   }

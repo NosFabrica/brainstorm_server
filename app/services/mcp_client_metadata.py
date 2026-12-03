@@ -10,7 +10,9 @@ the stranger's choice, so the fetch (ADR public-mcp/0001 D8):
   (`is_global`), then connects to the address it checked, with the name as TLS
   SNI and Host, so a second lookup can't rebind it to an internal address;
 - follows no redirect, ignores proxy settings, and gives up after
-  `FETCH_TIMEOUT_SECONDS` in all (lookup included) or past `MAX_DOCUMENT_BYTES`.
+  `FETCH_TIMEOUT_SECONDS` in all (lookup included) or past `MAX_DOCUMENT_BYTES`;
+- asks for and takes only an uncompressed body (`Accept-Encoding: identity`;
+  any other `Content-Encoding` is refused unread), counted in raw bytes.
 
 `fetch_client_metadata` returns the parsed JSON object or raises
 `ClientMetadataError` with a sentence fit to show the person.
@@ -69,13 +71,29 @@ def check_client_id_url(client_id: str) -> tuple[str, str]:
     return host, path
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+
+
 def _is_public(address: str) -> bool:
+    """Whether `address` is one the fetch may connect to: global, not
+    multicast, and not an IPv6 address that carries an IPv4 one past the check.
+    IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 (`64:ff9b::/96`, RFC 6052) are
+    unwrapped and the IPv4 address checked; IPv4-compatible (`::a.b.c.d`,
+    deprecated) is refused outright, as are 6to4 (`2002::/16`), Teredo and the
+    local-use NAT64 prefix (`64:ff9b:1::/48`), which `is_global` already
+    excludes."""
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        elif ip in _IPV4_COMPATIBLE or ip.sixtofour is not None or ip.teredo:
+            return False
     return ip.is_global and not ip.is_multicast
 
 
@@ -114,7 +132,13 @@ async def _fetch(client_id: str) -> dict[str, Any]:
         request = client.build_request(
             "GET",
             url,
-            headers={"Host": host, "Accept": "application/json"},
+            # Never compressed: a decoder would inflate the body before the
+            # size cap saw it (a 64 KB gzip body can be ~150 MB).
+            headers={
+                "Host": host,
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+            },
             extensions={"sni_hostname": host},
         )
         try:
@@ -126,11 +150,18 @@ async def _fetch(client_id: str) -> dict[str, Any]:
                 raise ClientMetadataError(
                     f"{client_id} answered HTTP {response.status_code}."
                 )
+            encoding = response.headers.get("content-encoding", "identity")
+            if encoding.strip().lower() != "identity":
+                raise ClientMetadataError(
+                    f"{client_id} answered compressed ({encoding}); "
+                    "it must be served uncompressed."
+                )
             declared = response.headers.get("content-length")
             if declared and declared.isdigit() and int(declared) > MAX_DOCUMENT_BYTES:
                 raise ClientMetadataError(f"{client_id} is over 64 KB.")
             body = bytearray()
-            async for chunk in response.aiter_bytes():
+            # Raw bytes, as they came: nothing decodes them on the way.
+            async for chunk in response.aiter_raw():
                 body.extend(chunk)
                 if len(body) > MAX_DOCUMENT_BYTES:
                     raise ClientMetadataError(f"{client_id} is over 64 KB.")

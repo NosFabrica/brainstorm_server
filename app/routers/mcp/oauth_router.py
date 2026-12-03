@@ -1,7 +1,8 @@
 """The MCP's OAuth 2.1 endpoints and discovery documents (ADR public-mcp/0001).
 
 Bodies are the specs' own shapes (RFC 8414, 9728, 7591, 6749, 7009), never the
-`{data: ...}` envelope. Every endpoint is limited per IP (`rate_limit_oauth`);
+`{data: ...}` envelope. Every endpoint is limited per IP (`rate_limit_oauth`;
+registration per hour, `rate_limit_oauth_register`);
 all are unauthenticated but the person's own: `/oauth/decide` and the Connected
 apps pair, `GET /oauth/grants` and `DELETE /oauth/grants/{id}` (`verify_token`,
 a session). The logic is
@@ -19,15 +20,24 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.loggr import loggr
 from app.services import mcp_oauth_service as oauth
 from app.utils.api_validators import verify_token
 from app.utils.auth.auth_models import JWTData
 from app.utils.auth.mcp_tokens import SCOPE
-from app.utils.rate_limiting.rate_limiting import rate_limit_oauth
+from app.utils.rate_limiting.rate_limiting import (
+    rate_limit_oauth,
+    rate_limit_oauth_register,
+    resolve_client_ip,
+)
+
+logger = loggr.get_logger(__name__)
 
 router = APIRouter()
 
 MAX_FORM_BYTES = 16 * 1024
+# Seconds a client is told to wait while the database is out of reach.
+STORE_RETRY_AFTER = "5"
 EXPIRED = "This request expired or was already answered; start again from your app."
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 # The refusal page loads nothing, runs nothing and can't be framed.
@@ -94,7 +104,9 @@ def _oauth_error(e: oauth.OAuthError) -> JSONResponse:
     )
 
 
-def refused_page(message: str) -> HTMLResponse:
+def refused_page(
+    message: str, status: int = 400, headers: dict[str, str] | None = None
+) -> HTMLResponse:
     body = (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -106,7 +118,9 @@ def refused_page(message: str) -> HTMLResponse:
         "<p>Go back to the app that sent you here and try again.</p>"
         "</body></html>"
     )
-    return HTMLResponse(body, status_code=400, headers=PAGE_HEADERS)
+    return HTMLResponse(
+        body, status_code=status, headers={**PAGE_HEADERS, **(headers or {})}
+    )
 
 
 async def _form(request: Request) -> dict[str, str] | JSONResponse:
@@ -154,7 +168,7 @@ async def _bounded_body(request: Request) -> bytes | None:
 @router.post(
     "/oauth/register",
     include_in_schema=False,
-    dependencies=[Depends(rate_limit_oauth("register"))],
+    dependencies=[Depends(rate_limit_oauth_register)],
 )
 async def register(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
     body = await _bounded_body(request)
@@ -185,9 +199,11 @@ async def register(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
 async def authorize(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
     params = parse_qs(request.url.query, keep_blank_values=True)
     try:
-        location = await oauth.start_authorization(db, params)
+        location = await oauth.start_authorization(
+            db, params, client_ip=resolve_client_ip(request)
+        )
     except oauth.AuthorizeRefused as e:
-        return refused_page(str(e))
+        return refused_page(str(e), e.status, e.headers)
     except oauth.AuthorizeRedirect as e:
         return RedirectResponse(e.location, status_code=302, headers=NO_STORE)
     return RedirectResponse(location, status_code=302, headers=NO_STORE)
@@ -294,6 +310,19 @@ async def token(request: Request, db: AsyncDBSession = Depends(get_db)) -> Respo
             )
     except oauth.OAuthError as e:
         return _oauth_error(e)
+    except oauth.STORE_UNAVAILABLE:
+        # Nothing was committed, so no token exists; the client may retry (a
+        # code was spent, so an exchange starts again from authorize).
+        await oauth.rollback_quietly(db)
+        logger.warning("mcp token endpoint: the database is unreachable")
+        return _oauth_error(
+            oauth.OAuthError(
+                "temporarily_unavailable",
+                "Brainstorm can't reach its database right now; try again shortly.",
+                503,
+                headers={"Retry-After": STORE_RETRY_AFTER},
+            )
+        )
     return JSONResponse(answer, headers=NO_STORE)
 
 

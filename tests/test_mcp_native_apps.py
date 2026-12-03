@@ -53,10 +53,12 @@ def _ping():
         ("http://[::1]:8080/cb", "loopback", "[::1]:8080"),
         (CURSOR, "app", "cursor://anysphere.cursor-retrieval"),
         (VSCODE, "app", "vscode://vscode.github-authentication"),
-        (ANDROID, "app", "com.example.app:"),
-        ("com.example.app:oauth2redirect", "app", "com.example.app:"),
+        # Opaque (no `//`): the whole callback without its query (review fix 6).
+        (ANDROID, "app", ANDROID),
+        ("com.example.app:oauth2redirect", "app", "com.example.app:oauth2redirect"),
+        ("com.example.app:/cb?x=1", "app", "com.example.app:/cb"),
         ("my-app+x.y://cb", "app", "my-app+x.y://cb"),
-        ("ab:/x", "app", "ab:"),
+        ("a.b:/x", "app", "a.b:/x"),
     ],
 )
 def test_each_kind_of_callback_and_how_it_is_shown(uri, kind, host):
@@ -147,7 +149,9 @@ def test_non_strings_are_refused():
 
 
 def test_the_longest_scheme_allowed_is_64_characters():
-    assert redirect_kind("a" * 64 + "://x/cb") == "app"
+    # Reverse-DNS, so the length is all that is tested.
+    assert redirect_kind("a." + "a" * 62 + "://x/cb") == "app"
+    assert redirect_kind("a." + "a" * 63 + "://x/cb") is None
 
 
 def test_an_app_callback_matches_exactly_and_loopback_on_any_port():
@@ -241,7 +245,7 @@ def test_an_app_callback_is_shown_with_its_kind_and_exact_uri(client, h):
             "loopback",
             "[::1]:53682",
         ),
-        (ANDROID, None, "app", "com.example.app:"),
+        (ANDROID, None, "app", ANDROID),
     ],
 )
 def test_the_request_names_the_callback_it_will_use(

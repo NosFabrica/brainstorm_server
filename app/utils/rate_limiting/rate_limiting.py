@@ -203,3 +203,22 @@ async def validate_mcp_call_allowed(pubkey: str) -> None:
         settings.mcp_rate_limit_per_minute,
         MCP_WINDOW_SECONDS,
     )
+
+
+# Registration makes a stored row anyone can ask for: per IP, per hour.
+rate_limit_oauth_register = rate_limit_per_ip(
+    "oauth_register_hour", lambda: settings.oauth_register_rate_limit_per_hour, 3600
+)
+
+
+async def validate_client_document_fetch_allowed(ip_address: str) -> None:
+    """A client metadata document fetched (a cache miss at /oauth/authorize):
+    an outbound request and a cached entry, per IP, per minute."""
+    await validate_rate_limit(
+        ip_address,
+        RateLimitPolicy(
+            "oauth_document_fetch",
+            settings.oauth_client_document_fetches_per_minute,
+            60,
+        ),
+    )

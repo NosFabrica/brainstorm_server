@@ -237,6 +237,19 @@ class Settings(BaseSettings):
     # (Claude.ai, ChatGPT) reach /oauth/token for all their users from a few
     # shared addresses. Refreshes are also limited per grant (rate_limiting.py).
     oauth_rate_limit_per_minute: int = Field(default=300, gt=0)
+    # Per-IP limit on /oauth/register, per hour: each registration is a row
+    # anyone can make. Raise it for an app that registers (DCR) for all its
+    # users from a few shared addresses.
+    oauth_register_rate_limit_per_hour: int = Field(default=10, gt=0)
+    # Per-IP limit, per minute, on client metadata documents fetched (cache
+    # misses at /oauth/authorize): each is an outbound fetch and a Redis entry.
+    oauth_client_document_fetches_per_minute: int = Field(default=30, gt=0)
+    # Registrations no grant uses yet (forgotten after a day). Past this many,
+    # /oauth/register answers 503 with Retry-After until the sweep catches up.
+    mcp_max_unused_clients: int = Field(default=50000, gt=0)
+    # Private-use callback schemes taken from apps without a reverse-DNS
+    # scheme (RFC 8252 § 7.1). Comma-separated; the blocklist wins over it.
+    mcp_app_schemes: str = Field(default="cursor,vscode,vscode-insiders,windsurf,zed")
 
     @model_validator(mode="after")
     def _user_ids_need_a_scorecard_database(self) -> "Settings":

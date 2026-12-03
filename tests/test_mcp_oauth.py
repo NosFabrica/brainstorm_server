@@ -208,12 +208,15 @@ def test_a_callback_given_twice_is_refused_on_a_page(client, h):
     ],
 )
 def test_other_faults_go_back_to_the_verified_callback(client, h, params, error):
-    client_id = register(client)
+    """A loopback callback (an app on the person's own machine); a web one gets
+    a page instead (`test_mcp_hardening`, review fix 4)."""
+    loopback = "http://127.0.0.1:43123/callback"
+    client_id = register(client, [loopback])
     _, challenge = pkce()
-    response = authorize(client, client_id, challenge, **params)
+    response = authorize(client, client_id, challenge, redirect_uri=loopback, **params)
     assert response.status_code == 302
     location = response.headers["location"]
-    assert location.startswith(REDIRECT + "?")
+    assert location.startswith(loopback + "?")
     back = query_of(location)
     assert back["error"] == error
     assert back["state"] == "st-123"

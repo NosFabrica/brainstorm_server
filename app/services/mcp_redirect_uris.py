@@ -8,10 +8,12 @@ Three kinds, each compared to the client's list exactly:
   registered one on any port (RFC 8252 § 7.3: a native app picks its port when
   it listens).
 - `app`: a private-use scheme (RFC 8252 § 7.1), `<scheme>:...`, where the
-  scheme is lowercase, 2 to 64 characters, and not one a browser or the OS
-  handles itself (`BLOCKED_SCHEMES`). Anything in an uppercase or otherwise
-  unusual spelling is refused rather than normalised, so what is stored is what
-  the person was shown and what the code is sent to.
+  scheme is lowercase, 2 to 64 characters, not one a browser or the OS handles
+  itself (`is_blocked_scheme`), and either reverse-DNS (it has a `.`, like
+  `com.example.app`) or named in `MCP_APP_SCHEMES` (contract addendum 2).
+  Anything in an uppercase or otherwise unusual spelling is refused rather
+  than normalised, so what is stored is what the person was shown and what
+  the code is sent to.
 
 Every kind: ASCII only, no whitespace, controls or backslash, no fragment, no
 userinfo, at most `MAX_URI_LENGTH` characters.
@@ -21,11 +23,14 @@ import re
 from typing import Any, Literal
 from urllib.parse import SplitResult, urlencode, urlsplit, urlunsplit
 
+from app.core.config import settings
+
 MAX_URI_LENGTH = 2048
 LOOPBACK_REDIRECT_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 APP_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]{1,63}$")
-# The contract's list (addendum of 2026-12-03): schemes a browser, the OS or an
-# extension handles itself, so a code sent there doesn't reach one app.
+# The contract's lists (addenda of 2026-12-03): schemes a browser, the OS or an
+# extension handles itself, so a code sent there doesn't reach one app. Exact
+# names, then prefix families: every scheme starting with one is refused too.
 BLOCKED_SCHEMES = frozenset(
     {
         "http",
@@ -50,13 +55,78 @@ BLOCKED_SCHEMES = frozenset(
         "chrome-extension",
         "moz-extension",
         "ms-browser-extension",
+        # Addendum 2: OS handlers, by exact name (Brainstorm-UI reads the list
+        # the same way, so the page never refuses a scheme accepted here).
+        "search",
+        "search-ms",
+        "shell",
+        "jar",
+        "res",
+        "facetime",
+        "facetime-audio",
+        "skype",
+        "steam",
+        "smb",
+        "nfs",
+        "afp",
+        "ldap",
+        "telnet",
+        "ssh",
+        "callto",
+        "sip",
+        "sips",
+        "vnc",
+        "rdp",
+        "webcal",
+        "irc",
+        "magnet",
+        "market",
+        "itunes",
     }
 )
+BLOCKED_SCHEME_PREFIXES = (
+    # Addendum 2: OS handler families (`ms-msdt`, `ms-word`, `itms-services`,
+    # `x-apple-reminderkit`, ...), as Brainstorm-UI reads them.
+    "ms-",
+    "itms",
+    "x-apple",
+    # The security review: schemes that open a browser on a URL of their own
+    # (`microsoft-edge:https://...`, `x-safari-https://...`). Stricter than the
+    # page, which is fine: the page never sees a scheme refused here.
+    "microsoft-edge",
+    "x-safari-",
+    "googlechrome",
+    "firefox",
+    "opera",
+    "brave",
+    "edge",
+)
+
+
+def is_blocked_scheme(scheme: str) -> bool:
+    return scheme in BLOCKED_SCHEMES or scheme.startswith(BLOCKED_SCHEME_PREFIXES)
+
+
+def allowed_app_schemes() -> frozenset[str]:
+    """`MCP_APP_SCHEMES`, read per call (a setting)."""
+    return frozenset(
+        name.strip().lower()
+        for name in settings.mcp_app_schemes.split(",")
+        if name.strip()
+    )
+
+
+def _is_app_scheme(scheme: str) -> bool:
+    if not APP_SCHEME.match(scheme) or is_blocked_scheme(scheme):
+        return False
+    return "." in scheme or scheme in allowed_app_schemes()
+
 
 RedirectKind = Literal["web", "loopback", "app"]
 RULES = (
     "each https, http on localhost/127.0.0.1/[::1], or an app's own scheme "
-    "(like cursor:// or com.example.app:/), with no fragment"
+    "(reverse-DNS like com.example.app:/, or one this server lists, like "
+    "cursor://), with no fragment"
 )
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
@@ -92,7 +162,7 @@ def redirect_kind(uri: Any) -> RedirectKind | None:
         return "web" if parts.hostname else None
     if parts.scheme == "http":
         return "loopback" if parts.hostname in LOOPBACK_REDIRECT_HOSTS else None
-    if not APP_SCHEME.match(parts.scheme) or parts.scheme in BLOCKED_SCHEMES:
+    if not _is_app_scheme(parts.scheme):
         return None
     rest = uri[len(parts.scheme) + 1 :]
     if not rest or rest == "//":
@@ -137,13 +207,15 @@ def redirect_uri_matches(registered: tuple[str, ...], given: str) -> bool:
 def redirect_host(uri: str) -> str:
     """Where a callback goes, as the consent page shows it: for web and loopback
     the host, with the port when it isn't the scheme's default (`[::1]` in
-    brackets); for an app `<scheme>://<authority>`, or `<scheme>:` when it has
-    no authority."""
+    brackets); for an app with an authority (`scheme://...`)
+    `<scheme>://<authority>`, and for an opaque one (no `//`) the whole callback
+    without its query, so `scheme:https://elsewhere/` never shows as `scheme:`.
+    Either way the callback is the host shown, or starts with it and `/` or `?`."""
     parts = urlsplit(uri)
     if redirect_kind(uri) == "app":
-        return (
-            f"{parts.scheme}://{parts.netloc}" if parts.netloc else f"{parts.scheme}:"
-        )
+        if uri[len(parts.scheme) + 1 :].startswith("//"):
+            return f"{parts.scheme}://{parts.netloc}"
+        return uri.split("?", 1)[0]
     return _host_port(parts)
 
 

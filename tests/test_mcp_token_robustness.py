@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from app.core.config import Settings, settings
+from app.services import mcp_oauth_service
 from app.utils.auth.mcp_tokens import decode_access_token, key_id
 from tests.mcp_harness import connect, install, mcp, refresh
 
@@ -57,13 +58,20 @@ def test_a_retry_within_the_grace_keeps_the_grant(client, h):
     assert onward.status_code == 200 and grant.ended_at is None
 
 
-def test_retrying_again_in_the_same_grace_still_works(client, h):
+def test_a_retry_leaves_the_rotations_token_live_beside_its_own(client, h):
+    """The retry mints a sibling: the token the lost answer carried still works
+    (a second retry is reuse: `test_mcp_hardening`)."""
     tokens = connect(client)
     client_id, first = tokens["_client_id"], tokens["refresh_token"]
-    refresh(client, client_id, first)
-    for _ in range(2):
-        assert refresh(client, client_id, first).status_code == 200
-    assert next(iter(h.store.grants.values())).ended_at is None
+    rotated = refresh(client, client_id, first).json()["refresh_token"]
+    sibling = refresh(client, client_id, first).json()["refresh_token"]
+    grant = next(iter(h.store.grants.values()))
+    assert grant.refresh_hash != grant.sibling_refresh_hash
+    assert {grant.refresh_hash, grant.sibling_refresh_hash} == {
+        mcp_oauth_service._sha256(rotated),
+        mcp_oauth_service._sha256(sibling),
+    }
+    assert grant.ended_at is None
 
 
 def test_a_retry_does_not_extend_the_grace(client, h):
@@ -93,18 +101,46 @@ def test_reuse_after_the_grace_ends_the_grant(client, h):
     assert mcp(client, newer["access_token"], _ping()).status_code == 401
 
 
-def test_the_token_a_retry_superseded_ends_the_grant(client, h):
-    """Someone holding the token the retry replaced (a thief who raced the
-    client, or a client that kept the lost answer after all) ends the grant."""
+def test_the_token_a_sibling_race_retired_ends_the_grant(client, h):
+    """Someone holding the other of the two live tokens once the first has been
+    used (a thief who raced the client, or a client that kept the other answer
+    after all) ends the grant."""
     tokens = connect(client)
     client_id, first = tokens["_client_id"], tokens["refresh_token"]
-    superseded = refresh(client, client_id, first).json()["refresh_token"]
-    retried = refresh(client, client_id, first).json()
-    reuse = refresh(client, client_id, superseded)
+    rotated = refresh(client, client_id, first).json()["refresh_token"]
+    sibling = refresh(client, client_id, first).json()["refresh_token"]
+    onward = refresh(client, client_id, sibling).json()
+    reuse = refresh(client, client_id, rotated)
     assert reuse.json()["error"] == "invalid_grant"
     [grant] = h.store.grants.values()
     assert grant.ended_reason == "refresh_reuse"
-    assert mcp(client, retried["access_token"], _ping()).status_code == 401
+    assert mcp(client, onward["access_token"], _ping()).status_code == 401
+
+
+def test_a_grant_that_retried_too_often_ends_at_the_next_retry(client, h, monkeypatch):
+    """Each raced retry leaves a retired token the grant must remember; past
+    MAX_RETIRED_REFRESH_TOKENS a retry ends the grant instead of growing it."""
+    from unittest.mock import AsyncMock
+
+    # Not the per-grant refresh limit under test: 48 refreshes in a row.
+    monkeypatch.setattr(mcp_oauth_service, "validate_mcp_refresh_allowed", AsyncMock())
+    tokens = connect(client)
+    client_id, token = tokens["_client_id"], tokens["refresh_token"]
+    [grant] = h.store.grants.values()
+    for _ in range(mcp_oauth_service.MAX_RETIRED_REFRESH_TOKENS):
+        refresh(client, client_id, token)  # rotation
+        sibling = refresh(client, client_id, token).json()["refresh_token"]
+        token = refresh(client, client_id, sibling).json()["refresh_token"]
+    assert grant.ended_at is None
+    assert (
+        len(grant.retired_refresh_hashes)
+        == mcp_oauth_service.MAX_RETIRED_REFRESH_TOKENS
+    )
+    previous = token
+    refresh(client, client_id, previous)
+    over = refresh(client, client_id, previous)
+    assert over.json()["error"] == "invalid_grant"
+    assert grant.ended_reason == "refresh_retry_limit"
 
 
 def test_a_grace_of_zero_makes_any_reuse_end_the_grant(client, h, monkeypatch):
@@ -135,12 +171,13 @@ def test_a_retry_on_an_ended_grant_is_refused(client, h):
     assert refresh(client, client_id, first).json()["error"] == "invalid_grant"
 
 
-def test_revoking_with_a_superseded_token_ends_the_grant(client, h):
+def test_revoking_with_a_retired_token_ends_the_grant(client, h):
     tokens = connect(client)
     client_id, first = tokens["_client_id"], tokens["refresh_token"]
-    superseded = refresh(client, client_id, first).json()["refresh_token"]
-    refresh(client, client_id, first)
-    client.post("/oauth/revoke", data={"token": superseded})
+    retired = refresh(client, client_id, first).json()["refresh_token"]
+    sibling = refresh(client, client_id, first).json()["refresh_token"]
+    refresh(client, client_id, sibling)
+    client.post("/oauth/revoke", data={"token": retired})
     assert next(iter(h.store.grants.values())).ended_reason == "revoked"
 
 

@@ -35,8 +35,16 @@ def seen(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if state["handler"]:
-            return state["handler"](request)
-        return httpx.Response(200, json=DOC)
+            response = state["handler"](request)
+        else:
+            response = httpx.Response(200, json=DOC)
+        # Streamed, as from a socket: the bytes as sent, not yet read or decoded.
+        raw = b"".join(response.stream)  # type: ignore[arg-type]
+        return httpx.Response(
+            response.status_code,
+            headers=response.headers,
+            stream=httpx.ByteStream(raw),
+        )
 
     def client() -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -160,3 +168,81 @@ def test_the_real_client_ignores_proxies_and_follows_no_redirect():
         assert client._trust_env is False
     finally:
         asyncio.run(client.aclose())
+
+
+# --- the security review: compression and IPv6 (story public-mcp/1, H) -----------
+
+
+def test_the_fetch_asks_for_no_compression(seen):
+    _run(fetch_client_metadata(URL))
+    assert seen["requests"][0].headers["accept-encoding"] == "identity"
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br", "gzip, identity"])
+def test_a_compressed_answer_is_refused_unread(seen, encoding):
+    """A 64 KB gzip body can inflate to ~150 MB before a decoded-size cap sees
+    it, so only identity is taken, counted in raw bytes."""
+    import gzip
+
+    body = gzip.compress(json.dumps(DOC).encode())
+    seen["state"]["handler"] = lambda request: httpx.Response(
+        200, stream=httpx.ByteStream(body), headers={"Content-Encoding": encoding}
+    )
+    with pytest.raises(ClientMetadataError, match="compressed"):
+        _run(fetch_client_metadata(URL))
+
+
+def test_a_gzip_bomb_is_never_inflated(seen, monkeypatch):
+    import gzip
+
+    bomb = gzip.compress(b" " * (8 * 1024 * 1024))
+    seen["state"]["handler"] = lambda request: httpx.Response(
+        200, stream=httpx.ByteStream(bomb), headers={"Content-Encoding": "gzip"}
+    )
+    inflated: list[int] = []
+    real = httpx._decoders.GZipDecoder.decode
+
+    def counting(self, data):
+        out = real(self, data)
+        inflated.append(len(out))
+        return out
+
+    monkeypatch.setattr(httpx._decoders.GZipDecoder, "decode", counting)
+    with pytest.raises(ClientMetadataError):
+        _run(fetch_client_metadata(URL))
+    assert inflated == []
+
+
+def test_identity_said_out_loud_is_taken(seen):
+    seen["state"]["handler"] = lambda request: httpx.Response(
+        200, json=DOC, headers={"Content-Encoding": "identity"}
+    )
+    assert _run(fetch_client_metadata(URL)) == DOC
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::a00:1",  # NAT64 of 10.0.0.1
+        "64:ff9b::7f00:1",  # NAT64 of 127.0.0.1
+        "64:ff9b::a9fe:a9fe",  # NAT64 of the cloud metadata address
+        "::a00:1",  # IPv4-compatible 10.0.0.1
+        "::808:808",  # IPv4-compatible, deprecated even when public
+        "64:ff9b:1::808:808",  # local-use NAT64
+        "2002:a00:1::1",  # 6to4 of 10.0.0.1
+        "2002:808:808::1",  # 6to4 at all
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",  # Teredo
+        "::ffff:10.0.0.1",
+        "fe80::1%eth0",
+    ],
+)
+def test_an_ipv6_address_hiding_a_private_one_is_never_fetched(seen, address):
+    seen["state"]["addresses"] = [address]
+    with pytest.raises(ClientMetadataError, match="not a public address"):
+        _run(fetch_client_metadata(URL))
+    assert seen["requests"] == []
+
+
+def test_nat64_of_a_public_address_is_public():
+    assert cimd._is_public("64:ff9b::808:808")
+    assert cimd._is_public("2606:4700::1111")

@@ -63,26 +63,19 @@ class Store:
     async def select_grant(self, db, grant_id):
         return self.grants.get(grant_id)
 
-    async def lock_by_refresh(self, db, refresh_hash):
-        return next(
-            (g for g in self.grants.values() if g.refresh_hash == refresh_hash), None
-        )
+    async def find_by_refresh(self, db, refresh_hash):
+        for g in self.grants.values():
+            held = (g.refresh_hash, g.sibling_refresh_hash, g.prev_refresh_hash)
+            if refresh_hash in held or refresh_hash in (g.retired_refresh_hashes or []):
+                return g.id
+        return None
 
-    async def lock_by_prev(self, db, refresh_hash):
-        return next(
-            (g for g in self.grants.values() if g.prev_refresh_hash == refresh_hash),
-            None,
-        )
+    async def lock(self, db, grant_id):
+        return self.grants.get(grant_id)
 
-    async def lock_by_superseded(self, db, refresh_hash):
-        return next(
-            (
-                g
-                for g in self.grants.values()
-                if g.superseded_refresh_hash == refresh_hash
-            ),
-            None,
-        )
+    async def count_unused_clients(self, db) -> int:
+        used = {g.client_id for g in self.grants.values()}
+        return sum(1 for c in self.clients if c not in used)
 
     async def live_for_pubkey(self, db, pubkey, now):
         live = [
@@ -92,17 +85,20 @@ class Store:
         ]
         return sorted(live, key=lambda g: g.created_at, reverse=True)
 
-    async def rotate(self, db, grant_id, *, new_hash, old_hash, expires_at, now):
+    async def rotate(
+        self, db, grant_id, *, new_hash, old_hash, retire, expires_at, now
+    ) -> None:
         grant = self.grants[grant_id]
         grant.refresh_hash, grant.prev_refresh_hash = new_hash, old_hash
+        grant.sibling_refresh_hash = None
+        if retire is not None:
+            grant.retired_refresh_hashes = [*grant.retired_refresh_hashes, retire]
         grant.refresh_rotated_at = now
         grant.refresh_expires_at, grant.last_used_at = expires_at, now
 
-    async def retry(
-        self, db, grant_id, *, new_hash, superseded_hash, expires_at, now
-    ) -> None:
+    async def add_sibling(self, db, grant_id, *, sibling_hash, expires_at, now):
         grant = self.grants[grant_id]
-        grant.refresh_hash, grant.superseded_refresh_hash = new_hash, superseded_hash
+        grant.sibling_refresh_hash = sibling_hash
         grant.refresh_expires_at, grant.last_used_at = expires_at, now
 
     async def end(self, db, grant_id, reason, now) -> bool:
@@ -150,12 +146,12 @@ def install(monkeypatch) -> Harness:
         "select_mcp_client_on_db": store.select_client,
         "insert_mcp_grant_on_db": store.insert_grant,
         "select_mcp_grant_on_db": store.select_grant,
-        "lock_mcp_grant_by_refresh_hash_on_db": store.lock_by_refresh,
-        "lock_mcp_grant_by_prev_refresh_hash_on_db": store.lock_by_prev,
-        "lock_mcp_grant_by_superseded_refresh_hash_on_db": store.lock_by_superseded,
+        "find_mcp_grant_id_by_refresh_hash_on_db": store.find_by_refresh,
+        "lock_mcp_grant_on_db": store.lock,
+        "count_unused_mcp_clients_on_db": store.count_unused_clients,
         "select_live_mcp_grants_for_pubkey_on_db": store.live_for_pubkey,
         "rotate_mcp_refresh_on_db": store.rotate,
-        "retry_mcp_refresh_on_db": store.retry,
+        "add_mcp_refresh_sibling_on_db": store.add_sibling,
         "end_mcp_grant_on_db": store.end,
         "touch_mcp_grant_on_db": store.touch,
         "read_session_version_on_db": store.session_version,

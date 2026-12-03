@@ -35,13 +35,16 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import unquote_plus, urlsplit
 
 from fastapi import HTTPException
 from redis.exceptions import RedisError
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -49,16 +52,16 @@ from app.core.loggr import loggr
 from app.core.redis_db import redis_client
 from app.db_models import McpClient, McpGrant
 from app.repos.mcp_oauth_repo import (
+    add_mcp_refresh_sibling_on_db,
+    count_unused_mcp_clients_on_db,
     delete_stale_mcp_grants_on_db,
     delete_unused_mcp_clients_on_db,
     end_mcp_grant_on_db,
     end_mcp_grants_for_pubkey_on_db,
+    find_mcp_grant_id_by_refresh_hash_on_db,
     insert_mcp_client_on_db,
     insert_mcp_grant_on_db,
-    lock_mcp_grant_by_prev_refresh_hash_on_db,
-    lock_mcp_grant_by_refresh_hash_on_db,
-    lock_mcp_grant_by_superseded_refresh_hash_on_db,
-    retry_mcp_refresh_on_db,
+    lock_mcp_grant_on_db,
     rotate_mcp_refresh_on_db,
     select_live_mcp_grants_for_pubkey_on_db,
     select_mcp_client_on_db,
@@ -78,7 +81,10 @@ from app.services.mcp_redirect_uris import (
 )
 from app.utils.auth.mcp_tokens import SCOPE, decode_access_token, mint_access_token
 from app.utils.datetimes import as_naive_utc, utc_now
-from app.utils.rate_limiting.rate_limiting import validate_mcp_refresh_allowed
+from app.utils.rate_limiting.rate_limiting import (
+    validate_client_document_fetch_allowed,
+    validate_mcp_refresh_allowed,
+)
 
 logger = loggr.get_logger(__name__)
 
@@ -96,6 +102,13 @@ ENDED_GRANT_AGE = timedelta(days=30)
 REGISTERED_CLIENT_PREFIX = "bmc_"
 REFRESH_TOKEN_PREFIX = "bsr_"
 MAX_REDIRECT_URIS = 10
+# All of a client's callbacks together, in characters (each is ASCII).
+MAX_REDIRECT_URIS_LENGTH = 2048
+# Tokens a grant remembers as retired (one per retry within the grace that was
+# then raced): a retry past this ends the grant instead (ADR D15).
+MAX_RETIRED_REFRESH_TOKENS = 16
+# The 503's Retry-After when registrations are past MCP_MAX_UNUSED_CLIENTS.
+UNUSED_CAP_RETRY_SECONDS = 3600
 MAX_NAME_LENGTH = 100
 MAX_STATE_LENGTH = 1024
 CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -122,8 +135,21 @@ class OAuthError(Exception):
 
 
 class AuthorizeRefused(Exception):
-    """An authorization request that can't be sent back to its client: shown on
-    a page, never redirected (the callback isn't verified)."""
+    """An authorization request that isn't sent back to its client: shown on a
+    page, never redirected. Until the client and callback stand, because the
+    callback isn't verified; after, for a `web` callback, because anyone may
+    register one, and the MCP's domain mustn't redirect to it on a stranger's
+    link (RFC 9700 § 4.11.2)."""
+
+    def __init__(
+        self,
+        message: str,
+        status: int = 400,
+        headers: Mapping[str, str] | None = None,
+    ):
+        super().__init__(message)
+        self.status = status
+        self.headers = dict(headers or {})
 
 
 class AuthorizeRedirect(Exception):
@@ -132,6 +158,23 @@ class AuthorizeRedirect(Exception):
     def __init__(self, location: str):
         super().__init__(location)
         self.location = location
+
+
+# What PostgreSQL out of reach raises: asyncpg's connect errors come through
+# unwrapped (`ConnectionRefusedError`, a DNS failure: OSError), the rest as
+# SQLAlchemy's. The token endpoint and /mcp answer 503 for them, not a 500.
+STORE_UNAVAILABLE: tuple[type[BaseException], ...] = (
+    OperationalError,
+    InterfaceError,
+    SQLAlchemyTimeoutError,
+    OSError,
+)
+
+
+async def rollback_quietly(db: AsyncDBSession) -> None:
+    """Leave a session whose connection failed clean for `get_db`'s teardown."""
+    with suppress(*STORE_UNAVAILABLE):
+        await db.rollback()
 
 
 @dataclass(frozen=True)
@@ -221,6 +264,15 @@ def _https_uri(value: Any) -> str | None:
 # --- clients ----------------------------------------------------------------
 
 
+def _callbacks_stand(uris: Any) -> TypeGuard[list[str]]:
+    return (
+        isinstance(uris, list)
+        and 1 <= len(uris) <= MAX_REDIRECT_URIS
+        and all(is_allowed_redirect_uri(u) for u in uris)
+        and sum(len(u) for u in uris) <= MAX_REDIRECT_URIS_LENGTH
+    )
+
+
 async def register_client(db: AsyncDBSession, body: Any) -> dict[str, Any]:
     """RFC 7591 registration of a public client. Its callbacks must each pass
     `is_allowed_redirect_uri`; it gets no secret, whatever method it asks for
@@ -230,14 +282,11 @@ async def register_client(db: AsyncDBSession, body: Any) -> dict[str, Any]:
             "invalid_client_metadata", "The registration is a JSON object."
         )
     uris = body.get("redirect_uris")
-    if (
-        not isinstance(uris, list)
-        or not 1 <= len(uris) <= MAX_REDIRECT_URIS
-        or not all(is_allowed_redirect_uri(u) for u in uris)
-    ):
+    if not _callbacks_stand(uris):
         raise OAuthError(
             "invalid_redirect_uri",
-            f"redirect_uris is a list of 1 to 10 callbacks, {RULES}.",
+            f"redirect_uris is a list of 1 to 10 callbacks, at most "
+            f"{MAX_REDIRECT_URIS_LENGTH} characters in all, {RULES}.",
         )
     for field, allowed in (
         ("grant_types", {"authorization_code", "refresh_token"}),
@@ -252,6 +301,14 @@ async def register_client(db: AsyncDBSession, body: Any) -> dict[str, Any]:
                 f"{field} may name only {', '.join(sorted(allowed))}.",
             )
     redirect_uris = list(dict.fromkeys(uris))
+    if await count_unused_mcp_clients_on_db(db) >= settings.mcp_max_unused_clients:
+        logger.warning("mcp registrations refused: too many unused registrations")
+        raise OAuthError(
+            "temporarily_unavailable",
+            "This server is taking no new registrations for now; try again later.",
+            503,
+            headers={"Retry-After": str(UNUSED_CAP_RETRY_SECONDS)},
+        )
     name = clean_name(body.get("client_name")) or redirect_host(redirect_uris[0])
     client = McpClient(
         client_id=REGISTERED_CLIENT_PREFIX + secrets.token_urlsafe(16),
@@ -290,13 +347,10 @@ def _client_from_document(client_id: str, document: dict[str, Any]) -> ClientInf
             "This server takes only public clients (token_endpoint_auth_method none)."
         )
     uris = document.get("redirect_uris")
-    if (
-        not isinstance(uris, list)
-        or not 1 <= len(uris) <= MAX_REDIRECT_URIS
-        or not all(is_allowed_redirect_uri(u) for u in uris)
-    ):
+    if not _callbacks_stand(uris):
         raise ClientMetadataError(
-            f"The client's metadata document needs 1 to 10 redirect_uris, {RULES}."
+            "The client's metadata document needs 1 to 10 redirect_uris, at most "
+            f"{MAX_REDIRECT_URIS_LENGTH} characters in all, {RULES}."
         )
     return ClientInfo(
         client_id=client_id,
@@ -308,7 +362,7 @@ def _client_from_document(client_id: str, document: dict[str, Any]) -> ClientInf
     )
 
 
-async def _document_client(client_id: str) -> ClientInfo:
+async def _document_client(client_id: str, client_ip: str) -> ClientInfo:
     key = f"oauth:cimd:{_sha256(client_id)}"
     try:
         cached = await redis_client.get(key)
@@ -317,6 +371,17 @@ async def _document_client(client_id: str) -> ClientInfo:
     if cached:
         data = json.loads(cached)
         return ClientInfo(**{**data, "redirect_uris": tuple(data["redirect_uris"])})
+    # Only a fetch counts: each is an outbound request and a cache entry that
+    # anyone can cause with a fresh URL.
+    try:
+        await validate_client_document_fetch_allowed(client_ip)
+    except HTTPException as e:
+        raise AuthorizeRefused(
+            "Too many apps were looked up from your address in the last minute; "
+            "wait a minute and try again.",
+            429,
+            e.headers,
+        ) from None
     client = _client_from_document(client_id, await fetch_client_metadata(client_id))
     try:
         await redis_client.set(
@@ -327,13 +392,16 @@ async def _document_client(client_id: str) -> ClientInfo:
     return client
 
 
-async def resolve_client(db: AsyncDBSession, client_id: str | None) -> ClientInfo:
-    """The client `client_id` names; AuthorizeRefused saying why not."""
+async def resolve_client(
+    db: AsyncDBSession, client_id: str | None, client_ip: str
+) -> ClientInfo:
+    """The client `client_id` names; AuthorizeRefused saying why not. A
+    metadata document not cached is fetched, limited per `client_ip`."""
     if not client_id:
         raise AuthorizeRefused("The request names no client_id.")
     if client_id.startswith("https://"):
         try:
-            return await _document_client(client_id)
+            return await _document_client(client_id, client_ip)
         except ClientMetadataError as e:
             raise AuthorizeRefused(
                 f"The app's metadata document couldn't be used: {e}"
@@ -372,18 +440,20 @@ def _single(params: Mapping[str, list[str]], name: str) -> str | None:
 
 
 async def start_authorization(
-    db: AsyncDBSession, params: Mapping[str, list[str]]
+    db: AsyncDBSession, params: Mapping[str, list[str]], *, client_ip: str
 ) -> str:
     """Check an authorization request and keep it; the consent page's URL.
 
-    AuthorizeRefused until the client and its callback both stand, then
-    AuthorizeRedirect back to that callback for any other fault."""
+    AuthorizeRefused until the client and its callback both stand. Then any
+    other fault is AuthorizeRedirect back to a loopback or app callback, and
+    AuthorizeRefused (a page) for a web one: a stranger's link must not make
+    this domain redirect to a site anyone may register (RFC 9700 § 4.11.2)."""
     try:
         client_id = _single(params, "client_id")
         redirect_uri = _single(params, "redirect_uri")
     except ValueError as e:
         raise AuthorizeRefused(f"The request names {e} more than once.")
-    client = await resolve_client(db, client_id)
+    client = await resolve_client(db, client_id, client_ip)
     if not redirect_uri or not redirect_uri_matches(client.redirect_uris, redirect_uri):
         raise AuthorizeRefused(
             f"That callback ({redirect_uri or 'none'}) is not one {client.client_name} "
@@ -394,7 +464,12 @@ async def start_authorization(
     if state is not None and len(state) > MAX_STATE_LENGTH:
         state = None
 
-    def refuse(error: str, description: str) -> AuthorizeRedirect:
+    def refuse(error: str, description: str) -> Exception:
+        if redirect_kind(redirect_uri) == "web":
+            return AuthorizeRefused(
+                f"{client.client_name} sent a request this server can't take "
+                f"({error}: {description})"
+            )
         return AuthorizeRedirect(
             build_redirect(
                 redirect_uri,
@@ -632,6 +707,7 @@ async def exchange_code(
         client_uri=bound.get("client_uri"),
         redirect_uri=bound["redirect_uri"],
         refresh_hash=_sha256(refresh_token),
+        retired_refresh_hashes=[],
         refresh_expires_at=_refresh_expiry(),
         session_version=current,
         last_used_at=utc_now(),
@@ -663,9 +739,37 @@ def _refresh_hash(token: str | None) -> str | None:
     return _sha256(token)
 
 
+def _token_place(grant: McpGrant, token_hash: str) -> str | None:
+    """Where a presented refresh token stands in its (locked, fresh) grant."""
+    if token_hash == grant.refresh_hash:
+        return "live"
+    if token_hash == grant.sibling_refresh_hash:
+        return "sibling"
+    if token_hash == grant.prev_refresh_hash:
+        return "previous"
+    if token_hash in (grant.retired_refresh_hashes or []):
+        return "retired"
+    return None
+
+
 async def refresh(
     db: AsyncDBSession, form: Mapping[str, str], client_id: str | None
 ) -> dict[str, Any]:
+    """Rotate a refresh token (ADR public-mcp/0001 D4, D15).
+
+    Refreshes of one grant run one at a time: the grant is found by any of its
+    tokens, then locked and read fresh, so a second refresh with the same token
+    sees the first one's rotation. Then, by where the token stands:
+
+    - the live token, or the sibling a retry minted: rotated; if both existed,
+      the one not used is retired for good;
+    - the previous token, within the grace, the first time since the rotation:
+      a retry of a refresh whose answer was lost. It gets a sibling, a second
+      live token, and the rotation's token stays live too, so whichever answer
+      the client kept works;
+    - the previous token any other time (after the grace, or a second retry),
+      or a retired one: reuse, which ends the grant.
+    """
     token = form.get("refresh_token")
     if not token or not client_id:
         raise OAuthError("invalid_request", "refresh_token and client_id are needed.")
@@ -679,37 +783,12 @@ async def refresh(
     )
     if token_hash is None:
         raise unknown
-    now = utc_now()
-    grant = await lock_mcp_grant_by_refresh_hash_on_db(db, token_hash)
-    retry = False
-    if grant is None:
-        replaced = await lock_mcp_grant_by_prev_refresh_hash_on_db(db, token_hash)
-        if (
-            replaced is not None
-            and replaced.client_id == client_id
-            and replaced.ended_at is None
-            and _within_reuse_grace(replaced, now)
-        ):
-            # The client lost the answer to its last refresh and asks again.
-            grant, retry = replaced, True
-        else:
-            if replaced is None:
-                replaced = await lock_mcp_grant_by_superseded_refresh_hash_on_db(
-                    db, token_hash
-                )
-            if replaced is not None and replaced.client_id == client_id:
-                if await end_mcp_grant_on_db(db, replaced.id, "refresh_reuse", now):
-                    logger.warning(
-                        "mcp refresh token reused; grant ended grant_id=%s",
-                        replaced.id,
-                    )
-                await db.commit()
-                raise OAuthError(
-                    "invalid_grant",
-                    "This refresh token was already used, so the connection has "
-                    "ended; connect again.",
-                )
-            raise unknown
+    grant_id = await find_mcp_grant_id_by_refresh_hash_on_db(db, token_hash)
+    grant = await lock_mcp_grant_on_db(db, grant_id) if grant_id else None
+    place = _token_place(grant, token_hash) if grant is not None else None
+    if grant is None or place is None:
+        # (None after the lock: two rotations moved past it meanwhile.)
+        raise unknown
     if grant.client_id != client_id:
         raise OAuthError(
             "invalid_grant", "This refresh token belongs to another client."
@@ -725,6 +804,26 @@ async def refresh(
         )
     if grant.ended_at is not None:
         raise OAuthError("invalid_grant", "This connection has ended; connect again.")
+    now = utc_now()
+    retry = place == "previous" and _may_retry(grant, now)
+    if place in ("previous", "retired") and not retry:
+        reason = (
+            "refresh_retry_limit"
+            if place == "previous" and _retries_exhausted(grant)
+            else "refresh_reuse"
+        )
+        if await end_mcp_grant_on_db(db, grant.id, reason, now):
+            logger.warning(
+                "mcp refresh token reused; grant ended grant_id=%s reason=%s",
+                grant.id,
+                reason,
+            )
+        await db.commit()
+        raise OAuthError(
+            "invalid_grant",
+            "This refresh token was already used, so the connection has ended; "
+            "connect again.",
+        )
     if as_naive_utc(grant.refresh_expires_at) <= now:
         await end_mcp_grant_on_db(db, grant.id, "idle", now)
         await db.commit()
@@ -743,23 +842,25 @@ async def refresh(
         )
     new_token = REFRESH_TOKEN_PREFIX + _new_secret()
     if retry:
-        # The token this one was rotated to is never handed out now: it is
-        # remembered as superseded, so presenting it later ends the grant.
-        await retry_mcp_refresh_on_db(
+        await add_mcp_refresh_sibling_on_db(
             db,
             grant.id,
-            new_hash=_sha256(new_token),
-            superseded_hash=grant.refresh_hash,
+            sibling_hash=_sha256(new_token),
             expires_at=_refresh_expiry(),
             now=now,
         )
         logger.info("mcp refresh retried within the grace grant_id=%s", grant.id)
     else:
+        if place == "live":
+            retire = grant.sibling_refresh_hash
+        else:
+            retire = grant.refresh_hash
         await rotate_mcp_refresh_on_db(
             db,
             grant.id,
             new_hash=_sha256(new_token),
             old_hash=token_hash,
+            retire=retire,
             expires_at=_refresh_expiry(),
             now=now,
         )
@@ -769,11 +870,25 @@ async def refresh(
 
 def _within_reuse_grace(grant: McpGrant, now: datetime) -> bool:
     """Whether `grant`'s previous refresh token was replaced recently enough
-    that presenting it again is a retry, not a reuse."""
+    that presenting it again may be a retry, not a reuse."""
     grace = settings.mcp_refresh_reuse_grace_seconds
     if grace <= 0 or grant.refresh_rotated_at is None:
         return False
     return now - as_naive_utc(grant.refresh_rotated_at) <= timedelta(seconds=grace)
+
+
+def _retries_exhausted(grant: McpGrant) -> bool:
+    return len(grant.retired_refresh_hashes or []) >= MAX_RETIRED_REFRESH_TOKENS
+
+
+def _may_retry(grant: McpGrant, now: datetime) -> bool:
+    """The previous token may be retried once per rotation, within the grace,
+    while the grant has room to remember another retired token."""
+    return (
+        grant.sibling_refresh_hash is None
+        and _within_reuse_grace(grant, now)
+        and not _retries_exhausted(grant)
+    )
 
 
 async def revoke(db: AsyncDBSession, token: str | None, client_id: str | None) -> None:
@@ -785,11 +900,8 @@ async def revoke(db: AsyncDBSession, token: str | None, client_id: str | None) -
     owner: str | None = None
     token_hash = _refresh_hash(token)
     if token_hash is not None:
-        grant = (
-            await lock_mcp_grant_by_refresh_hash_on_db(db, token_hash)
-            or await lock_mcp_grant_by_prev_refresh_hash_on_db(db, token_hash)
-            or await lock_mcp_grant_by_superseded_refresh_hash_on_db(db, token_hash)
-        )
+        found = await find_mcp_grant_id_by_refresh_hash_on_db(db, token_hash)
+        grant = await select_mcp_grant_on_db(db, found) if found else None
         if grant is not None:
             grant_id, owner = grant.id, grant.client_id
     else:

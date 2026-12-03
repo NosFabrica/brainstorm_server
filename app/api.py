@@ -58,8 +58,12 @@ from app.services.nsec_encryption_service import bootstrap_keys
 from app.services.support_notifier import drain_notifications
 from app.utils.auth.auth_util import warn_if_session_secret_short
 from app.utils.constants import DEPLOY_ENVIRONMENT_LOCAL
+from app.utils.log_redaction import install_access_log_redaction, redact_path
 
 logger = loggr.get_logger(__name__)
+# The consent request id and OAuth secrets in a URL stay out of uvicorn's access
+# log as out of `log_requests` below (ADR public-mcp/0001 D16).
+install_access_log_redaction()
 
 # How long a stopping server waits for a result it has already taken. Keep it
 # below the deployment's termination grace period.
@@ -226,7 +230,7 @@ install_ore_error_handlers(app)
 @app.middleware(middleware_type="http")
 async def log_requests(request: Request, call_next):
     idem = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    logger.info(f"rid={idem} start request path={request.url.path}")
+    logger.info(f"rid={idem} start request path={redact_path(request.url.path)}")
     start_time = time.time()
 
     response = await call_next(request)
