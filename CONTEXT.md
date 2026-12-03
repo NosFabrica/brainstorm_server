@@ -20,9 +20,10 @@ The user a Trusted Assertion is about — the subject being scored.
 _Avoid_: target, subject, scoree
 
 **User**:
-Any pubkey known to the trust graph, whether or not it belongs to a person or has ever signed in: a key
-seen only in someone's follow list is a User, and so is a service's signing key. Someone who signs in to
-Brainstorm is an Observer.
+Any pubkey known to Brainstorm: seen in the trust graph, or signed in. It need not belong to a person: a
+key seen only in someone's follow list is a User, and so is a service's signing key. Every Observer is a
+User, from the moment they sign in, even before they follow anyone and so before they are in the trust
+graph.
 _Avoid_: account (in code it means a signed-in login), member, customer
 
 **User id**:
