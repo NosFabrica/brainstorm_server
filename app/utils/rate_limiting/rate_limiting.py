@@ -20,7 +20,6 @@ class RateLimitPolicy:
     window_seconds: int
 
 
-# Shared by POST /user/graperank and POST /user/followList (pre-existing).
 GRAPERANK_POLICY = RateLimitPolicy(key_prefix="graperank", limit=3, window_seconds=1800)
 
 
@@ -129,6 +128,21 @@ rate_limit_passkey_open = rate_limit_per_ip(
 rate_limit_nip05 = rate_limit_per_ip(
     "nip05", lambda: settings.nip05_rate_limit_per_minute, 60
 )
+
+FOLLOW_LIST_WINDOW_SECONDS = 600
+rate_limit_follow_list_per_ip = rate_limit_per_ip(
+    "follow_list",
+    lambda: settings.follow_list_ip_rate_limit_per_10_minutes,
+    FOLLOW_LIST_WINDOW_SECONDS,
+)
+
+
+async def validate_follow_list_allowed(observer_pubkey: str) -> None:
+    await _enforce_window(
+        f"rate_limit:follow_list_observer:{observer_pubkey}",
+        settings.follow_list_observer_rate_limit_per_10_minutes,
+        FOLLOW_LIST_WINDOW_SECONDS,
+    )
 
 
 # Generous enough for the pending-checkout poll (every few seconds), tight

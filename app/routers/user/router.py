@@ -88,7 +88,9 @@ from app.utils.datetimes import as_naive_utc, utc_now
 from app.utils.rate_limiting.rate_limiting import (
     GRAPERANK_POLICY,
     rate_limit,
+    rate_limit_follow_list_per_ip,
     validate_agent_keys_allowed,
+    validate_follow_list_allowed,
     validate_subscription_refresh_allowed,
 )
 
@@ -163,8 +165,8 @@ async def create_graperank_calc_endpoint(
 @router.post(
     path="/followList",
     tags=[],
-    dependencies=[Depends(rate_limit_graperank)],
-    summary="Ingest a freshly-signed onboarding follow list synchronously",
+    dependencies=[Depends(rate_limit_follow_list_per_ip)],
+    summary="Ingest a freshly-signed follow list synchronously",
     responses={
         status.HTTP_400_BAD_REQUEST: {
             "model": ErrorResponseSchema,
@@ -176,11 +178,12 @@ async def create_graperank_calc_endpoint(
         },
         status.HTTP_403_FORBIDDEN: {
             "model": ErrorResponseSchema,
-            "description": "Event author does not match the authenticated user.",
+            "description": "Event author does not match the authenticated user, "
+            "or the key is marked compromised.",
         },
         status.HTTP_429_TOO_MANY_REQUESTS: {
             "model": ErrorResponseSchema,
-            "description": "Rate limit exceeded for the caller's IP.",
+            "description": "Rate limit exceeded for the caller or its IP.",
         },
     },
 )
@@ -190,6 +193,7 @@ async def submit_follow_list_endpoint(
 ) -> SubmitFollowListResponse:
     jwt_data: JWTData = request.state.jwt_data
     user_pubkey = jwt_data.nostr_pubkey
+    await validate_follow_list_allowed(user_pubkey)
 
     follow_count = await ingest_follow_list(user_pubkey, body.signed_event.model_dump())
 

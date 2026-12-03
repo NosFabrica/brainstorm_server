@@ -236,8 +236,24 @@ def limiter_redis(monkeypatch) -> _LimiterRedis:
     return fake
 
 
+class _SnapshotRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, **_kwargs) -> bool:
+        self.values[key] = value
+        return True
+
+
 @pytest.fixture
-def mock_kind3_write(monkeypatch) -> AsyncMock:
+def snapshot_redis(monkeypatch) -> _SnapshotRedis:
+    fake = _SnapshotRedis()
+    monkeypatch.setattr("app.services.graph_snapshot.redis_client", fake)
+    return fake
+
+
+@pytest.fixture
+def mock_kind3_write(monkeypatch, snapshot_redis) -> AsyncMock:
     """Patch the reused kind-3 handler + Neo4j session opener.
 
     Returns the ``process_event_kind_3`` mock so tests can assert how it was
@@ -255,6 +271,10 @@ def mock_kind3_write(monkeypatch) -> AsyncMock:
     fake_driver = MagicMock()
     fake_driver.session = lambda: _fake_session()
     monkeypatch.setattr("app.services.onboarding_service.neo4j_driver", fake_driver)
+    monkeypatch.setattr(
+        "app.services.onboarding_service.compromised_authors",
+        AsyncMock(return_value=frozenset()),
+    )
 
     return process_mock
 
