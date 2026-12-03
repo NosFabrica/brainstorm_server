@@ -9,6 +9,9 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.flash import FlashCredentialError, FlashUnavailable
 from app.repos.brainstorm_nsec import update_assistant_kind0_published_at_on_db
+from app.repos.brainstorm_request_repo import (
+    select_latest_blocking_manual_request_at_on_db,
+)
 from app.routers.open_ranking.common import enforce_batch_size, validate_pubkey_list
 from app.routers.user.dependencies import get_verified_cutoffs, resolve_observer
 from app.schemas.request_body_schemas import (
@@ -84,7 +87,7 @@ from app.services.user_service import (
 from app.services.verified_cutoffs import VerifiedCutoffs, resolve_verified_cutoffs
 from app.utils.api_validators import verify_token_optional
 from app.utils.auth.auth_models import JWTData
-from app.utils.datetimes import as_naive_utc, utc_now
+from app.utils.datetimes import utc_now
 from app.utils.rate_limiting.rate_limiting import (
     GRAPERANK_POLICY,
     rate_limit,
@@ -141,9 +144,11 @@ async def create_graperank_calc_endpoint(
     await enforce_manual_quota(db, user_pubkey)
 
     if settings.block_frequent_graperank_requests:
-        latest = await get_own_latest_graperank(db, user_pubkey)
+        latest_at = await select_latest_blocking_manual_request_at_on_db(
+            db, user_pubkey
+        )
 
-        if latest and as_naive_utc(latest.created_at) > utc_now() - timedelta(
+        if latest_at and latest_at > utc_now() - timedelta(
             minutes=settings.block_frequent_graperank_requests_minutes
         ):
             raise HTTPException(
