@@ -110,6 +110,7 @@ file. Briefly:
 | `d8f2a1c4e6b9_add_passkey_vault.py` | `passkey_vault` — passkey-sealed key copies, one row per credential (see `docs/adr/0005-passkey-vault.md`) |
 | `c5f1d7a9e2b4_add_treasure_map_on.py` | `brainstorm_nsec.treasure_map_on` — the Assistant's Treasure Map choice, default false |
 | `e4b7c2a9d1f6_add_mcp_oauth.py` | `mcp_client`, `mcp_grant` — the Brainstorm MCP's OAuth clients and grants (ADR public-mcp/0001); two new tables, nothing existing touched |
+| `b3f8d2e6a1c4_mcp_grant_connected_apps.py` | `mcp_grant.client_uri`, `redirect_uri` (not null; earlier grants get their registration's first callback, or their metadata document's URL), `refresh_rotated_at`, `superseded_refresh_hash` — Connected apps and the refresh grace (ADR public-mcp/0001 D14, D15) |
 
 **Orphaned columns (intentional):** `brainstorm_request.force_full_vespa` and
 `brainstorm_nsec.is_observer_search_available` stay in the database but are no longer mapped or used

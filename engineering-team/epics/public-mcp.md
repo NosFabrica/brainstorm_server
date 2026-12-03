@@ -101,7 +101,10 @@ The limits are counted in memory, per pod, until traffic shows a shared counter 
 **The consent page: `/connect` in Brainstorm-UI.**
 - It shows the app's name, what it gets, and Allow or Deny.
 - Someone already logged in to brainstorm.world clicks once. Anyone else goes through Brainstorm's usual login, with every signer it supports.
-- Later, "Connected apps" in settings lists grants and revokes them.
+- "Connected apps" in Settings lists the person's grants and disconnects them (`GET`/`DELETE /oauth/grants`; contract
+  addendum, built in round 2, ADR public-mcp/0001 D14).
+- Native apps (Cursor, VS Code, mobile) connect with their own scheme (`cursor://…`), PKCE mandatory; the page warns
+  that it hands access to an app on this device (ADR D13).
 
 **Tools, from what brainstorm_server already does.**
 

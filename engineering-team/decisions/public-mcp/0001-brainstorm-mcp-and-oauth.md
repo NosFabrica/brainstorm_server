@@ -5,8 +5,11 @@ first class feature"). For David to accept, and for the Gate B reviewer to ratif
 **Date:** 2026-12-03
 **Story:** [`stories/public-mcp/1-brainstorm-mcp.md`](../../stories/public-mcp/1-brainstorm-mcp.md)
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md)
-**Contract:** the cross-repo contract of 2026-12-03 (Brainstorm MCP + OAuth section), restated in the epic. Brainstorm-UI's
-`/connect` page and brainstorm-k8s' `mcp` host were built in parallel against it.
+**Contract:** the cross-repo contract of 2026-12-03 (Brainstorm MCP + OAuth section), restated in the epic, and its
+addendum of the same day (round 2: native-app callbacks, Connected apps, token robustness), which wins where they
+differ. Brainstorm-UI's `/connect` page and Settings, and brainstorm-k8s' `mcp` host, were built in parallel against it.
+**Round 2** (D7 revised, D13–D15 new) changed no earlier decision's direction; it closed the gaps the first round listed
+under Debt.
 
 ## Context
 
@@ -83,7 +86,8 @@ The page reads `GET /oauth/requests/{id}` and posts `POST /oauth/decide` with th
   (`MCP_ACCESS_TOKEN_MINUTES`, 60), `jti`. Signed with ES256 by `MCP_SIGNING_KEY`, a P-256 key of its own.
 - **Refresh token:** `bsr_` + 32 random bytes; only its sha256 is stored (`mcp_grant.refresh_hash`). Each refresh
   rotates it; the replaced hash is kept (`prev_refresh_hash`) and presenting it again ends the grant
-  (`refresh_reuse`), RFC 9700 § 4.14. It lapses after `MCP_REFRESH_TOKEN_DAYS` (30) unused, sliding.
+  (`refresh_reuse`), RFC 9700 § 4.14, unless it comes within the reuse grace (D15). It lapses after
+  `MCP_REFRESH_TOKEN_DAYS` (30) unused, sliding.
 - **The two kinds can't be confused:** `decrypt_jwt_token` refuses any `at+jwt` before looking at its signature, and
   pins HS256 anyway; `decode_access_token` pins ES256, demands the `typ`, `iss` and `aud`.
 
@@ -116,14 +120,33 @@ takes effect on the next call, not at the token's expiry. `last_used_at` is writ
   a new grant per connection. A grant is never updated in place, because two connections of one app — two devices —
   would share a refresh chain and end each other by reuse detection.)
 
-### D7 — Redirect URIs: exact, https or loopback http, never redirected to unverified
+### D7 — Redirect URIs: three kinds, each exact, never redirected to unverified
 
-A callback must be absolute, https with a host, or http on `localhost`/`127.0.0.1`; no fragment, no userinfo. It is
-compared to the client's list exactly, except that a loopback callback matches on any port (RFC 8252 § 7.3: a native
-app picks its port when it listens; Claude Code's metadata document lists port-less loopback callbacks). Until the
-client and its callback both stand, `/oauth/authorize` answers with an HTML page (CSP `default-src 'none'`,
-`frame-ancestors 'none'`) and never a redirect. Custom schemes (`cursor://`) are refused at registration and in
-documents, as the contract says; Brainstorm-UI follows only http(s) redirects.
+(Revised in round 2; the first round took only https and loopback http.) A callback is one of
+(`services/mcp_redirect_uris.py`):
+
+- **web**: `https://host/…`;
+- **loopback**: `http://localhost|127.0.0.1|[::1][:port]/…`;
+- **app**: a private-use scheme (D13), `<scheme>:…`, the scheme matching `^[a-z][a-z0-9+.-]{1,63}$` and not on the
+  contract's blocklist (`http`, `https`, `javascript`, `data`, `file`, `vbscript`, `about`, `blob`, `filesystem`, `ftp`,
+  `ws`, `wss`, `mailto`, `tel`, `sms`, `intent`, `content`, `view-source`, `chrome`, `chrome-extension`,
+  `moz-extension`, `ms-browser-extension`).
+
+Every kind: ASCII only; no whitespace, control character or backslash anywhere; no fragment (not even an empty `#`);
+no userinfo; at most 2048 characters. A spelling that would only match after normalising (an uppercase scheme, `HTTPS:`)
+is refused rather than lowercased, so the string stored is the string shown and the string the code is sent to. A
+callback is compared to the client's list as a string, exactly, except that a loopback one matches on any port
+(RFC 8252 § 7.3: a native app picks its port when it listens; Claude Code's metadata document lists port-less loopback
+callbacks). An app callback never matches loosely: not on another port, path, case or query. Until the client and its
+callback both stand, `/oauth/authorize` answers with an HTML page (CSP `default-src 'none'`, `frame-ancestors 'none'`)
+and never a redirect.
+
+Parameters are appended to the callback exactly as registered (`?`, or `&` when it has a query): the first round
+re-encoded the callback's own query (`%20` became `+`), so a `redirect_to` no longer started with the registered
+callback byte for byte, which is what the consent page checks before following it.
+
+`GET /oauth/requests/{id}` names the callback (`redirect_uri`), its kind (`redirect_kind`) and `redirect_host`: the host
+(with a non-default port; `[::1]` bracketed) for web and loopback, `<scheme>://<authority>` or `<scheme>:` for an app.
 
 ### D8 — Metadata documents are fetched without an SSRF hole
 
@@ -171,7 +194,8 @@ profile search, starting runs, anything that signs or publishes. A 500's detail 
   sign-in challenge and the negotiated version. Allowed origins stay `*` without credentials, as before.
 - Settings (all defaulted, so the fast suite imports): `MCP_ENABLED`, `MCP_PUBLIC_URL`, `MCP_SIGNING_KEY` (secret,
   `repr=False`; a validator demands a P-256 PEM and an https or loopback origin only when enabled), `MCP_EVENTS_URL`,
-  `MCP_ACCESS_TOKEN_MINUTES`, `MCP_REFRESH_TOKEN_DAYS`, `MCP_RATE_LIMIT_PER_MINUTE`, `OAUTH_RATE_LIMIT_PER_MINUTE`.
+  `MCP_ACCESS_TOKEN_MINUTES`, `MCP_REFRESH_TOKEN_DAYS`, `MCP_RATE_LIMIT_PER_MINUTE`, `OAUTH_RATE_LIMIT_PER_MINUTE`;
+  round 2: `MCP_SIGNING_KEY_PREVIOUS` (secret, `repr=False`, verify only) and `MCP_REFRESH_REUSE_GRACE_SECONDS` (D15).
 
 ### D12 — Two resource identifiers, one audience
 
@@ -182,6 +206,79 @@ answers `MCP_PUBLIC_URL/mcp`. `/oauth/authorize` and `/oauth/token` take either 
 every token's `aud` is `MCP_PUBLIC_URL`. **This deviates from the contract**, which gave both documents
 `resource: MCP_PUBLIC_URL`; returning that from the `/mcp` path would make a strict client refuse it. Nothing in the
 other repos reads the value.
+
+### D13 — Native apps may connect with a private-use scheme (RFC 8252 § 7.1)
+
+**Why allowed.** Desktop MCP clients — Cursor (`cursor://anysphere.cursor-retrieval/oauth/callback`), VS Code
+(`vscode://…`), mobile apps (`com.example.app:/oauth2redirect`) — receive the code at a scheme the operating system
+hands to them. Refusing those (the first round) left them unable to connect at all; RFC 8252 § 7.1 and the MCP
+authorization spec both expect an authorization server to accept them, with PKCE.
+
+**The residual risk: scheme hijacking on the device.** Nothing stops a second app on the same device from registering
+the same scheme. If it does, the OS may hand it the redirect, and with it the authorization code. The server cannot
+tell the two apps apart: the registration is public and anyone may register any scheme (D2).
+
+**Why PKCE contains it.** A code alone is worthless at `/oauth/token`: the exchange needs the `code_verifier` whose S256
+hash the authorization request carried, and that verifier never leaves the app that started the flow (it isn't in
+any URL; an app that only intercepts the redirect never sees it). PKCE is mandatory for every client and every
+callback kind (`code_challenge_method=S256` only; a request without it is refused back to the callback, a code
+without the matching verifier is refused and spent). So a hijacking app gets a code it can't redeem, and the code is
+spent by its failed try. What PKCE doesn't cover is an attacker that *starts* the flow itself under the legitimate
+app's name and scheme (it holds its own verifier): that is consent phishing, the same as for any public client, and
+is met at the consent page, which for an `app` callback shows the scheme and warns: "This hands access to an app on
+this device that registered `<scheme>:`. Only allow it if you just started connecting from that app." (Brainstorm-UI.)
+The exposure is also bounded by what a grant can do: read-only tools plus `my_preset`, never publishing or signing
+(D9), revocable from Connected apps (D14).
+
+**Options considered:**
+- **A (chosen): accept private-use schemes, exact match, a blocklist of schemes a browser or the OS handles itself,
+  PKCE mandatory, a warning at consent.**
+- **B: loopback only for native apps.** Rejected: RFC 8252 recommends loopback for desktop apps, but Cursor and VS
+  Code ship scheme callbacks and won't change for one server; mobile apps can't listen on loopback at all.
+- **C: claimed https callbacks only (universal links / app links).** Rejected for the same reason: we don't choose the
+  clients' callbacks.
+
+### D14 — Connected apps: the person lists and ends their own grants
+
+`GET /oauth/grants` and `DELETE /oauth/grants/{id}` (`verify_token`: a session JWT, never an MCP token; limited per IP
+as `/oauth/*`) serve Brainstorm-UI's Settings section. The list is the caller's live grants (not ended, refresh token
+not lapsed), newest first, as a bare `{"grants": [...]}` with `id`, `client_id`, `client_name`, `client_uri`,
+`redirect_kind`, `redirect_host`, `created_at`, `last_used_at`. `DELETE` ends the grant (`revoked_by_user`) and
+commits before its 204; another person's grant, an ended one and a malformed id are the same 404, so ids can't be
+probed. Because the MCP checks the grant on every call (D5), the grant's access tokens are refused at the next call
+and its refresh token at the next refresh.
+
+To say where an app connects, each grant now records the approved `redirect_uri` and the client's `client_uri`
+(migration `b3f8d2e6a1c4`, which fills them for grants made before it from the registration, or the metadata
+document's URL).
+
+**Options considered:**
+- **A (chosen): grant rows as they are, two columns more, read and ended by the person.**
+- **B: derive the callback from the client at read time.** Rejected: a metadata-document client isn't stored, and a
+  registration may list several callbacks; only the grant knows which one the person approved.
+
+### D15 — Token robustness: a refresh retry grace, and key rotation without a round of 401s
+
+- **Refresh reuse grace** (`MCP_REFRESH_REUSE_GRACE_SECONDS`, default 30, 0 turns it off, at most 300). Presenting the
+  immediately previous refresh token, from its own client, within the grace of its rotation (`refresh_rotated_at`) is
+  a retry of a refresh whose answer was lost: it rotates again, without ending the grant. The token the lost answer
+  carried is then remembered as superseded (`superseded_refresh_hash`), and presenting *it* later ends the grant: so if
+  a thief raced the client within the grace, whichever of the two comes back with the other token ends the grant, as
+  reuse detection should. A retry neither moves `refresh_rotated_at` nor the previous token, so retrying doesn't
+  extend the grace. Outside it, reuse ends the grant as before. Two refreshes racing with one token (row lock) now both
+  succeed, the second as a retry.
+- **Key rotation.** Every access token's header names its key (`kid`, the RFC 7638 thumbprint of the public key).
+  `MCP_SIGNING_KEY_PREVIOUS` (optional PEM, verify only, checked like the signing key when on) is accepted alongside it.
+  A token whose `kid` names neither, or names none, is refused before any signature is checked, and a token signed by
+  one key but naming the other fails its signature. To rotate: move the key to PREVIOUS, put a new one in
+  `MCP_SIGNING_KEY`, remove PREVIOUS after `MCP_ACCESS_TOKEN_MINUTES`.
+
+**Options considered:**
+- **A (chosen): as above.**
+- **B: return the same new token to a retry** (cache the answer for the grace). Rejected: the plaintext refresh token
+  would have to be kept, against D4's "only hashes are stored".
+- **C: a JWKS endpoint and `kid` lookup by clients.** Rejected: only this server verifies its tokens; nobody else needs
+  the keys.
 
 ## Consequences
 
@@ -194,15 +291,16 @@ other repos reads the value.
 **Constrains / makes harder**
 - The token's claims, the endpoint paths and payloads, and the tool names are a contract with Brainstorm-UI,
   brainstorm-k8s and every connected app; changing one is a coordinated change.
-- Rotating `MCP_SIGNING_KEY` invalidates every access token at once; each app gets a 401 and refreshes (refresh tokens
-  aren't signed, so they survive). Accepting the previous key for an hour would avoid the round of 401s; not built.
-- A client that retries a refresh whose answer it lost presents a replaced token and ends its own grant. That is the
-  cost of reuse detection; the person reconnects.
+- A key rotation needs two deploys an hour apart (add the new key with the old as PREVIOUS; remove PREVIOUS), or every
+  app takes one round of 401s and refreshes (refresh tokens aren't signed, so they survive either way).
+- A client that retries a lost refresh *after* the grace ends its own grant; within it, a thief holding the previous
+  token can rotate the chain once, until the client comes back with its token and ends the grant (D15).
+- A native app's code can be intercepted on a device where another app registered the same scheme; PKCE makes it
+  unredeemable (D13). Consent phishing under a known app's name and scheme is met only at the consent page.
 
 **Debt and follow-ups**
-- No "Connected apps" list in the UI yet: grants can be ended by the app (`/oauth/revoke`) or by signing out
-  everywhere, not one by one by the person.
-- Native apps with custom-scheme callbacks (Cursor) can't connect until the contract admits them.
+- (Round 1's "no Connected apps" and "native apps can't connect" are closed by D14 and D13.)
+- Claimed-https (universal link) callbacks are plain `web` callbacks; nothing checks that the app owns the domain.
 - Per-call grant lookup is one indexed read; if `/mcp` traffic grows, a short Redis cache of ended grants would do.
 
 ## Blast radius
@@ -210,13 +308,17 @@ other repos reads the value.
 - **New:** `app/routers/mcp/` (`__init__.py`, `router.py`, `oauth_router.py`, `protocol.py`, `tools.py`),
   `app/services/mcp_oauth_service.py`, `app/services/mcp_client_metadata.py`, `app/repos/mcp_oauth_repo.py`,
   `app/utils/auth/mcp_keys.py`, `app/utils/auth/mcp_tokens.py`, `app/cronjobs/mcp_oauth_sweep.py`, migration
-  `e4b7c2a9d1f6`, models `McpClient` / `McpGrant`.
+  `e4b7c2a9d1f6`, models `McpClient` / `McpGrant`. Round 2: `app/services/mcp_redirect_uris.py`, migration
+  `b3f8d2e6a1c4` (four `mcp_grant` columns), `GET`/`DELETE /oauth/grants`, settings `MCP_SIGNING_KEY_PREVIOUS` and
+  `MCP_REFRESH_REUSE_GRACE_SECONDS`, `scripts/mcp_sdk_check/` (dev tooling: the official MCP TypeScript SDK signing in;
+  never in the image).
 - **Changed:** `app/core/config.py` and `env.example` (settings, validator); `app/api.py` (CORS expose headers, the
   sweep cronjob, a startup log line); `app/routers/router.py` (mount); `app/services/session_service.revoke_sessions`
   (ends grants); `app/utils/auth/auth_util.decrypt_jwt_token` (refuses `at+jwt`); `app/utils/rate_limiting`
   (`rate_limit_oauth`, `validate_mcp_call_allowed`, `validate_mcp_refresh_allowed`); `tests/conftest.py` (MCP on with
   a generated key).
-- **Consumers:** Brainstorm-UI `/connect` (reads `/oauth/requests/{id}`, posts `/oauth/decide`); brainstorm-k8s (the
+- **Consumers:** Brainstorm-UI `/connect` (reads `/oauth/requests/{id}`, posts `/oauth/decide`) and Settings'
+  Connected apps (`GET`/`DELETE /oauth/grants`); brainstorm-k8s (the
   mcp host's routes, `MCP_*` env, the `brainstorm-mcp-secrets` Secret); MCP clients. Every existing route keeps its
   behaviour: verified non-consumers include the ORE routers (`/.well-known/open-ranking.json` is a different path),
   NIP-05 (`/.well-known/nostr.json`), and every `verify_token` route, whose only change is refusing an `at+jwt`,

@@ -40,7 +40,10 @@ Any AI agent signs in with any nostr key and reads people, trust and the person'
 MCP's OAuth 2.1 authorization server: `/oauth/authorize` → Brainstorm-UI's `/connect` (the person allows it with their
 session) → `/oauth/token` mints ES256 `at+jwt` access tokens (their own key, `MCP_SIGNING_KEY`) and rotating refresh
 tokens; `POST /mcp` checks the token, its grant and the session version on every call, and its tools call the same
-services the HTTP routes do ([`app/routers/mcp/`](app/routers/mcp/CLAUDE.md)). Signing out everywhere ends every grant.
+services the HTTP routes do ([`app/routers/mcp/`](app/routers/mcp/CLAUDE.md)). Signing out everywhere ends every grant,
+and the person ends one from Brainstorm-UI's Connected apps (`GET`/`DELETE /oauth/grants`). Native apps connect with
+their own scheme (`cursor://…`), PKCE mandatory. Key rotation: `MCP_SIGNING_KEY_PREVIOUS` verifies the old key's
+tokens until removed. `scripts/mcp_sdk_check/` signs in with the official MCP TypeScript SDK against a running server.
 Event search is not here: it is the Events MCP in vespa-relay (`https://search.brainstorm.world/mcp`).
 
 ## Directory map
