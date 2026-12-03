@@ -30,7 +30,7 @@ def trigger(client, monkeypatch, observer_ready):
 
     def _post(latest_manual_at):
         monkeypatch.setattr(
-            "app.routers.user.router.select_latest_blocking_manual_request_at_on_db",
+            "app.services.user_service.select_latest_blocking_manual_request_at_on_db",
             AsyncMock(return_value=latest_manual_at),
         )
         return client.post("/user/graperank"), create

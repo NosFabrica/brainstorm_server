@@ -1,6 +1,6 @@
 """The GrapeRank worker reads the graph from a snapshot it rebuilds when asked
 (brainstorm_graperank_algorithm, `SnapshotBuilder`). The server asks on an
-interval, and at once after a `/user/followList` write so a new account's follows
+interval, and at once after a `/user/followList` write so a new Observer's follows
 needn't wait for the tick. A run does not wait for a build, so asking per run would
 only add Neo4j load. The key names are the worker's."""
 

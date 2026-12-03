@@ -11,13 +11,18 @@ from app.core.database import get_db
 
 @pytest.fixture
 def graph(monkeypatch):
-    state = {"ids": {}, "follows": 0}
+    monkeypatch.setattr(settings, "user_ids_enabled", True)
+    state = {"ids": {}, "follows": 0, "ids_error": None, "follows_error": None}
 
     async def _ids_for(pubkeys, create=True):
         assert create is False
+        if state["ids_error"]:
+            raise state["ids_error"]
         return {pk: state["ids"][pk] for pk in pubkeys if pk in state["ids"]}
 
     async def _has_grapevine(pubkey):
+        if state["follows_error"]:
+            raise state["follows_error"]
         return state["follows"] > 0
 
     monkeypatch.setattr("app.services.graperank_readiness.ids_for", _ids_for)
@@ -40,7 +45,7 @@ def trigger(client, monkeypatch, graph):
     monkeypatch.setattr("app.routers.user.router.enforce_manual_quota", quota)
     block = AsyncMock(return_value=None)
     monkeypatch.setattr(
-        "app.routers.user.router.select_latest_blocking_manual_request_at_on_db",
+        "app.services.user_service.select_latest_blocking_manual_request_at_on_db",
         block,
     )
     create = AsyncMock(return_value=None)
@@ -64,7 +69,8 @@ def test_no_user_id_is_409_with_nothing_recorded(trigger, graph, caller):
     response = trigger["post"]()
 
     assert response.status_code == 409
-    assert response.json()["code"] == "FOLLOWS_NOT_READY"
+    assert response.json()["detail"]["code"] == "FOLLOWS_NOT_READY"
+    assert response.json()["detail"]["message"]
     assert trigger["create"].await_count == 0
     assert trigger["quota"].await_count == 0
     assert trigger["block"].await_count == 0
@@ -76,8 +82,35 @@ def test_id_without_follows_is_409(trigger, graph, caller):
     response = trigger["post"]()
 
     assert response.status_code == 409
-    assert response.json()["code"] == "FOLLOWS_NOT_READY"
+    assert response.json()["detail"]["code"] == "FOLLOWS_NOT_READY"
     assert trigger["create"].await_count == 0
+
+
+def test_ids_off_skips_the_id_step(trigger, graph, monkeypatch):
+    monkeypatch.setattr(settings, "user_ids_enabled", False)
+    graph["ids_error"] = AssertionError("ids_for called with ids off")
+    graph["follows"] = 1
+
+    assert trigger["post"]().status_code == 200
+
+
+def test_ids_off_still_needs_follows(trigger, graph, monkeypatch):
+    monkeypatch.setattr(settings, "user_ids_enabled", False)
+
+    assert trigger["post"]().status_code == 409
+
+
+@pytest.mark.parametrize("failing", ["ids_error", "follows_error"])
+def test_a_failing_readiness_check_lets_the_run_queue(
+    trigger, graph, caller, failing
+):
+    graph["ids"][caller.pubkey] = 7
+    graph[failing] = RuntimeError("store down")
+
+    response = trigger["post"]()
+
+    assert response.status_code == 200
+    assert trigger["create"].await_count == 1
 
 
 def test_id_and_follows_queue_a_run(trigger, graph, caller):
@@ -113,9 +146,9 @@ def test_a_blocked_trigger_spends_no_budget(trigger, graph, caller):
 
 
 def test_31st_call_in_10_minutes_is_429(trigger, graph, client):
-    from app.routers.user.router import rate_limit_graperank
+    from app.utils.rate_limiting.rate_limiting import rate_limit_graperank_calls_per_ip
 
-    client.app.dependency_overrides.pop(rate_limit_graperank, None)
+    client.app.dependency_overrides.pop(rate_limit_graperank_calls_per_ip, None)
 
     statuses = [trigger["post"]().status_code for _ in range(31)]
 

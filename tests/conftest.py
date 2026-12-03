@@ -91,9 +91,9 @@ from fastapi.testclient import TestClient
 from nostr_sdk import EventBuilder, Keys, Kind, Tag
 
 from app.api import app
-from app.routers.user.router import rate_limit_graperank
 from app.utils.api_validators import verify_token
 from app.utils.auth.auth_models import JWTData
+from app.utils.rate_limiting.rate_limiting import rate_limit_graperank_calls_per_ip
 
 
 # ---------------------------------------------------------------------------
@@ -205,16 +205,16 @@ def mock_rate_limit() -> AsyncMock:
     async def _limited() -> None:
         await limiter()
 
-    app.dependency_overrides[rate_limit_graperank] = _limited
+    app.dependency_overrides[rate_limit_graperank_calls_per_ip] = _limited
     yield limiter
-    app.dependency_overrides.pop(rate_limit_graperank, None)
+    app.dependency_overrides.pop(rate_limit_graperank_calls_per_ip, None)
 
 
 @pytest.fixture
 def observer_ready(monkeypatch) -> None:
     """The caller has a User id and follows, so /user/graperank may queue a run."""
     monkeypatch.setattr(
-        "app.routers.user.router.follows_ready", AsyncMock(return_value=True)
+        "app.services.graperank_readiness.follows_ready", AsyncMock(return_value=True)
     )
 
 

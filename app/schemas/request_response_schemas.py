@@ -58,8 +58,7 @@ class ErrorDataSchema(BaseModel):
 
 
 class ErrorResponseSchema(BaseResponseDataSchema):
-    # An HTTP status, or a machine-readable reason such as FOLLOWS_NOT_READY.
-    code: int | str = status.HTTP_500_INTERNAL_SERVER_ERROR  # type: ignore[assignment]
+    code: int = status.HTTP_500_INTERNAL_SERVER_ERROR
     details: ErrorDataSchema | None
 
 

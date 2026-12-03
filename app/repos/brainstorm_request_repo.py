@@ -354,7 +354,7 @@ async def count_scheduled_publishing_inflight_on_db(db: AsyncDBSession) -> int:
     return int(result.scalar_one())
 
 
-def counts_toward_limits():
+def counts_toward_limits_condition():
     """False for a run that failed NO_ELIGIBLE_USERS: it counts toward no quota,
     block or backoff."""
     return ~and_(
@@ -371,7 +371,7 @@ async def select_latest_blocking_manual_request_at_on_db(
     statement = select(func.max(BrainstormRequest.created_at)).where(
         BrainstormRequest.pubkey == pubkey,
         BrainstormRequest.trigger_source == TriggerSource.MANUAL.value,
-        counts_toward_limits(),
+        counts_toward_limits_condition(),
     )
     result = await execute_db_statement(db, statement, __name__)
     return as_naive_utc(result.scalar_one_or_none())

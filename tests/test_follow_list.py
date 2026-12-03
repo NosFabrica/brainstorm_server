@@ -9,11 +9,14 @@ from neo4j.exceptions import TransientError
 from nostr_sdk import Keys
 
 from app.core.config import settings
-from app.routers.user.router import rate_limit_graperank
 from app.services.graph_snapshot import WANTED_KEY
 from app.utils.api_validators import verify_token
 from app.utils.auth.auth_models import JWTData
-from app.utils.rate_limiting.rate_limiting import GRAPERANK_POLICY, validate_rate_limit
+from app.utils.rate_limiting.rate_limiting import (
+    GRAPERANK_POLICY,
+    rate_limit_graperank_calls_per_ip,
+    validate_rate_limit,
+)
 from tests.conftest import _Caller, signed_event, signed_kind3
 
 
@@ -146,7 +149,7 @@ def test_follow_changes_leave_the_calculation_budget(
 
 
 def test_calculations_leave_the_follow_budget(client, caller, mock_kind3_write):
-    client.app.dependency_overrides.pop(rate_limit_graperank, None)
+    client.app.dependency_overrides.pop(rate_limit_graperank_calls_per_ip, None)
     for _ in range(GRAPERANK_POLICY.limit):
         asyncio.run(validate_rate_limit("testclient", GRAPERANK_POLICY))
     with pytest.raises(HTTPException):
