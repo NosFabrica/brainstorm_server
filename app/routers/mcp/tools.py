@@ -47,7 +47,11 @@ from app.services.user_service import (
     get_user_overview,
     get_user_stats,
 )
-from app.services.verified_cutoffs import resolve_verified_cutoffs
+from app.services.verified_cutoffs import (
+    VerifiedCutoffs,
+    cutoffs_for_saved_preset,
+    resolve_verified_cutoffs,
+)
 from app.utils.nostr import to_hex_pubkey
 from app.utils.observer import default_observer_pubkey
 
@@ -121,11 +125,16 @@ def _events_hint(ctx: ToolContext) -> str:
 
 
 async def _require_scores(ctx: ToolContext) -> None:
-    """The person's own scores exist, or a refusal saying how to get them."""
+    """The person's own scores exist, or a refusal saying how to get them.
+    Read with the grant (`ctx.caller.account`) when it was."""
     pubkey = ctx.caller.pubkey
     if pubkey == default_observer_pubkey():
         return
-    exists, ready = await get_pov_availability_fields_on_db(ctx.db, pubkey)
+    account = ctx.caller.account
+    if account is not None:
+        exists, ready = account.exists, account.scores_ready
+    else:
+        exists, ready = await get_pov_availability_fields_on_db(ctx.db, pubkey)
     if ready:
         return
     if exists and await any_request_in_pipeline_for_pubkey_on_db(ctx.db, pubkey):
@@ -140,6 +149,21 @@ async def _require_scores(ctx: ToolContext) -> None:
     )
 
 
+async def _cutoffs(ctx: ToolContext) -> VerifiedCutoffs:
+    """The person's preset cutoffs (their saved preset came with the grant; a
+    built-in one's row is cached), then the session's transaction is ended:
+    what follows is Neo4j, and a pooled connection mustn't wait on it."""
+    account = ctx.caller.account
+    if account is None:
+        cutoffs = await resolve_verified_cutoffs(ctx.db, ctx.caller.pubkey)
+    else:
+        cutoffs = await cutoffs_for_saved_preset(
+            ctx.db, ctx.caller.pubkey, account.graperank_preset
+        )
+    await ctx.db.commit()
+    return cutoffs
+
+
 # --- brainstorm_trust -----------------------------------------------------------
 
 
@@ -150,7 +174,7 @@ async def _trust(args: dict[str, Any], ctx: ToolContext) -> Any:
         )
     )
     await _require_scores(ctx)
-    cutoffs = await resolve_verified_cutoffs(ctx.db, ctx.caller.pubkey)
+    cutoffs = await _cutoffs(ctx)
     signals, compromised = await asyncio.gather(
         get_trust_signals(
             pubkeys,
@@ -190,7 +214,7 @@ async def _profile(args: dict[str, Any], ctx: ToolContext) -> Any:
     )
     await _require_scores(ctx)
     observer = ctx.caller.pubkey
-    cutoffs = await resolve_verified_cutoffs(ctx.db, observer)
+    cutoffs = await _cutoffs(ctx)
     overview, stats, compromised = await asyncio.gather(
         get_user_overview(
             subject,
@@ -241,7 +265,7 @@ async def _connections(args: dict[str, Any], ctx: ToolContext) -> Any:
         _pubkey(args["pubkey"], "pubkey") if "pubkey" in args else ctx.caller.pubkey
     )
     await _require_scores(ctx)
-    cutoffs = await resolve_verified_cutoffs(ctx.db, ctx.caller.pubkey)
+    cutoffs = await _cutoffs(ctx)
     cursor = args.get("cursor")
     page = await get_user_connections(
         pubkey=subject,
@@ -325,7 +349,7 @@ async def _path(args: dict[str, Any], ctx: ToolContext) -> Any:
 
 async def _alerts(args: dict[str, Any], ctx: ToolContext) -> Any:
     await _require_scores(ctx)
-    cutoffs = await resolve_verified_cutoffs(ctx.db, ctx.caller.pubkey)
+    cutoffs = await _cutoffs(ctx)
     data = await network_alerts_service.get_network_alerts_for_observer(
         observer=ctx.caller.pubkey, cutoffs=cutoffs, limit=args.get("limit", 25)
     )

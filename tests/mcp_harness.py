@@ -17,8 +17,9 @@ from fastapi.testclient import TestClient
 
 from app.api import app
 from app.core.database import get_db
+from app.repos.mcp_oauth_repo import GrantAndAccount
 from app.services import mcp_oauth_service
-from app.services.mcp_oauth_service import s256
+from app.services.mcp_oauth_service import McpAccount, s256
 from app.utils.datetimes import utc_now
 
 
@@ -52,6 +53,8 @@ class Store:
     clients: dict[str, Any] = field(default_factory=dict)
     grants: dict[str, Any] = field(default_factory=dict)
     versions: dict[str, int] = field(default_factory=dict)
+    # The person's account row, as /mcp's grant read joins it (none: no row).
+    accounts: dict[str, McpAccount] = field(default_factory=dict)
 
     async def insert_client(self, db, client) -> None:
         self.clients[client.client_id] = client
@@ -66,6 +69,21 @@ class Store:
 
     async def select_grant(self, db, grant_id):
         return self.grants.get(grant_id)
+
+    async def select_grant_with_account(self, db, grant_id):
+        grant = self.grants.get(grant_id)
+        if grant is None:
+            return None
+        account = self.accounts.get(grant.pubkey)
+        return GrantAndAccount(
+            grant=grant,
+            has_account=account is not None and account.exists,
+            session_version=self.versions.get(grant.pubkey, 0),
+            scores_calculated_at=(
+                utc_now() if account is not None and account.scores_ready else None
+            ),
+            graperank_preset=account.graperank_preset if account else None,
+        )
 
     async def find_by_refresh(self, db, refresh_hash):
         for g in self.grants.values():
@@ -150,6 +168,7 @@ def install(monkeypatch) -> Harness:
         "select_mcp_client_on_db": store.select_client,
         "insert_mcp_grant_on_db": store.insert_grant,
         "select_mcp_grant_on_db": store.select_grant,
+        "select_mcp_grant_with_account_on_db": store.select_grant_with_account,
         "find_mcp_grant_id_by_refresh_hash_on_db": store.find_by_refresh,
         "lock_mcp_grant_on_db": store.lock,
         "count_unused_mcp_clients_on_db": store.count_unused_clients,

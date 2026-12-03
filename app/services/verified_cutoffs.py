@@ -16,8 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.loggr import loggr
 from app.core.tier_thresholds import DEFAULT_VERIFIED_THRESHOLD
 from app.repos.brainstorm_nsec import get_graperank_preset_by_pubkey_on_db
-from app.schemas.graperank_schemas import GrapeRankPresetParams
+from app.schemas.graperank_schemas import GrapeRankPresetParams, GrapeRankPresetTemplate
 from app.services.graperank_preset_service import (
+    cached_builtin_preset_params,
     normalize_preset,
     resolve_preset_params,
 )
@@ -88,6 +89,27 @@ async def resolve_verified_cutoffs(
     except (RuntimeError, SQLAlchemyError):
         # Unseeded preset table or a DB blip — serve DEFAULT rather than 500 a
         # public read. Anything else is a bug and propagates.
+        logger.exception(
+            "Could not resolve verified cutoffs for observer %s; using fallback",
+            observer,
+        )
+        return FALLBACK_VERIFIED_CUTOFFS
+
+
+async def cutoffs_for_saved_preset(
+    db: AsyncDBSession, observer: str, saved: str | None
+) -> VerifiedCutoffs:
+    """`resolve_verified_cutoffs` for a caller that has already read the
+    observer's saved preset (the MCP, with its grant): a built-in preset's
+    row comes from the in-process cache, so only CUSTOM reads the database."""
+    try:
+        preset = normalize_preset(saved)
+        if preset == GrapeRankPresetTemplate.CUSTOM:
+            _, params = await resolve_preset_params(db, preset, observer)
+        else:
+            params = await cached_builtin_preset_params(db, preset)
+        return build_cutoffs_from_params(params)
+    except (RuntimeError, SQLAlchemyError):
         logger.exception(
             "Could not resolve verified cutoffs for observer %s; using fallback",
             observer,

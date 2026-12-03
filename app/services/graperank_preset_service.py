@@ -1,3 +1,5 @@
+import time
+
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.loggr import loggr
@@ -19,6 +21,37 @@ from app.schemas.request_response_schemas import (
 )
 
 logger = loggr.get_logger(__name__)
+
+# The three built-in presets' rows, kept in-process for the MCP's per-call
+# cutoffs (`cached_builtin_preset_params`). An admin's change drops them here
+# at once; another replica sees it within this many seconds.
+BUILTIN_PRESET_CACHE_SECONDS = 60.0
+_builtin_cache: dict[GrapeRankPresetTemplate, tuple[float, GrapeRankPresetParams]] = {}
+
+
+def forget_cached_builtin_presets() -> None:
+    _builtin_cache.clear()
+
+
+async def cached_builtin_preset_params(
+    db: AsyncDBSession, preset: GrapeRankPresetTemplate
+) -> GrapeRankPresetParams:
+    """A built-in preset's params, read at most once a minute per process. Not
+    for CUSTOM (a person's own row): `resolve_preset_params` reads that."""
+    if preset == GrapeRankPresetTemplate.CUSTOM:
+        raise ValueError("CUSTOM is a person's own preset, never cached")
+    hit = _builtin_cache.get(preset)
+    if hit is not None and hit[0] > time.monotonic():
+        return hit[1]
+    row = await get_preset_on_db(db, preset.value)
+    if row is None:
+        raise RuntimeError(
+            f"graperank_preset row missing for {preset.value} — "
+            "alembic seed migration likely not applied"
+        )
+    params = GrapeRankPresetParams(**row_to_camel_dict(row))
+    _builtin_cache[preset] = (time.monotonic() + BUILTIN_PRESET_CACHE_SECONDS, params)
+    return params
 
 
 async def list_graperank_presets(
@@ -95,6 +128,7 @@ async def update_preset_params(
     changed_by: str | None,
 ) -> GrapeRankPresetParams:
     row = await update_preset_on_db(db, preset.value, params.model_dump(), changed_by)
+    forget_cached_builtin_presets()
     return GrapeRankPresetParams(**row_to_camel_dict(row))
 
 

@@ -66,6 +66,7 @@ from app.repos.mcp_oauth_repo import (
     select_live_mcp_grants_for_pubkey_on_db,
     select_mcp_client_on_db,
     select_mcp_grant_on_db,
+    select_mcp_grant_with_account_on_db,
     select_session_version_on_db,
     touch_mcp_grant_on_db,
 )
@@ -79,7 +80,12 @@ from app.services.mcp_redirect_uris import (
     redirect_uri_matches,
     with_params,
 )
-from app.utils.auth.mcp_tokens import SCOPE, decode_access_token, mint_access_token
+from app.utils.auth.mcp_tokens import (
+    SCOPE,
+    AccessTokenClaims,
+    decode_access_token,
+    mint_access_token,
+)
 from app.utils.datetimes import as_naive_utc, utc_now
 from app.utils.rate_limiting.rate_limiting import (
     validate_client_document_fetch_allowed,
@@ -189,6 +195,17 @@ class ClientInfo:
 
 
 @dataclass(frozen=True)
+class McpAccount:
+    """What the grant check's one read also says of the person's account, so
+    a tool needn't read it again: whether a row exists, whether their scores
+    do (`last_time_calculated_graperank`), and their saved preset."""
+
+    exists: bool
+    scores_ready: bool
+    graperank_preset: str | None
+
+
+@dataclass(frozen=True)
 class McpCaller:
     """Who an MCP request is from, once its token and grant stand."""
 
@@ -196,6 +213,8 @@ class McpCaller:
     grant_id: str
     client_id: str
     client_name: str
+    # None when not read with the grant (tools then read it themselves).
+    account: McpAccount | None = None
 
 
 # --- small pieces -----------------------------------------------------------
@@ -996,21 +1015,34 @@ async def disconnect_app(db: AsyncDBSession, pubkey: str, grant_id: str) -> bool
 
 async def verify_mcp_access_token(db: AsyncDBSession, token: str) -> McpCaller | None:
     """Who a bearer token at /mcp stands for, or None: a valid MCP access token
-    (never a session token), its grant live and still the same person's and
-    client's, and no sign-out-everywhere since either was made."""
+    (never a session token), then its grant (`verify_mcp_grant`)."""
     claims = decode_access_token(token)
     if claims is None:
         return None
-    grant = await select_mcp_grant_on_db(db, claims.grant_id)
+    return await verify_mcp_grant(db, claims)
+
+
+async def verify_mcp_grant(
+    db: AsyncDBSession, claims: AccessTokenClaims
+) -> McpCaller | None:
+    """The caller behind a verified token's claims, or None: its grant live and
+    still the same person's and client's, and no sign-out-everywhere since
+    either was made. One statement (the grant with its person's account row:
+    session version from PostgreSQL, never a cache, so a revocation counts at
+    once); the transaction it opened is ended before returning, so the
+    connection is back in the pool before the tool runs (ADR D5)."""
+    found = await select_mcp_grant_with_account_on_db(db, claims.grant_id)
+    if found is None:
+        return None
+    grant = found.grant
     if (
-        grant is None
-        or grant.ended_at is not None
+        grant.ended_at is not None
         or grant.pubkey != claims.pubkey
         or grant.client_id != claims.client_id
     ):
         return None
     now = utc_now()
-    current = await select_session_version_on_db(db, claims.pubkey)
+    current = found.session_version
     if grant.session_version < current:
         await end_mcp_grant_on_db(db, grant.id, "sessions_revoked", now)
         await db.commit()
@@ -1020,12 +1052,18 @@ async def verify_mcp_access_token(db: AsyncDBSession, token: str) -> McpCaller |
     last_used = as_naive_utc(grant.last_used_at) if grant.last_used_at else None
     if last_used is None or now - last_used >= TOUCH_INTERVAL:
         await touch_mcp_grant_on_db(db, grant.id, now)
-        await db.commit()
+    # Writes the touch if there was one; either way it ends the transaction.
+    await db.commit()
     return McpCaller(
         pubkey=grant.pubkey,
         grant_id=grant.id,
         client_id=grant.client_id,
         client_name=grant.client_name,
+        account=McpAccount(
+            exists=found.has_account,
+            scores_ready=found.scores_calculated_at is not None,
+            graperank_preset=found.graperank_preset,
+        ),
     )
 
 

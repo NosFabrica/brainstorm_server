@@ -1,11 +1,12 @@
 """`POST /mcp`: the Brainstorm MCP, Streamable HTTP, stateless, JSON answers.
 
-Order of checks: the bearer token (401 with the resource metadata's URL before
-anything is parsed; 503 with Retry-After while the database can't be
-reached), the protocol-version header, the body, then the
-per-person rate limit (a refused `tools/call` is a tool error saying how long
-to wait; anything else a 429). GET and DELETE are 405: the server sends
-nothing unasked and keeps no session.
+Order of checks: the bearer token's signature, audience and expiry (401 with
+the resource metadata's URL before anything is parsed), the protocol-version
+header, the body, the per-person rate limit on the token's subject (a refused
+`tools/call` is a tool error saying how long to wait; anything else a 429),
+and only then the grant, in one PostgreSQL read (401 when it doesn't stand;
+503 with Retry-After while the database can't be reached). GET and DELETE are
+405: the server sends nothing unasked and keeps no session.
 """
 
 import json
@@ -36,8 +37,9 @@ from app.routers.mcp.tools import TOOLS_BY_NAME
 from app.services.mcp_oauth_service import (
     STORE_UNAVAILABLE,
     rollback_quietly,
-    verify_mcp_access_token,
+    verify_mcp_grant,
 )
+from app.utils.auth.mcp_tokens import decode_access_token
 from app.utils.rate_limiting.rate_limiting import validate_mcp_call_allowed
 
 logger = loggr.get_logger(__name__)
@@ -86,23 +88,9 @@ def _answer(body: dict[str, Any], version: str, status: int = 200) -> JSONRespon
 @router.post("/mcp", include_in_schema=False)
 async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
     token = _bearer(request)
-    try:
-        caller = await verify_mcp_access_token(db, token) if token else None
-    except STORE_UNAVAILABLE:
-        # The grant can't be checked, so the token isn't taken: a 503 the
-        # client retries, not a 401 that would send it to sign in again.
-        await rollback_quietly(db)
-        logger.warning("mcp: the database is unreachable")
-        return JSONResponse(
-            {
-                "error": "temporarily_unavailable",
-                "error_description": "Brainstorm can't reach its database right "
-                "now; try again shortly.",
-            },
-            status_code=503,
-            headers={**NO_STORE, "Retry-After": "5"},
-        )
-    if caller is None:
+    # The token's signature, audience and expiry first: no store is asked.
+    claims = decode_access_token(token) if token else None
+    if claims is None:
         return unauthorized(token is not None)
 
     asked_version = request.headers.get("mcp-protocol-version")
@@ -146,20 +134,68 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
     fault = check_message(message)
     if fault is not None:
         return _answer(fault, version, 400)
+
+    # The per-person limit, on the signed token's subject, before any database
+    # read: a client in a loop costs a Redis INCR, not a PostgreSQL round trip.
+    refused = await _over_the_limit(claims.pubkey, message, version)
+    if refused is not None:
+        return refused
+
+    try:
+        caller = await verify_mcp_grant(db, claims)
+    except STORE_UNAVAILABLE:
+        # The grant can't be checked, so the token isn't taken: a 503 the
+        # client retries, not a 401 that would send it to sign in again.
+        await rollback_quietly(db)
+        logger.warning("mcp: the database is unreachable")
+        return JSONResponse(
+            {
+                "error": "temporarily_unavailable",
+                "error_description": "Brainstorm can't reach its database right "
+                "now; try again shortly.",
+            },
+            status_code=503,
+            headers={**NO_STORE, "Retry-After": "5"},
+        )
+    if caller is None:
+        return unauthorized(True)
     if not needs_answer(message):
         return Response(status_code=202, headers=NO_STORE)
 
+    ctx = ToolContext(caller=caller, db=db)
+    answer = await handle_request(message, ctx, TOOLS_BY_NAME)
+    if message.get("method") == "initialize":
+        version = answer.get("result", {}).get("protocolVersion", version)
+    if message.get("method") == "tools/call":
+        logger.info(
+            "mcp tools/call tool=%s grant_id=%s error=%s",
+            (message.get("params") or {}).get("name"),
+            caller.grant_id,
+            bool(answer.get("result", {}).get("isError")),
+        )
+    return _answer(answer, version)
+
+
+async def _over_the_limit(
+    pubkey: str, message: dict[str, Any], version: str
+) -> Response | None:
+    """The refusal for a person past MCP_RATE_LIMIT_PER_MINUTE, or None. A
+    refused `tools/call` is a tool error saying how long to wait; any other
+    request a 429; a notification or response a bare 429."""
     try:
-        await validate_mcp_call_allowed(caller.pubkey)
+        await validate_mcp_call_allowed(pubkey)
     except RedisError:
         # Fail open: the caller holds a token this server signed, nothing else
         # in a call needs Redis, and the ingress still limits per IP; failing
         # closed would take the whole MCP down with Redis (ADR D17).
         logger.warning("mcp: Redis is unreachable; the per-person limit is off")
+        return None
     except HTTPException as e:
         if e.status_code != 429:
             raise
         wait = (e.headers or {}).get("Retry-After", "60")
+        if not needs_answer(message):
+            return Response(status_code=429, headers={**NO_STORE, "Retry-After": wait})
         refusal = (
             f"You have made {settings.mcp_rate_limit_per_minute} Brainstorm "
             "requests in the last minute, the most allowed, shared by every app "
@@ -174,19 +210,7 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
             status_code=429,
             headers={**NO_STORE, "Retry-After": wait, "Mcp-Protocol-Version": version},
         )
-
-    ctx = ToolContext(caller=caller, db=db)
-    answer = await handle_request(message, ctx, TOOLS_BY_NAME)
-    if message.get("method") == "initialize":
-        version = answer.get("result", {}).get("protocolVersion", version)
-    if message.get("method") == "tools/call":
-        logger.info(
-            "mcp tools/call tool=%s grant_id=%s error=%s",
-            (message.get("params") or {}).get("name"),
-            caller.grant_id,
-            bool(answer.get("result", {}).get("isError")),
-        )
-    return _answer(answer, version)
+    return None
 
 
 @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)

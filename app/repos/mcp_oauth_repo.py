@@ -5,7 +5,7 @@ commits: `services/mcp_oauth_service.py` commits before it answers.
 """
 
 from datetime import datetime
-from typing import cast
+from typing import NamedTuple, cast
 
 from sqlalchemy import CursorResult, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
@@ -33,6 +33,47 @@ async def insert_mcp_grant_on_db(db: AsyncDBSession, grant: McpGrant) -> None:
 async def select_mcp_grant_on_db(db: AsyncDBSession, grant_id: str) -> McpGrant | None:
     result = await db.execute(select(McpGrant).where(McpGrant.id == grant_id))
     return result.scalar_one_or_none()
+
+
+class GrantAndAccount(NamedTuple):
+    """A grant, and what /mcp needs of its person's account, in one read."""
+
+    grant: McpGrant
+    has_account: bool
+    session_version: int
+    scores_calculated_at: datetime | None
+    graperank_preset: str | None
+
+
+async def select_mcp_grant_with_account_on_db(
+    db: AsyncDBSession, grant_id: str
+) -> GrantAndAccount | None:
+    """The grant by id, with its person's session version, last GrapeRank time
+    and saved preset (`brainstorm_nsec`, joined on the pubkey; none of its key
+    columns): the one statement behind an MCP call's checks. A person without
+    an account row is version 0, no scores, no preset."""
+    result = await db.execute(
+        select(
+            McpGrant,
+            BrainstormNsec.pubkey,
+            BrainstormNsec.session_version,
+            BrainstormNsec.last_time_calculated_graperank,
+            BrainstormNsec.graperank_preset,
+        )
+        .outerjoin(BrainstormNsec, BrainstormNsec.pubkey == McpGrant.pubkey)
+        .where(McpGrant.id == grant_id)
+    )
+    row = result.first()
+    if row is None:
+        return None
+    grant, account_pubkey, version, calculated, preset = row
+    return GrantAndAccount(
+        grant=grant,
+        has_account=account_pubkey is not None,
+        session_version=version or 0,
+        scores_calculated_at=calculated,
+        graperank_preset=preset,
+    )
 
 
 async def find_mcp_grant_id_by_refresh_hash_on_db(

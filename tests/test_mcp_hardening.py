@@ -589,7 +589,9 @@ def test_a_refresh_answers_503_while_postgres_is_down(client, h, monkeypatch):
 
 def test_the_mcp_answers_503_while_postgres_is_down(client, h, monkeypatch):
     tokens = connect(client)
-    monkeypatch.setattr(mcp_oauth_service, "select_mcp_grant_on_db", _db_down)
+    monkeypatch.setattr(
+        mcp_oauth_service, "select_mcp_grant_with_account_on_db", _db_down
+    )
     response = mcp(client, tokens["access_token"], _ping())
     assert response.status_code == 503
     assert "retry-after" in response.headers
