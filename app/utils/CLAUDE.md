@@ -51,6 +51,8 @@ admin-specific). It chains after `verify_token` and checks
 
 - **`auth_util.py`** — `create_jwt_token(...)` mints session tokens with standard `sub`/`iat`/`exp` (+ `is_admin` for UI display, `session_version` for revocation); `decrypt_jwt_token(...)` is the one session-token decode path (library-enforced expiry, `None` on any invalid token). SQLAdmin panel: `sql_admin_create_jwt_token` / `sql_admin_verify_jwt_token`. Also `generate_secure_password()` (used as default for `BrainstormRequest.password`), and `warn_if_session_secret_short()` — the startup warning (never a refusal) for an `AUTH_SECRET_KEY` under 32 bytes.
 - **`auth_models.py`** — `JWTData` (pubkey, optional `is_admin`, `session_version`).
+- **`mcp_keys.py`** — pure (no settings import, so the settings validator can call it): `check_public_origin` and `load_signing_key` (a P-256 PEM, `\n` escapes read as newlines, cached by value).
+- **`mcp_tokens.py`** — the MCP's access tokens (RFC 9068): `mint_access_token` (ES256, `typ: at+jwt`, `kid`, `iss` = `aud` = `MCP_PUBLIC_URL`) and `decode_access_token` (pins ES256, demands the `typ`, `iss`, `aud` and claims; `None` for anything else, a session token included). `decrypt_jwt_token` in turn refuses any `at+jwt`. Whether the grant is live is the service's question, not this module's.
 - **`nip98.py`** — validates a NIP-98 signed event:
   - method/URL tags match the inbound request
   - id + signature verify (via `signed_event.py`)
@@ -100,6 +102,10 @@ check in `user_service.py`.
   (`PASSKEY_*_RATE_LIMIT_PER_MINUTE`). `rate_limit_nip05` caps
   `/.well-known/nostr.json` (`NIP05_RATE_LIMIT_PER_MINUTE`, generous: it only
   stops a loop).
+- The MCP (ADR public-mcp/0001 D10): `rate_limit_oauth(endpoint)` per IP per `/oauth/*` endpoint
+  (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), `validate_mcp_refresh_allowed(grant_id)`
+  (10 / 60s per grant, so one looping client can't spend its app's shared IP budget), and
+  `validate_mcp_call_allowed(pubkey)` (`MCP_RATE_LIMIT_PER_MINUTE` per person, every app together).
 - `validate_subscription_refresh_allowed(pubkey)` (12 / 60s) and
   `validate_flash_record_read_allowed(operator_pubkey)` (30 / 60s) — per-pubkey
   billing throttles. All limiters share `_enforce_window`.

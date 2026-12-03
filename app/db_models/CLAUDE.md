@@ -198,6 +198,25 @@ at all: [ADR 0005](../../docs/adr/0005-passkey-vault.md).
 | `sign_count` | bigint | the authenticator's counter; synced passkeys stay 0. Reset when the public key changes |
 | `last_used_at` | DateTime, nullable | last successful open, stamped with the database's `now()` like `created_at` (one clock) |
 
+### `McpClient` — `mcp_client` / `McpGrant` — `mcp_grant`
+
+The Brainstorm MCP's OAuth state ([ADR public-mcp/0001](../../engineering-team/decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md)).
+`mcp_client` holds only clients that registered (RFC 7591, public: no secret column); a client known by a metadata
+document is never stored. `client_id` is `bmc_` + 22 url-safe characters; `redirect_uris` JSONB, compared exactly.
+
+`mcp_grant`: one row per connection (one app, one person, one approval; two devices are two grants).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | str(32) PK | the `grant_id` claim of every access token it issues |
+| `pubkey` | str(64), indexed | the person |
+| `client_id` | str(2048), indexed | a registration's id or a metadata document's URL |
+| `refresh_hash` / `prev_refresh_hash` | str(64), unique / indexed | sha256 of the live refresh token and the one it replaced; the replaced one presented again ends the grant |
+| `refresh_expires_at` | DateTime | sliding: each refresh moves it `MCP_REFRESH_TOKEN_DAYS` out |
+| `session_version` | int | the person's at approval; a later bump ends the grant |
+| `last_used_at` | DateTime, nullable | written at most every 5 min |
+| `ended_at` / `ended_reason` | nullable | `revoked`, `refresh_reuse`, `code_reuse`, `idle`, `sessions_revoked`. Deleted by the sweep 30 days later |
+
 ### `SupportTicket` — `support_ticket`
 
 A user's support ticket. `status` / `category` / `last_message_author` are open sets stored as `String`, no CHECK — `SupportTicketStatus` / `SupportAuthor` name the known values. `last_message_at` is **stored**: it is the `ORDER BY` of both ticket lists (`ix_support_ticket_pubkey_last_message_at`, `ix_support_ticket_last_message_at`, both DESC). Naive `DateTime`, like `scheduling`. **Personal data**: `notify_email` (optional) and the user-written `subject`; `diagnostics` is a flat `{label: value}` snapshot capped at the schema layer.

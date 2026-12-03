@@ -1,0 +1,31 @@
+# app/routers/mcp
+
+The Brainstorm MCP and its OAuth 2.1 authorization server
+([ADR public-mcp/0001](../../../engineering-team/decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md);
+epic `engineering-team/epics/public-mcp.md`). Mounted by `include_mcp_routers` (`__init__.py`) **only when
+`MCP_ENABLED`**; off, none of these paths exist. All root-mounted: the specs fix the paths.
+
+| File | What |
+|---|---|
+| `oauth_router.py` | `/.well-known/oauth-protected-resource` (+ `/mcp`), `/.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `GET /oauth/requests/{id}`, `POST /oauth/decide` (`verify_token`), `POST /oauth/token`, `POST /oauth/revoke`. HTTP only; the logic is `services/mcp_oauth_service.py` |
+| `router.py` | `POST /mcp` (GET/DELETE 405). Bearer check first (401 + `WWW-Authenticate: Bearer resource_metadata=…`), then the `Mcp-Protocol-Version` header, the body (≤ 256 KB), the per-person limit |
+| `protocol.py` | The hand-written JSON-RPC layer: version negotiation, `initialize` (instructions with the person's npub and Events URL), `ping`, `tools/list`, `tools/call`, argument checking against each tool's schema, the one exception → tool-error mapper (`error_text`: a 500's detail is never shown), the 40 s tool deadline |
+| `tools.py` | The eleven v1 tools over existing services. Graph tools rank through the signed-in person (`ctx.caller.pubkey` as observer, their preset's cutoffs) after `_require_scores`; `my_preset` is the only writer (built-in presets only, committed before answering) |
+
+## Rules
+
+- **Bodies are the specs' shapes**, never the `{data}` envelope: RFC 8414/9728 documents, RFC 6749 `{error,
+  error_description}` with `Cache-Control: no-store`, JSON-RPC 2.0. `GET /oauth/requests/{id}` and `/oauth/decide`
+  are read by Brainstorm-UI's `/connect` as bare objects (`404` = expired).
+- **Never redirect to an unverified callback.** `/oauth/authorize` answers an HTML page (strict CSP) until the client
+  and its exact callback stand; only then do faults go back with `error=`.
+- **Tool errors are results** (`isError: true`, a sentence saying what to do); JSON-RPC errors are for protocol faults.
+  Never let a service's 500 detail (it can carry SQL) reach the agent.
+- **A new tool** must be read-only unless the contract says otherwise, rank through the caller, bound its answer,
+  declare `additionalProperties: false`, and get a line in the story's AC→handle list. Never: sessions, passkeys,
+  login, admin, billing writes, webhooks, publishing, signing, starting runs, profile search (the Events MCP's).
+- Nothing here logs a code, a request id, a token or a verifier.
+
+Tests: `tests/test_mcp_oauth.py`, `tests/test_mcp_protocol.py`, `tests/test_mcp_tools.py`,
+`tests/test_mcp_client_metadata.py` (fakes in `tests/mcp_harness.py`), and
+`tests/integration/test_mcp_oauth_integration.py` (real Postgres and Redis).
