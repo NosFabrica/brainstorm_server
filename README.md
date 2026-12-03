@@ -116,9 +116,13 @@ The tests empty the tagging tables of the database that `DB_URL` names.
 user, `postgres`, not the stack server's `brainstorm-database`. A server run on
 the host from the same `.env` uses it too.
 
-57 tests (User ids and the Scorecard database) skip unless `SCORECARD_DB_URL`
-names a second, migrated database and `USER_IDS_ENABLED=true`; the five in
-`test_backfill_user_ids_integration.py` also skip unless the graph is empty.
+87 tests (User ids and the Scorecard database) skip unless `SCORECARD_DB_URL`
+names a second, migrated database; the nine in
+`test_backfill_user_ids_integration.py` and
+`test_user_ids_at_ingest_integration.py` also need `USER_IDS_ENABLED=true`, and
+the five backfill ones skip unless the graph is empty. Counted on 2026-12-03
+(180 passed, 87 skipped without it; 267 passed with it): `pytest -m integration
+-rs` lists every skip and its reason.
 To run them too, without putting either in `.env`:
 
 ```bash

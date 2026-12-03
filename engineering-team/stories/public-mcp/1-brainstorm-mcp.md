@@ -443,6 +443,28 @@ Same stores as round 2 (plain containers `postgres:16`, `redis:7`, `neo4j:5` on 
 | PostgreSQL down, live | uvicorn with the MCP on; a live grant; `docker stop` of the Postgres container; `POST /oauth/token` (refresh) and `POST /mcp`; `docker start`; both again | — | both `503` `temporarily_unavailable`, `Retry-After: 5`, `/health` 200 throughout, no traceback; after the restart `/mcp` 200 and the same refresh token rotates (it wasn't spent) |
 | Log redaction, live | the SDK run's server output | — | `path=/oauth/requests/[redacted]` (request logger) and `"GET /oauth/requests/[redacted] HTTP/1.1"` (uvicorn's access log) |
 
+### End to end, both MCPs together (2026-12-03, Python 3.12.3, Node 24.23.0)
+
+The first run of every piece at once, wired as production wires them: Vespa `8.733.3` (brainstorm-k8s'
+`charts/vespa-relay` pin, 6 GB) with the store's package deployed by a writable vespa-relay, 66,132 events read off
+`wss://search.brainstorm.world` through the House's lens (kinds 0, 1, 7, 1111, 1985, 30023, 30402, 39998/39999, the
+House's 10040 and 8,651 of its rank service's 30382 cards) published into it; a `RELAY_READ_ONLY` Events MCP relay
+with the chart's `mcp:` values behind an nginx stand-in for the ingress (`/mcp` → it, `/` → the writable relay,
+`MCP_TRUSTED_PROXY_HOPS=1`); this server (`MCP_EVENTS_URL` that relay, `SEARCH_RELAY_URL` the writable one) on the
+plain containers above, Neo4j seeded around a throwaway user whose own 10040 names the House's rank service;
+Brainstorm-UI on vite. Drivers: the session's scratchpad `e2e/`.
+
+| Stage | How | Result |
+|---|---|---|
+| A: this MCP, official SDK 1.32.2 + Chromium | the SDK's authorize URL opened in Playwright → `/connect` → the UI's own nsec login → Allow → the SDK's loopback callback; 11 tools; refresh; Settings › Connected apps Disconnect; Deny; `cursor://` and `com.example.app:/cb` apps (DCR); a framed `/connect` | 81 checks passed. Every graph answer ranked through the user (95/90/25/85 from the seeded influences), the instructions name `<events>/mcp/<npub>`; Disconnect → `InvalidGrantError` on the next call, refresh `invalid_grant`, `/mcp` 401; an app's Deny opens nothing, its Allow hands off a code that exchanges; framed → `connect-framed`, and under the UI's own nginx.conf the browser refuses the frame |
+| B: the Events MCP | the same SDK, no sign-in | 74 checks passed after one fix there: an empty answer through an npub with no 10040 said nothing (vespa-relay `41fde2746`) |
+| C: integration suite | `pytest -m integration`, then with `SCORECARD_DB_URL` + `USER_IDS_ENABLED=true` | 180 passed, 87 skipped; then 267 passed, 0 skipped. README's "57 tests skip" was wrong (87: 48 + 12 + 7 + 6 + 5 + 5 + 4 by file); fixed |
+| C: SDK check | `SEED_LOCAL=1 POSTGRES_CONTAINER=… NEO4J_CONTAINER=… node check.mjs` | 67 checks passed |
+| C: PostgreSQL down, live | `docker stop` under a live grant | `/oauth/token` and `/mcp` 503 `temporarily_unavailable`, `Retry-After: 5`, no traceback, `/health` 200; after `docker start` 200 and the same refresh token rotates |
+
+Nothing in this server's MCP or OAuth failed. Seen and left: `POST /user/assistantProfile` (called by the UI after
+sign-in) answers 500 with a traceback when no public relay is reachable, as in this sandbox; not the MCP's.
+
 ### Gate self-checks (no blinded judge available)
 
 Round 3 (after three blinded judges kicked round 2 back; the round-3 session could not spawn them again). J1: the
