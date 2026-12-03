@@ -171,3 +171,35 @@ async def validate_support_message_allowed(pubkey: str) -> None:
         SUPPORT_MESSAGE_RATE_LIMIT,
         SUPPORT_MESSAGE_WINDOW_SECONDS,
     )
+
+
+# The MCP's OAuth endpoints (ADR public-mcp/0001 D10): unauthenticated, so per
+# IP and never per pubkey; one bucket per endpoint, one setting for all.
+def rate_limit_oauth(endpoint: str) -> Callable[[Request], Awaitable[None]]:
+    return rate_limit_per_ip(
+        f"oauth_{endpoint}", lambda: settings.oauth_rate_limit_per_minute, 60
+    )
+
+
+# A grant refreshes about once an hour; this many a minute is a client in a
+# loop, which shouldn't spend the shared per-IP budget of its app's users.
+MCP_REFRESH_PER_GRANT_LIMIT = 10
+MCP_WINDOW_SECONDS = 60
+
+
+async def validate_mcp_refresh_allowed(grant_id: str) -> None:
+    await _enforce_window(
+        f"rate_limit:oauth_refresh:{grant_id}",
+        MCP_REFRESH_PER_GRANT_LIMIT,
+        MCP_WINDOW_SECONDS,
+    )
+
+
+async def validate_mcp_call_allowed(pubkey: str) -> None:
+    """Per signed-in person, every app and grant together: borrowing someone's
+    token spends their budget, not everyone's."""
+    await _enforce_window(
+        f"rate_limit:mcp:{pubkey}",
+        settings.mcp_rate_limit_per_minute,
+        MCP_WINDOW_SECONDS,
+    )

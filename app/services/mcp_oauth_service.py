@@ -1,0 +1,860 @@
+"""The Brainstorm MCP's OAuth 2.1 authorization server (ADR public-mcp/0001).
+
+The flow, end to end:
+
+1. A client is known by a metadata document (an https `client_id`, fetched by
+   `mcp_client_metadata`, cached in Redis an hour) or by a registration
+   (`register_client`, RFC 7591, public clients only, table `mcp_client`).
+2. `GET /oauth/authorize` -> `start_authorization`: the client and its callback
+   are checked first, and until both stand nothing redirects anywhere (the
+   router shows a page). Then PKCE (S256 only), the resource and the rest; a
+   fault there goes back to the verified callback with `error=`. A request that
+   stands is kept in Redis for `REQUEST_TTL_SECONDS` under a random id, and the
+   browser goes to Brainstorm-UI's `/connect?request=<id>`.
+3. The UI reads it (`read_authorization_request`) and the signed-in person
+   decides (`decide`, behind `verify_token`): the request is spent (GETDEL), and
+   an approval mints a one-time code bound to the person, the client, the
+   callback, the PKCE challenge, the resource and their session version.
+4. `POST /oauth/token`: `exchange_code` spends the code (GETDEL), checks every
+   binding and the verifier, and only then creates the grant (`mcp_grant`) and
+   its first tokens. A code presented again ends the grant it made.
+   `refresh` rotates the refresh token; a replaced one presented again ends the
+   grant. Both commit before they answer.
+5. `POST /mcp` -> `verify_mcp_access_token`: the JWT, then its grant, live, and
+   the person's session version. `revoke_sessions` ends every grant.
+
+Every secret (code, request id, refresh token) is 32 random bytes and is kept
+only as its sha256. Nothing here logs one.
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
+
+from fastapi import HTTPException
+from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
+
+from app.core.config import settings
+from app.core.loggr import loggr
+from app.core.redis_db import redis_client
+from app.db_models import McpClient, McpGrant
+from app.repos.mcp_oauth_repo import (
+    delete_stale_mcp_grants_on_db,
+    delete_unused_mcp_clients_on_db,
+    end_mcp_grant_on_db,
+    end_mcp_grants_for_pubkey_on_db,
+    insert_mcp_client_on_db,
+    insert_mcp_grant_on_db,
+    lock_mcp_grant_by_prev_refresh_hash_on_db,
+    lock_mcp_grant_by_refresh_hash_on_db,
+    rotate_mcp_refresh_on_db,
+    select_mcp_client_on_db,
+    select_mcp_grant_on_db,
+    touch_mcp_grant_on_db,
+)
+from app.repos.session_version_repo import read_session_version_on_db
+from app.services.mcp_client_metadata import ClientMetadataError, fetch_client_metadata
+from app.utils.auth.mcp_keys import LOOPBACK_HOSTS
+from app.utils.auth.mcp_tokens import SCOPE, decode_access_token, mint_access_token
+from app.utils.datetimes import as_naive_utc, utc_now
+from app.utils.rate_limiting.rate_limiting import validate_mcp_refresh_allowed
+
+logger = loggr.get_logger(__name__)
+
+REQUEST_TTL_SECONDS = 600
+CODE_TTL_SECONDS = 300
+# How long a spent code is remembered, so a second use can end its grant.
+USED_CODE_TTL_SECONDS = 600
+CLIENT_DOCUMENT_TTL_SECONDS = 3600
+# A grant's last_used_at moves at most this often (one write per window).
+TOUCH_INTERVAL = timedelta(minutes=5)
+# Registrations no grant uses are forgotten after this; ended grants after the other.
+UNUSED_CLIENT_AGE = timedelta(days=1)
+ENDED_GRANT_AGE = timedelta(days=30)
+
+REGISTERED_CLIENT_PREFIX = "bmc_"
+REFRESH_TOKEN_PREFIX = "bsr_"
+MAX_REDIRECT_URIS = 10
+MAX_URI_LENGTH = 2048
+MAX_NAME_LENGTH = 100
+MAX_STATE_LENGTH = 1024
+CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+VERIFIER = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+SECRET = re.compile(r"^[A-Za-z0-9_-]{43}$")
+_REGISTERED_ID = re.compile(r"^bmc_[A-Za-z0-9_-]{22}$")
+
+
+class OAuthError(Exception):
+    """An RFC 6749 error for the token, registration or revocation endpoint."""
+
+    def __init__(
+        self,
+        error: str,
+        description: str,
+        status: int = 400,
+        headers: Mapping[str, str] | None = None,
+    ):
+        super().__init__(description)
+        self.error = error
+        self.description = description
+        self.status = status
+        self.headers = dict(headers or {})
+
+
+class AuthorizeRefused(Exception):
+    """An authorization request that can't be sent back to its client: shown on
+    a page, never redirected (the callback isn't verified)."""
+
+
+class AuthorizeRedirect(Exception):
+    """An authorization request refused back to its verified callback."""
+
+    def __init__(self, location: str):
+        super().__init__(location)
+        self.location = location
+
+
+@dataclass(frozen=True)
+class ClientInfo:
+    client_id: str
+    client_name: str
+    redirect_uris: tuple[str, ...]
+    client_uri: str | None = None
+    logo_uri: str | None = None
+
+
+@dataclass(frozen=True)
+class McpCaller:
+    """Who an MCP request is from, once its token and grant stand."""
+
+    pubkey: str
+    grant_id: str
+    client_id: str
+    client_name: str
+
+
+# --- small pieces -----------------------------------------------------------
+
+
+def _sha256(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _new_secret() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def s256(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def resources() -> tuple[str, str]:
+    """The resource indicators this server answers for: the MCP URL, and the
+    same with `/mcp` (the path the ingress maps to it)."""
+    base = settings.mcp_public_url
+    return base, f"{base}/mcp"
+
+
+def _resource_of(value: str | None) -> str | None:
+    """The canonical resource for `value` (absent means ours), or None."""
+    if value is None:
+        return settings.mcp_public_url
+    if value.rstrip("/") in resources():
+        return settings.mcp_public_url
+    return None
+
+
+def clean_name(value: Any) -> str:
+    """A display name: printable, single-spaced, at most 100 characters. Format
+    characters (bidi overrides) and controls are dropped."""
+    if not isinstance(value, str):
+        return ""
+    kept = "".join(
+        " " if ch.isspace() else ch
+        for ch in value
+        if ch.isspace() or not unicodedata.category(ch).startswith("C")
+    )
+    return " ".join(kept.split())[:MAX_NAME_LENGTH]
+
+
+def is_allowed_redirect_uri(uri: Any) -> bool:
+    """https with a host, or http on localhost/127.0.0.1; absolute, no fragment,
+    no userinfo."""
+    if not isinstance(uri, str) or not uri or len(uri) > MAX_URI_LENGTH:
+        return False
+    if any(ch.isspace() or ord(ch) < 0x21 for ch in uri):
+        return False
+    try:
+        parts = urlsplit(uri)
+        parts.port  # noqa: B018 — raises on a bad port
+    except ValueError:
+        return False
+    host = parts.hostname
+    if not host or parts.fragment or "#" in uri or parts.username is not None:
+        return False
+    if parts.scheme == "https":
+        return True
+    return parts.scheme == "http" and host in LOOPBACK_HOSTS
+
+
+def _loopback_without_port(uri: str) -> str | None:
+    parts = urlsplit(uri)
+    if parts.scheme != "http" or parts.hostname not in LOOPBACK_HOSTS:
+        return None
+    return urlunsplit(("http", parts.hostname, parts.path, parts.query, ""))
+
+
+def redirect_uri_matches(registered: tuple[str, ...], given: str) -> bool:
+    """Exact string match, except that a loopback callback matches on any port
+    (RFC 8252 § 7.3: native apps pick their port when they listen)."""
+    if not is_allowed_redirect_uri(given):
+        return False
+    if given in registered:
+        return True
+    loose = _loopback_without_port(given)
+    return loose is not None and any(
+        _loopback_without_port(r) == loose for r in registered
+    )
+
+
+def build_redirect(redirect_uri: str, params: Mapping[str, str | None]) -> str:
+    """`redirect_uri` with `params` and our `iss` (RFC 9207) added to its query."""
+    parts = urlsplit(redirect_uri)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    query += [(k, v) for k, v in params.items() if v is not None]
+    query.append(("iss", settings.mcp_public_url))
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
+
+
+def _https_uri(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > MAX_URI_LENGTH:
+        return None
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        return None
+    return value
+
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def redirect_host(uri: str) -> str:
+    """The callback's host as the consent page shows and checks it: the bare
+    hostname, or host:port when the port isn't the scheme's default."""
+    parts = urlsplit(uri)
+    host = parts.hostname or ""
+    if parts.port is not None and parts.port != _DEFAULT_PORTS.get(parts.scheme):
+        return f"{host}:{parts.port}"
+    return host
+
+
+# --- clients ----------------------------------------------------------------
+
+
+async def register_client(db: AsyncDBSession, body: Any) -> dict[str, Any]:
+    """RFC 7591 registration of a public client. Its callbacks must each pass
+    `is_allowed_redirect_uri`; it gets no secret, whatever method it asks for
+    (§ 3.2.1 lets the server choose)."""
+    if not isinstance(body, dict):
+        raise OAuthError(
+            "invalid_client_metadata", "The registration is a JSON object."
+        )
+    uris = body.get("redirect_uris")
+    if (
+        not isinstance(uris, list)
+        or not 1 <= len(uris) <= MAX_REDIRECT_URIS
+        or not all(is_allowed_redirect_uri(u) for u in uris)
+    ):
+        raise OAuthError(
+            "invalid_redirect_uri",
+            "redirect_uris is a list of 1 to 10 callbacks, each https or "
+            "http on localhost/127.0.0.1, with no fragment.",
+        )
+    for field, allowed in (
+        ("grant_types", {"authorization_code", "refresh_token"}),
+        ("response_types", {"code"}),
+    ):
+        asked = body.get(field)
+        if asked is not None and (
+            not isinstance(asked, list) or not set(map(str, asked)) <= allowed
+        ):
+            raise OAuthError(
+                "invalid_client_metadata",
+                f"{field} may name only {', '.join(sorted(allowed))}.",
+            )
+    redirect_uris = list(dict.fromkeys(uris))
+    name = clean_name(body.get("client_name")) or redirect_host(redirect_uris[0])
+    client = McpClient(
+        client_id=REGISTERED_CLIENT_PREFIX + secrets.token_urlsafe(16),
+        client_name=name,
+        client_uri=_https_uri(body.get("client_uri")),
+        logo_uri=_https_uri(body.get("logo_uri")),
+        redirect_uris=redirect_uris,
+    )
+    await insert_mcp_client_on_db(db, client)
+    await db.commit()
+    logger.info("mcp client registered client_id=%s", client.client_id)
+    answer: dict[str, Any] = {
+        "client_id": client.client_id,
+        "client_id_issued_at": int(utc_now().timestamp()),
+        "client_name": name,
+        "redirect_uris": redirect_uris,
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "scope": SCOPE,
+    }
+    for field in ("client_uri", "logo_uri"):
+        if getattr(client, field):
+            answer[field] = getattr(client, field)
+    return answer
+
+
+def _client_from_document(client_id: str, document: dict[str, Any]) -> ClientInfo:
+    if document.get("client_id") != client_id:
+        raise ClientMetadataError(
+            "The client's metadata document must give its own URL as its client_id."
+        )
+    method = document.get("token_endpoint_auth_method", "none")
+    if method != "none":
+        raise ClientMetadataError(
+            "This server takes only public clients (token_endpoint_auth_method none)."
+        )
+    uris = document.get("redirect_uris")
+    if (
+        not isinstance(uris, list)
+        or not 1 <= len(uris) <= MAX_REDIRECT_URIS
+        or not all(is_allowed_redirect_uri(u) for u in uris)
+    ):
+        raise ClientMetadataError(
+            "The client's metadata document needs redirect_uris, each https or "
+            "http on localhost/127.0.0.1."
+        )
+    return ClientInfo(
+        client_id=client_id,
+        client_name=clean_name(document.get("client_name"))
+        or (urlsplit(client_id).hostname or ""),
+        redirect_uris=tuple(dict.fromkeys(uris)),
+        client_uri=_https_uri(document.get("client_uri")),
+        logo_uri=_https_uri(document.get("logo_uri")),
+    )
+
+
+async def _document_client(client_id: str) -> ClientInfo:
+    key = f"oauth:cimd:{_sha256(client_id)}"
+    try:
+        cached = await redis_client.get(key)
+    except RedisError:
+        cached = None
+    if cached:
+        data = json.loads(cached)
+        return ClientInfo(**{**data, "redirect_uris": tuple(data["redirect_uris"])})
+    client = _client_from_document(client_id, await fetch_client_metadata(client_id))
+    try:
+        await redis_client.set(
+            key, json.dumps(asdict(client)), ex=CLIENT_DOCUMENT_TTL_SECONDS
+        )
+    except RedisError:
+        logger.warning("could not cache a client metadata document")
+    return client
+
+
+async def resolve_client(db: AsyncDBSession, client_id: str | None) -> ClientInfo:
+    """The client `client_id` names; AuthorizeRefused saying why not."""
+    if not client_id:
+        raise AuthorizeRefused("The request names no client_id.")
+    if client_id.startswith("https://"):
+        try:
+            return await _document_client(client_id)
+        except ClientMetadataError as e:
+            raise AuthorizeRefused(
+                f"The app's metadata document couldn't be used: {e}"
+            ) from None
+    row = (
+        await select_mcp_client_on_db(db, client_id)
+        if _REGISTERED_ID.match(client_id)
+        else None
+    )
+    if row is None:
+        raise AuthorizeRefused(
+            "This server has no registration for that client_id, or it went "
+            "unused for a day. Add Brainstorm to the app again."
+        )
+    return ClientInfo(
+        client_id=row.client_id,
+        client_name=row.client_name,
+        redirect_uris=tuple(row.redirect_uris),
+        client_uri=row.client_uri,
+        logo_uri=row.logo_uri,
+    )
+
+
+# --- authorize, read, decide ------------------------------------------------
+
+
+def consent_url(request_id: str) -> str:
+    return f"{settings.frontend_url.rstrip('/')}/connect?request={request_id}"
+
+
+def _single(params: Mapping[str, list[str]], name: str) -> str | None:
+    values = params.get(name) or []
+    if len(values) > 1:
+        raise ValueError(name)
+    return values[0] if values else None
+
+
+async def start_authorization(
+    db: AsyncDBSession, params: Mapping[str, list[str]]
+) -> str:
+    """Check an authorization request and keep it; the consent page's URL.
+
+    AuthorizeRefused until the client and its callback both stand, then
+    AuthorizeRedirect back to that callback for any other fault."""
+    try:
+        client_id = _single(params, "client_id")
+        redirect_uri = _single(params, "redirect_uri")
+    except ValueError as e:
+        raise AuthorizeRefused(f"The request names {e} more than once.")
+    client = await resolve_client(db, client_id)
+    if not redirect_uri or not redirect_uri_matches(client.redirect_uris, redirect_uri):
+        raise AuthorizeRefused(
+            f"That callback ({redirect_uri or 'none'}) is not one {client.client_name} "
+            "registered."
+        )
+    state_values = params.get("state") or []
+    state = state_values[0] if len(state_values) == 1 else None
+    if state is not None and len(state) > MAX_STATE_LENGTH:
+        state = None
+
+    def refuse(error: str, description: str) -> AuthorizeRedirect:
+        return AuthorizeRedirect(
+            build_redirect(
+                redirect_uri,
+                {"error": error, "error_description": description, "state": state},
+            )
+        )
+
+    try:
+        fields = {
+            name: _single(params, name)
+            for name in (
+                "response_type",
+                "code_challenge",
+                "code_challenge_method",
+                "resource",
+                "scope",
+                "state",
+            )
+        }
+    except ValueError as e:
+        raise refuse("invalid_request", f"{e} is given more than once.")
+    if fields["state"] is not None and state is None:
+        raise refuse("invalid_request", "state is too long.")
+    if fields["response_type"] != "code":
+        raise refuse("unsupported_response_type", "response_type must be code.")
+    if fields["code_challenge_method"] != "S256":
+        raise refuse(
+            "invalid_request", "PKCE with code_challenge_method S256 is required."
+        )
+    challenge = fields["code_challenge"] or ""
+    if not CHALLENGE.match(challenge):
+        raise refuse(
+            "invalid_request", "code_challenge must be 43 base64url characters."
+        )
+    resource = _resource_of(fields["resource"])
+    if resource is None:
+        raise refuse("invalid_target", f"resource must be {settings.mcp_public_url}.")
+
+    request_id = _new_secret()
+    expires_at = int(utc_now().timestamp()) + REQUEST_TTL_SECONDS
+    pending = {
+        "client_id": client.client_id,
+        "client_name": client.client_name,
+        "client_uri": client.client_uri,
+        "logo_uri": client.logo_uri,
+        "redirect_uri": redirect_uri,
+        "code_challenge": challenge,
+        "state": state,
+        "resource": resource,
+        "expires_at": expires_at,
+    }
+    await redis_client.set(
+        f"oauth:req:{_sha256(request_id)}", json.dumps(pending), ex=REQUEST_TTL_SECONDS
+    )
+    logger.info("mcp authorization request kept client_id=%s", client.client_id)
+    return consent_url(request_id)
+
+
+async def read_authorization_request(request_id: str) -> dict[str, Any] | None:
+    """What the consent page shows of a pending request; None when unknown or expired."""
+    if not SECRET.match(request_id):
+        return None
+    raw = await redis_client.get(f"oauth:req:{_sha256(request_id)}")
+    if not raw:
+        return None
+    pending = json.loads(raw)
+    answer = {
+        "client_id": pending["client_id"],
+        "client_name": pending["client_name"],
+        "client_uri": pending.get("client_uri"),
+        "redirect_host": redirect_host(pending["redirect_uri"]),
+        "resource": pending["resource"],
+        "expires_at": _iso(pending["expires_at"]),
+    }
+    if pending.get("logo_uri"):
+        answer["logo_uri"] = pending["logo_uri"]
+    return answer
+
+
+def _iso(epoch_seconds: int) -> str:
+    return (
+        datetime.fromtimestamp(epoch_seconds, tz=timezone.utc)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+async def decide(
+    db: AsyncDBSession, request_id: str, pubkey: str, approve: bool
+) -> str | None:
+    """Spend a pending request on the signed-in person's decision: where the
+    browser goes next, or None when the request is unknown or expired."""
+    if not SECRET.match(request_id):
+        return None
+    raw = await redis_client.getdel(f"oauth:req:{_sha256(request_id)}")
+    if not raw:
+        return None
+    pending = json.loads(raw)
+    if not approve:
+        logger.info("mcp authorization denied client_id=%s", pending["client_id"])
+        return build_redirect(
+            pending["redirect_uri"],
+            {
+                "error": "access_denied",
+                "error_description": "The person did not allow it.",
+                "state": pending.get("state"),
+            },
+        )
+    code = _new_secret()
+    bound = {
+        "pubkey": pubkey,
+        "client_id": pending["client_id"],
+        "client_name": pending["client_name"],
+        "redirect_uri": pending["redirect_uri"],
+        "code_challenge": pending["code_challenge"],
+        "resource": pending["resource"],
+        "session_version": await read_session_version_on_db(db, pubkey),
+    }
+    await redis_client.set(
+        f"oauth:code:{_sha256(code)}", json.dumps(bound), ex=CODE_TTL_SECONDS
+    )
+    logger.info(
+        "mcp authorization approved client_id=%s pubkey=%s",
+        pending["client_id"],
+        pubkey,
+    )
+    return build_redirect(
+        pending["redirect_uri"], {"code": code, "state": pending.get("state")}
+    )
+
+
+# --- token endpoint ----------------------------------------------------------
+
+
+def token_client_id(form: Mapping[str, str], authorization: str | None) -> str | None:
+    """The caller's client_id, from the form or HTTP Basic (RFC 6749 § 2.3.1).
+    A public client has no secret, so one sent is not checked; only the id counts."""
+    form_id = form.get("client_id")
+    if authorization and authorization[:6].lower() == "basic ":
+        try:
+            decoded = base64.b64decode(authorization[6:].strip(), validate=True)
+            basic_id = decoded.decode("utf-8").split(":", 1)[0]
+        except (ValueError, UnicodeDecodeError):
+            raise OAuthError(
+                "invalid_client", "HTTP Basic credentials are client_id:secret.", 401
+            )
+        basic_id = unquote_plus(basic_id)
+        if form_id is not None and form_id != basic_id:
+            raise OAuthError(
+                "invalid_client",
+                "The form's client_id isn't the one in HTTP Basic.",
+                401,
+            )
+        return basic_id
+    return form_id
+
+
+def _token_answer(grant: McpGrant, refresh_token: str) -> dict[str, Any]:
+    access_token, lifetime = mint_access_token(
+        pubkey=grant.pubkey,
+        client_id=grant.client_id,
+        grant_id=grant.id,
+        session_version=grant.session_version,
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in": lifetime,
+        "refresh_token": refresh_token,
+        "scope": SCOPE,
+    }
+
+
+def _refresh_expiry():
+    return utc_now() + timedelta(days=settings.mcp_refresh_token_days)
+
+
+async def exchange_code(
+    db: AsyncDBSession, form: Mapping[str, str], client_id: str | None
+) -> dict[str, Any]:
+    code = form.get("code")
+    redirect_uri = form.get("redirect_uri")
+    verifier = form.get("code_verifier")
+    if not code or not redirect_uri or not verifier or not client_id:
+        raise OAuthError(
+            "invalid_request",
+            "code, redirect_uri, client_id and code_verifier are needed.",
+        )
+    if not SECRET.match(code):
+        raise OAuthError("invalid_grant", "That code is not one this server gave.")
+    code_hash = _sha256(code)
+    raw = await redis_client.getdel(f"oauth:code:{code_hash}")
+    if not raw:
+        used = await redis_client.get(f"oauth:code_used:{code_hash}")
+        if used:
+            await end_mcp_grant_on_db(db, used, "code_reuse", utc_now())
+            await db.commit()
+            logger.warning("mcp code reused; its grant ended grant_id=%s", used)
+            raise OAuthError(
+                "invalid_grant",
+                "That code was already used, so the connection it made has ended.",
+            )
+        raise OAuthError(
+            "invalid_grant", "That code is unknown or expired; start again."
+        )
+    bound = json.loads(raw)
+    if client_id != bound["client_id"] or redirect_uri != bound["redirect_uri"]:
+        raise OAuthError(
+            "invalid_grant", "That code was given to another client or callback."
+        )
+    if "resource" in form and _resource_of(form.get("resource")) != bound["resource"]:
+        raise OAuthError("invalid_grant", "That code was given for another resource.")
+    if not VERIFIER.match(verifier) or not hmac.compare_digest(
+        s256(verifier), bound["code_challenge"]
+    ):
+        raise OAuthError(
+            "invalid_grant", "The code_verifier does not match the code's challenge."
+        )
+    current = await read_session_version_on_db(db, bound["pubkey"])
+    if current > bound["session_version"]:
+        raise OAuthError(
+            "invalid_grant",
+            "The person signed out everywhere after allowing this; connect again.",
+        )
+
+    refresh_token = REFRESH_TOKEN_PREFIX + _new_secret()
+    grant = McpGrant(
+        id=secrets.token_hex(16),
+        pubkey=bound["pubkey"],
+        client_id=bound["client_id"],
+        client_name=bound["client_name"],
+        refresh_hash=_sha256(refresh_token),
+        refresh_expires_at=_refresh_expiry(),
+        session_version=current,
+        last_used_at=utc_now(),
+    )
+    await insert_mcp_grant_on_db(db, grant)
+    await db.commit()
+    try:
+        await redis_client.set(
+            f"oauth:code_used:{code_hash}", grant.id, ex=USED_CODE_TTL_SECONDS
+        )
+    except RedisError:
+        logger.warning("could not remember a spent code grant_id=%s", grant.id)
+    logger.info(
+        "mcp grant made grant_id=%s client_id=%s pubkey=%s",
+        grant.id,
+        grant.client_id,
+        grant.pubkey,
+    )
+    return _token_answer(grant, refresh_token)
+
+
+def _refresh_hash(token: str | None) -> str | None:
+    if (
+        not token
+        or not token.startswith(REFRESH_TOKEN_PREFIX)
+        or not SECRET.match(token[len(REFRESH_TOKEN_PREFIX) :])
+    ):
+        return None
+    return _sha256(token)
+
+
+async def refresh(
+    db: AsyncDBSession, form: Mapping[str, str], client_id: str | None
+) -> dict[str, Any]:
+    token = form.get("refresh_token")
+    if not token or not client_id:
+        raise OAuthError("invalid_request", "refresh_token and client_id are needed.")
+    if "resource" in form and _resource_of(form.get("resource")) is None:
+        raise OAuthError(
+            "invalid_target", f"resource must be {settings.mcp_public_url}."
+        )
+    token_hash = _refresh_hash(token)
+    unknown = OAuthError(
+        "invalid_grant", "This refresh token is not one this server knows."
+    )
+    if token_hash is None:
+        raise unknown
+    now = utc_now()
+    grant = await lock_mcp_grant_by_refresh_hash_on_db(db, token_hash)
+    if grant is None:
+        replaced = await lock_mcp_grant_by_prev_refresh_hash_on_db(db, token_hash)
+        if replaced is not None and replaced.client_id == client_id:
+            if await end_mcp_grant_on_db(db, replaced.id, "refresh_reuse", now):
+                logger.warning(
+                    "mcp refresh token reused; grant ended grant_id=%s", replaced.id
+                )
+            await db.commit()
+            raise OAuthError(
+                "invalid_grant",
+                "This refresh token was already used, so the connection has ended; "
+                "connect again.",
+            )
+        raise unknown
+    if grant.client_id != client_id:
+        raise OAuthError(
+            "invalid_grant", "This refresh token belongs to another client."
+        )
+    try:
+        await validate_mcp_refresh_allowed(grant.id)
+    except HTTPException as e:
+        raise OAuthError(
+            "invalid_request",
+            "This connection is refreshing too often; wait a minute.",
+            429,
+            headers=e.headers,
+        )
+    if grant.ended_at is not None:
+        raise OAuthError("invalid_grant", "This connection has ended; connect again.")
+    if as_naive_utc(grant.refresh_expires_at) <= now:
+        await end_mcp_grant_on_db(db, grant.id, "idle", now)
+        await db.commit()
+        raise OAuthError(
+            "invalid_grant",
+            f"This connection went unused for {settings.mcp_refresh_token_days} days, "
+            "so it has ended; connect again.",
+        )
+    if grant.session_version < await read_session_version_on_db(db, grant.pubkey):
+        await end_mcp_grant_on_db(db, grant.id, "sessions_revoked", now)
+        await db.commit()
+        raise OAuthError(
+            "invalid_grant",
+            "The person signed out everywhere, so this connection has ended; "
+            "connect again.",
+        )
+    new_token = REFRESH_TOKEN_PREFIX + _new_secret()
+    await rotate_mcp_refresh_on_db(
+        db,
+        grant.id,
+        new_hash=_sha256(new_token),
+        old_hash=token_hash,
+        expires_at=_refresh_expiry(),
+        now=now,
+    )
+    await db.commit()
+    return _token_answer(grant, new_token)
+
+
+async def revoke(db: AsyncDBSession, token: str | None, client_id: str | None) -> None:
+    """RFC 7009: end the grant behind a refresh or access token. Silent for a
+    token it doesn't know, or one another client holds."""
+    if not token:
+        raise OAuthError("invalid_request", "token is needed.")
+    grant_id: str | None = None
+    owner: str | None = None
+    token_hash = _refresh_hash(token)
+    if token_hash is not None:
+        grant = await lock_mcp_grant_by_refresh_hash_on_db(
+            db, token_hash
+        ) or await lock_mcp_grant_by_prev_refresh_hash_on_db(db, token_hash)
+        if grant is not None:
+            grant_id, owner = grant.id, grant.client_id
+    else:
+        claims = decode_access_token(token)
+        if claims is not None:
+            grant_id, owner = claims.grant_id, claims.client_id
+    if grant_id is None or (client_id is not None and client_id != owner):
+        return
+    if await end_mcp_grant_on_db(db, grant_id, "revoked", utc_now()):
+        logger.info("mcp grant revoked grant_id=%s", grant_id)
+    await db.commit()
+
+
+# --- the resource server's check --------------------------------------------
+
+
+async def verify_mcp_access_token(db: AsyncDBSession, token: str) -> McpCaller | None:
+    """Who a bearer token at /mcp stands for, or None: a valid MCP access token
+    (never a session token), its grant live and still the same person's and
+    client's, and no sign-out-everywhere since either was made."""
+    claims = decode_access_token(token)
+    if claims is None:
+        return None
+    grant = await select_mcp_grant_on_db(db, claims.grant_id)
+    if (
+        grant is None
+        or grant.ended_at is not None
+        or grant.pubkey != claims.pubkey
+        or grant.client_id != claims.client_id
+    ):
+        return None
+    now = utc_now()
+    current = await read_session_version_on_db(db, claims.pubkey)
+    if grant.session_version < current:
+        await end_mcp_grant_on_db(db, grant.id, "sessions_revoked", now)
+        await db.commit()
+        return None
+    if claims.session_version < current:
+        return None
+    last_used = as_naive_utc(grant.last_used_at) if grant.last_used_at else None
+    if last_used is None or now - last_used >= TOUCH_INTERVAL:
+        await touch_mcp_grant_on_db(db, grant.id, now)
+        await db.commit()
+    return McpCaller(
+        pubkey=grant.pubkey,
+        grant_id=grant.id,
+        client_id=grant.client_id,
+        client_name=grant.client_name,
+    )
+
+
+async def end_grants_for_pubkey(db: AsyncDBSession, pubkey: str, reason: str) -> int:
+    """End every live grant of `pubkey` (not committed: the caller's transaction)."""
+    return await end_mcp_grants_for_pubkey_on_db(db, pubkey, reason, utc_now())
+
+
+async def sweep(db: AsyncDBSession) -> tuple[int, int]:
+    """Forget registrations no grant used within a day, and grants that ended or
+    lapsed over 30 days ago: (clients, grants) removed."""
+    now = utc_now()
+    # Grants first: a registration whose last grant goes now is unused now.
+    grants = await delete_stale_mcp_grants_on_db(db, now - ENDED_GRANT_AGE)
+    clients = await delete_unused_mcp_clients_on_db(db, now - UNUSED_CLIENT_AGE)
+    return clients, grants

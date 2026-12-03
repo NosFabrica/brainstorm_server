@@ -1,12 +1,15 @@
-"""Session versions: bumping a user's version revokes every session token minted before."""
+"""Session versions: bumping a user's version revokes every session token minted
+before, and ends every MCP grant (ADR public-mcp/0001 D5)."""
 
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.repos.brainstorm_nsec import bump_session_version_on_db
+from app.repos.mcp_oauth_repo import end_mcp_grants_for_pubkey_on_db
 from app.repos.session_version_repo import (
     cache_session_version,
     read_session_version_on_db,
 )
+from app.utils.datetimes import utc_now
 
 
 async def current_session_version(db: AsyncDBSession, pubkey: str) -> int:
@@ -18,6 +21,9 @@ async def revoke_sessions(db: AsyncDBSession, pubkey: str) -> int | None:
     version = await bump_session_version_on_db(db, pubkey)
     if version is None:
         return None
+    # In the same transaction: an app connected as them is signed out too. The
+    # MCP verifier also refuses a grant older than the version, as a backstop.
+    await end_mcp_grants_for_pubkey_on_db(db, pubkey, "sessions_revoked", utc_now())
     # Commit first: a cached bump that rolled back would leave the cache ahead of the DB.
     await db.commit()
     await cache_session_version(pubkey, version)

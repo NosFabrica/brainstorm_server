@@ -1,0 +1,172 @@
+"""`POST /mcp`: the Brainstorm MCP, Streamable HTTP, stateless, JSON answers.
+
+Order of checks: the bearer token (401 with the resource metadata's URL before
+anything is parsed), the protocol-version header, the body, then the
+per-person rate limit (a refused `tools/call` is a tool error saying how long
+to wait; anything else a 429). GET and DELETE are 405: the server sends
+nothing unasked and keeps no session.
+"""
+
+import json
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.loggr import loggr
+from app.routers.mcp.protocol import (
+    DEFAULT_PROTOCOL_VERSION,
+    INVALID_REQUEST,
+    PARSE_ERROR,
+    PROTOCOL_VERSIONS,
+    ToolContext,
+    check_message,
+    handle_request,
+    needs_answer,
+    rpc_error,
+    rpc_result,
+    text_result,
+)
+from app.routers.mcp.tools import TOOLS_BY_NAME
+from app.services.mcp_oauth_service import verify_mcp_access_token
+from app.utils.rate_limiting.rate_limiting import validate_mcp_call_allowed
+
+logger = loggr.get_logger(__name__)
+
+router = APIRouter()
+
+MAX_BODY_BYTES = 256 * 1024
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def resource_metadata_url() -> str:
+    return f"{settings.mcp_public_url}/.well-known/oauth-protected-resource"
+
+
+def unauthorized(token_given: bool) -> JSONResponse:
+    """RFC 6750 / 9728: point the client at the resource metadata to sign in."""
+    challenge = f'Bearer resource_metadata="{resource_metadata_url()}"'
+    if token_given:
+        challenge += ', error="invalid_token"'
+    return JSONResponse(
+        {
+            "error": "invalid_token" if token_given else "unauthorized",
+            "error_description": "Sign in to Brainstorm to use this server.",
+        },
+        status_code=401,
+        headers={**NO_STORE, "WWW-Authenticate": challenge},
+    )
+
+
+def _bearer(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    if header[:7].lower() != "bearer ":
+        return None
+    token = header[7:].strip()
+    return token or None
+
+
+def _answer(body: dict[str, Any], version: str, status: int = 200) -> JSONResponse:
+    return JSONResponse(
+        body,
+        status_code=status,
+        headers={**NO_STORE, "Mcp-Protocol-Version": version},
+    )
+
+
+@router.post("/mcp", include_in_schema=False)
+async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
+    token = _bearer(request)
+    caller = await verify_mcp_access_token(db, token) if token else None
+    if caller is None:
+        return unauthorized(token is not None)
+
+    asked_version = request.headers.get("mcp-protocol-version")
+    if asked_version is not None and asked_version not in PROTOCOL_VERSIONS:
+        return _answer(
+            rpc_error(
+                None,
+                INVALID_REQUEST,
+                f"This server speaks MCP {', '.join(PROTOCOL_VERSIONS)}, "
+                f"not {asked_version}.",
+            ),
+            PROTOCOL_VERSIONS[0],
+            400,
+        )
+    version = asked_version or DEFAULT_PROTOCOL_VERSION
+
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        return _answer(
+            rpc_error(None, INVALID_REQUEST, "The request body is too large."),
+            version,
+            413,
+        )
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > MAX_BODY_BYTES:
+            return _answer(
+                rpc_error(None, INVALID_REQUEST, "The request body is too large."),
+                version,
+                413,
+            )
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return _answer(
+            rpc_error(None, PARSE_ERROR, "The request body is not valid JSON."),
+            version,
+            400,
+        )
+    fault = check_message(message)
+    if fault is not None:
+        return _answer(fault, version, 400)
+    if not needs_answer(message):
+        return Response(status_code=202, headers=NO_STORE)
+
+    try:
+        await validate_mcp_call_allowed(caller.pubkey)
+    except HTTPException as e:
+        if e.status_code != 429:
+            raise
+        wait = (e.headers or {}).get("Retry-After", "60")
+        refusal = (
+            f"You have made {settings.mcp_rate_limit_per_minute} Brainstorm "
+            "requests in the last minute, the most allowed, shared by every app "
+            f"connected as you. Try again in {wait} seconds."
+        )
+        if message.get("method") == "tools/call":
+            return _answer(
+                rpc_result(message["id"], text_result(refusal, is_error=True)), version
+            )
+        return JSONResponse(
+            rpc_error(message["id"], INVALID_REQUEST, refusal),
+            status_code=429,
+            headers={**NO_STORE, "Retry-After": wait, "Mcp-Protocol-Version": version},
+        )
+
+    ctx = ToolContext(caller=caller, db=db)
+    answer = await handle_request(message, ctx, TOOLS_BY_NAME)
+    if message.get("method") == "initialize":
+        version = answer.get("result", {}).get("protocolVersion", version)
+    if message.get("method") == "tools/call":
+        logger.info(
+            "mcp tools/call tool=%s grant_id=%s error=%s",
+            (message.get("params") or {}).get("name"),
+            caller.grant_id,
+            bool(answer.get("result", {}).get("isError")),
+        )
+    return _answer(answer, version)
+
+
+@router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
+async def mcp_other() -> Response:
+    return JSONResponse(
+        {"error": "This server takes POST only; it keeps no stream or session."},
+        status_code=405,
+        headers={"Allow": "POST"},
+    )

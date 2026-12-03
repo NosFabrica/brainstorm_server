@@ -23,6 +23,7 @@ from app.cronjobs.fail_stale_ongoing_brainstorm_requests import (
     fail_stale_ongoing_brainstorm_requests_cronjob,
 )
 from app.cronjobs.graph_snapshot_refresh import graph_snapshot_refresh_cronjob
+from app.cronjobs.mcp_oauth_sweep import mcp_oauth_sweep_cronjob
 from app.cronjobs.periodic_graperank_trigger import periodic_graperank_trigger_cronjob
 from app.cronjobs.retry_compromised_zeroing import retry_compromised_zeroing_cronjob
 from app.cronjobs.scheduler import scheduler_cronjob
@@ -93,6 +94,8 @@ async def lifespan(app: FastAPI):
     if rotation:
         logger.warning(rotation)
     warn_if_session_secret_short(settings.auth_secret_key)
+    if settings.mcp_enabled:
+        logger.info(f"Brainstorm MCP enabled at {settings.mcp_public_url}")
 
     await bootstrap_keys()
     await backfill_assistant_identities()
@@ -150,6 +153,7 @@ async def lifespan(app: FastAPI):
         "support diagnostics cronjob", expire_support_diagnostics_cronjob()
     )
     background.start("compromised retry cronjob", retry_compromised_zeroing_cronjob())
+    background.start("MCP OAuth sweep cronjob", mcp_oauth_sweep_cronjob())
     user_id_check_task = background.start(
         "user id check cronjob", user_id_check_cronjob()
     )
@@ -204,8 +208,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # ORE-00: browser clients must be able to read the Open Ranking error /
-    # retry headers cross-origin.
-    expose_headers=["X-Reason", "Retry-After"],
+    # retry headers cross-origin. The MCP's: a browser-based MCP client reads
+    # the sign-in challenge and the negotiated version (ADR public-mcp/0001).
+    expose_headers=[
+        "X-Reason",
+        "Retry-After",
+        "WWW-Authenticate",
+        "Mcp-Protocol-Version",
+    ],
 )
 
 # Open Ranking error shape ({"error": ...} + X-Reason, PovComputing -> 202).
