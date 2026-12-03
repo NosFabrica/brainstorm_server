@@ -13,7 +13,7 @@ from app.utils.datetimes import utc_now
 
 
 @pytest.fixture
-def trigger(client, monkeypatch):
+def trigger(client, monkeypatch, observer_ready):
     from app.api import app
 
     async def _gen():

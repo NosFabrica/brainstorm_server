@@ -210,6 +210,14 @@ def mock_rate_limit() -> AsyncMock:
     app.dependency_overrides.pop(rate_limit_graperank, None)
 
 
+@pytest.fixture
+def observer_ready(monkeypatch) -> None:
+    """The caller has a User id and follows, so /user/graperank may queue a run."""
+    monkeypatch.setattr(
+        "app.routers.user.router.follows_ready", AsyncMock(return_value=True)
+    )
+
+
 class _LimiterRedis:
     """In-memory counters, so per-IP limiters never reach a real Redis."""
 

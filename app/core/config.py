@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     stale_ongoing_brainstorm_request_check_interval_minutes: float = Field(default=30.0)
     block_frequent_graperank_requests: bool = Field(default=False)
     block_frequent_graperank_requests_minutes: int = Field(default=30)
+    # Every /user/graperank call per IP, refused or not.
+    graperank_ip_rate_limit_per_10_minutes: int = Field(default=30)
     # Our proxy's position from the right of X-Forwarded-For (1 = ingress only).
     trusted_proxy_hops: int = Field(default=1)
     # Per-IP login limits. Generous: carrier NAT, offices and VPNs share one IP.

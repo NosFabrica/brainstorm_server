@@ -3,6 +3,7 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -24,6 +25,7 @@ from app.schemas.request_body_schemas import (
 )
 from app.schemas.request_response_schemas import (
     AssistantDictionaryResponse,
+    ErrorDataSchema,
     ErrorResponseSchema,
     GetAssistantAgentKeysResponse,
     GetAssistantDutyMenuResponse,
@@ -61,6 +63,7 @@ from app.services.duty_menu_service import (
     publish_assistant_duty_menu,
     read_assistant_duty_menu_offer,
 )
+from app.services.graperank_readiness import follows_ready
 from app.services.manual_quota import enforce_manual_quota
 from app.services.onboarding_service import ingest_follow_list
 from app.services.self_map_service import (
@@ -90,10 +93,12 @@ from app.utils.auth.auth_models import JWTData
 from app.utils.datetimes import utc_now
 from app.utils.rate_limiting.rate_limiting import (
     GRAPERANK_POLICY,
-    rate_limit,
     rate_limit_follow_list_per_ip,
+    rate_limit_graperank_calls_per_ip,
+    resolve_client_ip,
     validate_agent_keys_allowed,
     validate_follow_list_allowed,
+    validate_rate_limit,
     validate_subscription_refresh_allowed,
 )
 
@@ -107,7 +112,22 @@ router = APIRouter()
 public_router = APIRouter()
 
 
-rate_limit_graperank = rate_limit(GRAPERANK_POLICY)
+rate_limit_graperank = rate_limit_graperank_calls_per_ip
+
+FOLLOWS_NOT_READY = "FOLLOWS_NOT_READY"
+
+
+def _follows_not_ready() -> JSONResponse:
+    message = "Your follows haven't reached the server yet."
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content=ErrorResponseSchema(
+            code=FOLLOWS_NOT_READY,
+            message=message,
+            data=None,
+            details=ErrorDataSchema(error_message=message),
+        ).model_dump(),
+    )
 
 
 @router.get(
@@ -133,13 +153,24 @@ async def get_own_latest_graperank_endpoint(
     tags=[],
     dependencies=[Depends(rate_limit_graperank)],
     summary="Start a graperank calculation",
+    response_model=GetOwnLatestGraperankResponse,
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "model": ErrorResponseSchema,
+            "description": "`code: FOLLOWS_NOT_READY`: the Observer has no User id "
+            "or no follows yet. Nothing is recorded; retry shortly.",
+        },
+    },
 )
 async def create_graperank_calc_endpoint(
     request: Request,
     db: AsyncDBSession = Depends(dependency=get_db),
-) -> GetOwnLatestGraperankResponse:
+) -> GetOwnLatestGraperankResponse | JSONResponse:
     jwt_data: JWTData = request.state.jwt_data
     user_pubkey = jwt_data.nostr_pubkey
+
+    if not await follows_ready(user_pubkey):
+        return _follows_not_ready()
 
     await enforce_manual_quota(db, user_pubkey)
 
@@ -155,6 +186,8 @@ async def create_graperank_calc_endpoint(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="The last triggered Graperank was too recent",
             )
+
+    await validate_rate_limit(resolve_client_ip(request), GRAPERANK_POLICY)
 
     result = await create_brainstorm_request(
         db=db,

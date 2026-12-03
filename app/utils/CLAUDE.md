@@ -84,7 +84,9 @@ endpoints that need throttling beyond the per-user "frequent graperank request"
 check in `user_service.py`.
 
 - `RateLimitPolicy(key_prefix, limit, window_seconds)` — one named throttle.
-  `GRAPERANK_POLICY` (`"graperank"`, 3 / 1800s) is `POST /user/graperank`'s;
+  `GRAPERANK_POLICY` (`"graperank"`, 3 / 1800s) is `POST /user/graperank`'s,
+  counted in the handler only for a run it queues; every call first passes
+  `rate_limit_graperank_calls_per_ip` (`GRAPERANK_IP_RATE_LIMIT_PER_10_MINUTES`, 30 / 600s);
   `/shorturl` POST defines its own (`"shorturl_create"`, 1 / 1s) in its router.
   `POST /user/followList` has its own, apart from the calculation budget:
   `validate_follow_list_allowed(pubkey)` per Observer
