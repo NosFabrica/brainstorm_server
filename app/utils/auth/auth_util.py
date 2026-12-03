@@ -50,6 +50,11 @@ def create_jwt_token(
 
 def decrypt_jwt_token(jwt_token: str) -> JWTData | None:
     try:
+        # An MCP access token (RFC 9068 `at+jwt`) is never a session, whatever
+        # its key: refused before the signature is even looked at.
+        header_typ = str(jwt.get_unverified_header(jwt_token).get("typ", ""))
+        if header_typ.lower() in ("at+jwt", "application/at+jwt"):
+            return None
         claims = jwt.decode(
             jwt_token,
             settings.auth_secret_key,

@@ -759,3 +759,44 @@ class SupportEvent(Base):
         DateTime, nullable=False, server_default=func.now()
     )
     __table_args__ = (Index("ix_support_event_ticket_id_id", "ticket_id", "id"),)
+
+
+class McpClient(TimestampMixin, Base):
+    """An MCP client that registered itself (RFC 7591), public: no secret.
+
+    Clients known by a metadata document (CIMD: an https `client_id`) are never
+    stored; their document is fetched and cached in Redis. ADR public-mcp/0001.
+    """
+
+    __tablename__ = "mcp_client"
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    client_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    logo_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    # Exact strings, compared exactly (a loopback one on any port, RFC 8252).
+    redirect_uris: Mapped[list] = mapped_column(JSONB, nullable=False)
+
+
+class McpGrant(TimestampMixin, Base):
+    """One person's consent to one MCP client: the refresh-token chain behind
+    its access tokens. Only token hashes are stored. Ended, never deleted while
+    young, so a reused refresh token still finds the grant it ends."""
+
+    __tablename__ = "mcp_grant"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    pubkey: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # A registered client's id, or a metadata document's https URL.
+    client_id: Mapped[str] = mapped_column(String(2048), nullable=False, index=True)
+    client_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # sha256 (hex) of the live refresh token, and of the one it replaced: a
+    # replaced token presented again ends the grant.
+    refresh_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    prev_refresh_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    refresh_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # The person's session version when they allowed it; a bump ends the grant.
+    session_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ended_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

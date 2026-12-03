@@ -207,6 +207,27 @@ class Settings(BaseSettings):
     open_ranking_require_auth: bool = Field(default=False)
     # Longest NWT lifetime (exp minus iat/created_at) accepted, in seconds.
     open_ranking_nwt_max_lifetime_seconds: int = Field(default=3600)
+    # --- Brainstorm MCP and its OAuth 2.1 authorization server ----------------
+    # (ADR public-mcp/0001). Off by default: mounts /mcp, /oauth/* and
+    # /.well-known/oauth-* only where an operator turned it on.
+    mcp_enabled: bool = Field(default=False)
+    # The MCP's public URL: the protected resource, every access token's `aud`,
+    # and the OAuth issuer. An origin: https, or http on localhost/127.0.0.1.
+    mcp_public_url: str = Field(default="https://mcp.brainstorm.world")
+    # PEM of an EC P-256 private key (PKCS#8 or SEC1) that signs access tokens.
+    # A secret; required when MCP_ENABLED. `\n` escapes are read as newlines.
+    mcp_signing_key: str = Field(default="", repr=False)
+    # The Events MCP, named in this MCP's instructions with the person's npub.
+    mcp_events_url: str = Field(default="https://search.brainstorm.world/mcp")
+    mcp_access_token_minutes: int = Field(default=60, gt=0)
+    # A refresh token unused this long ends its grant (sliding: each refresh renews it).
+    mcp_refresh_token_days: int = Field(default=30, gt=0)
+    # MCP requests one signed-in person may make in a minute, every app together.
+    mcp_rate_limit_per_minute: int = Field(default=60, gt=0)
+    # Per-IP limit on each /oauth/* endpoint, per minute. Generous: hosted apps
+    # (Claude.ai, ChatGPT) reach /oauth/token for all their users from a few
+    # shared addresses. Refreshes are also limited per grant (rate_limiting.py).
+    oauth_rate_limit_per_minute: int = Field(default=300, gt=0)
 
     @model_validator(mode="after")
     def _user_ids_need_a_scorecard_database(self) -> "Settings":
@@ -214,6 +235,19 @@ class Settings(BaseSettings):
             raise ValueError("USER_IDS_ENABLED needs SCORECARD_DB_URL")
         if self.scores_in_postgres and not self.user_ids_enabled:
             raise ValueError("SCORES_IN_POSTGRES needs USER_IDS_ENABLED")
+        return self
+
+    @model_validator(mode="after")
+    def _mcp_needs_a_signing_key_and_an_origin(self) -> "Settings":
+        # Checked only when on, so a deployment without the MCP needs neither.
+        if not self.mcp_enabled:
+            return self
+        from app.utils.auth.mcp_keys import check_public_origin, load_signing_key
+
+        self.mcp_public_url = check_public_origin(self.mcp_public_url)
+        if not self.mcp_signing_key.strip():
+            raise ValueError("MCP_ENABLED needs MCP_SIGNING_KEY (a P-256 key, PEM)")
+        load_signing_key(self.mcp_signing_key)
         return self
 
     @property
