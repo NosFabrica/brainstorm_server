@@ -101,10 +101,8 @@ def test_registration_makes_a_public_client_with_no_secret(client, h):
         "http://app.example/callback",  # http off loopback
         "https://app.example/callback#frag",
         "javascript:alert(1)",
-        "cursor://anysphere/callback",  # custom schemes are not in the contract
         "https://user:pw@app.example/cb",
         "/relative/callback",
-        "http://[::1]/callback",
         "http://localhost.evil.example/callback",
     ],
 )
@@ -473,9 +471,13 @@ def test_refresh_rotates_and_a_replaced_token_ends_the_grant(client, h):
     assert first.status_code == 200
     newer = first.json()["refresh_token"]
     assert newer != tokens["refresh_token"]
+    # Past the reuse grace (tests/test_mcp_token_robustness.py has the retry).
+    [grant] = h.store.grants.values()
+    grant.refresh_rotated_at -= timedelta(
+        seconds=settings.mcp_refresh_reuse_grace_seconds + 1
+    )
     reuse = refresh(client, client_id, tokens["refresh_token"])
     assert reuse.status_code == 400 and reuse.json()["error"] == "invalid_grant"
-    [grant] = h.store.grants.values()
     assert grant.ended_reason == "refresh_reuse"
     # Whoever held the newer token is out too, and so is its access token.
     assert refresh(client, client_id, newer).json()["error"] == "invalid_grant"

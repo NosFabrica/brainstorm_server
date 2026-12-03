@@ -8,6 +8,7 @@ overrides `get_db`; the same flows run against real Postgres and Redis in
 
 import secrets
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +19,7 @@ from app.api import app
 from app.core.database import get_db
 from app.services import mcp_oauth_service
 from app.services.mcp_oauth_service import s256
+from app.utils.datetimes import utc_now
 
 
 class FakeRedis:
@@ -54,6 +56,8 @@ class Store:
         return self.clients.get(client_id)
 
     async def insert_grant(self, db, grant) -> None:
+        # Postgres' server default; microseconds apart keep "newest first" exact.
+        grant.created_at = utc_now() + timedelta(microseconds=len(self.grants))
         self.grants[grant.id] = grant
 
     async def select_grant(self, db, grant_id):
@@ -70,9 +74,35 @@ class Store:
             None,
         )
 
+    async def lock_by_superseded(self, db, refresh_hash):
+        return next(
+            (
+                g
+                for g in self.grants.values()
+                if g.superseded_refresh_hash == refresh_hash
+            ),
+            None,
+        )
+
+    async def live_for_pubkey(self, db, pubkey, now):
+        live = [
+            g
+            for g in self.grants.values()
+            if g.pubkey == pubkey and g.ended_at is None and g.refresh_expires_at > now
+        ]
+        return sorted(live, key=lambda g: g.created_at, reverse=True)
+
     async def rotate(self, db, grant_id, *, new_hash, old_hash, expires_at, now):
         grant = self.grants[grant_id]
         grant.refresh_hash, grant.prev_refresh_hash = new_hash, old_hash
+        grant.refresh_rotated_at = now
+        grant.refresh_expires_at, grant.last_used_at = expires_at, now
+
+    async def retry(
+        self, db, grant_id, *, new_hash, superseded_hash, expires_at, now
+    ) -> None:
+        grant = self.grants[grant_id]
+        grant.refresh_hash, grant.superseded_refresh_hash = new_hash, superseded_hash
         grant.refresh_expires_at, grant.last_used_at = expires_at, now
 
     async def end(self, db, grant_id, reason, now) -> bool:
@@ -122,7 +152,10 @@ def install(monkeypatch) -> Harness:
         "select_mcp_grant_on_db": store.select_grant,
         "lock_mcp_grant_by_refresh_hash_on_db": store.lock_by_refresh,
         "lock_mcp_grant_by_prev_refresh_hash_on_db": store.lock_by_prev,
+        "lock_mcp_grant_by_superseded_refresh_hash_on_db": store.lock_by_superseded,
+        "select_live_mcp_grants_for_pubkey_on_db": store.live_for_pubkey,
         "rotate_mcp_refresh_on_db": store.rotate,
+        "retry_mcp_refresh_on_db": store.retry,
         "end_mcp_grant_on_db": store.end,
         "touch_mcp_grant_on_db": store.touch,
         "read_session_version_on_db": store.session_version,

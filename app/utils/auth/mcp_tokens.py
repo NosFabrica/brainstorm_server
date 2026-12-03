@@ -6,11 +6,17 @@ checked here for that `typ`, the algorithm, `iss` and `aud`. Neither verifier
 accepts the other's token: `decrypt_jwt_token` pins HS256 and refuses an
 `at+jwt`, and `decode_access_token` pins ES256 and demands the `typ`.
 
+Each token's header names its key (`kid`, the RFC 7638 thumbprint). The signing
+key and, while it is set, `MCP_SIGNING_KEY_PREVIOUS` verify; a `kid` naming
+neither is refused, so rotating the key with the old one moved to PREVIOUS
+breaks no token in flight.
+
 This module only signs and checks the token; whether its grant is still live is
 `services/mcp_oauth_service.verify_mcp_access_token`'s question.
 """
 
 import base64
+import functools
 import hashlib
 import json
 import secrets
@@ -18,6 +24,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import jwt
+from cryptography.hazmat.primitives.asymmetric import ec
 from jwt.algorithms import ECAlgorithm
 
 from app.core.config import settings
@@ -43,10 +50,10 @@ def _key():
     return load_signing_key(settings.mcp_signing_key)
 
 
-def key_id() -> str:
-    """RFC 7638 thumbprint of the public key: names the key in each token, so a
-    rotation can tell old tokens apart."""
-    jwk = json.loads(ECAlgorithm.to_jwk(_key().public_key()))
+@functools.lru_cache(maxsize=8)
+def _thumbprint(pem: str) -> str:
+    """RFC 7638 thumbprint of the public half of the key in `pem`."""
+    jwk = json.loads(ECAlgorithm.to_jwk(load_signing_key(pem).public_key()))
     canonical = json.dumps(
         {k: jwk[k] for k in ("crv", "kty", "x", "y")},
         separators=(",", ":"),
@@ -54,6 +61,22 @@ def key_id() -> str:
     )
     digest = hashlib.sha256(canonical.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def key_id() -> str:
+    """The signing key's `kid`: its thumbprint, so a token names the key that
+    signed it and a rotation can tell old tokens from new."""
+    return _thumbprint(settings.mcp_signing_key)
+
+
+def verification_keys() -> dict[str, ec.EllipticCurvePublicKey]:
+    """The public keys tokens may be signed by, by `kid`: the signing key, and
+    MCP_SIGNING_KEY_PREVIOUS while it is set (verify only)."""
+    keys = {key_id(): _key().public_key()}
+    previous = settings.mcp_signing_key_previous
+    if previous.strip():
+        keys.setdefault(_thumbprint(previous), load_signing_key(previous).public_key())
+    return keys
 
 
 def mint_access_token(
@@ -101,9 +124,18 @@ def decode_access_token(token: str) -> AccessTokenClaims | None:
     if not settings.mcp_signing_key or not is_access_token_shaped(token):
         return None
     try:
+        kid = jwt.get_unverified_header(token).get("kid")
+    except jwt.PyJWTError:
+        return None
+    # A token names its key; one naming none, or a key we don't hold, is refused
+    # before any signature is checked.
+    key = verification_keys().get(kid) if isinstance(kid, str) else None
+    if key is None:
+        return None
+    try:
         claims = jwt.decode(
             token,
-            _key().public_key(),
+            key,
             algorithms=[ALGORITHM],
             audience=settings.mcp_public_url,
             issuer=settings.mcp_public_url,

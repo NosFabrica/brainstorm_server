@@ -217,11 +217,20 @@ class Settings(BaseSettings):
     # PEM of an EC P-256 private key (PKCS#8 or SEC1) that signs access tokens.
     # A secret; required when MCP_ENABLED. `\n` escapes are read as newlines.
     mcp_signing_key: str = Field(default="", repr=False)
+    # The key MCP_SIGNING_KEY replaced, for verifying only: rotate by moving
+    # the old key here and a new one into MCP_SIGNING_KEY; tokens signed by the
+    # old key keep working until they expire. Remove it after
+    # MCP_ACCESS_TOKEN_MINUTES. Optional; a secret.
+    mcp_signing_key_previous: str = Field(default="", repr=False)
     # The Events MCP, named in this MCP's instructions with the person's npub.
     mcp_events_url: str = Field(default="https://search.brainstorm.world/mcp")
     mcp_access_token_minutes: int = Field(default=60, gt=0)
     # A refresh token unused this long ends its grant (sliding: each refresh renews it).
     mcp_refresh_token_days: int = Field(default=30, gt=0)
+    # A refresh token replaced less than this long ago, presented again by its
+    # own client, is a retry of a refresh whose answer was lost: it rotates
+    # again instead of ending the grant. 0 turns the grace off.
+    mcp_refresh_reuse_grace_seconds: int = Field(default=30, ge=0, le=300)
     # MCP requests one signed-in person may make in a minute, every app together.
     mcp_rate_limit_per_minute: int = Field(default=60, gt=0)
     # Per-IP limit on each /oauth/* endpoint, per minute. Generous: hosted apps
@@ -248,6 +257,13 @@ class Settings(BaseSettings):
         if not self.mcp_signing_key.strip():
             raise ValueError("MCP_ENABLED needs MCP_SIGNING_KEY (a P-256 key, PEM)")
         load_signing_key(self.mcp_signing_key)
+        if self.mcp_signing_key_previous.strip():
+            try:
+                load_signing_key(self.mcp_signing_key_previous)
+            except ValueError as e:
+                raise ValueError(
+                    str(e).replace("MCP_SIGNING_KEY", "MCP_SIGNING_KEY_PREVIOUS", 1)
+                ) from None
         return self
 
     @property

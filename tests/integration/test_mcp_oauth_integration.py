@@ -125,6 +125,14 @@ def test_refresh_rotation_and_reuse_against_postgres():
             ).scalar_one()
         assert grant.prev_refresh_hash == oauth._sha256(old)
         assert grant.refresh_hash == oauth._sha256(new["refresh_token"])
+        assert grant.refresh_rotated_at is not None
+        # Past the reuse grace (a retry within it is the next tests').
+        async with session() as db:
+            await db.execute(
+                update(McpGrant)
+                .where(McpGrant.id == grant.id)
+                .values(refresh_rotated_at=utc_now() - timedelta(seconds=31))
+            )
         with pytest.raises(oauth.OAuthError):
             async with session() as db:
                 await oauth.refresh(db, {"refresh_token": old}, client_id)
@@ -135,21 +143,100 @@ def test_refresh_rotation_and_reuse_against_postgres():
     run(main)
 
 
-def test_two_refreshes_with_one_token_rotate_it_once():
+def _race(session, client_id, token):
+    async def one():
+        try:
+            async with session() as db:
+                return await oauth.refresh(db, {"refresh_token": token}, client_id)
+        except oauth.OAuthError as e:
+            return e
+
+    return asyncio.gather(one(), one())
+
+
+def test_two_refreshes_with_one_token_race_into_a_retry():
+    """The row lock serialises them: one rotates, the other finds the token
+    just replaced, within the grace, and rotates again. The grant stands; the
+    token the first answer carried is superseded."""
+
     async def main(session, pubkey):
         client_id, _, _, tokens = await _connect(session, pubkey)
+        outcomes = await _race(session, client_id, tokens["refresh_token"])
+        assert all(isinstance(o, dict) for o in outcomes), outcomes
+        async with session() as db:
+            grant = (
+                await db.execute(select(McpGrant).where(McpGrant.pubkey == pubkey))
+            ).scalar_one()
+        assert grant.ended_at is None
+        assert grant.prev_refresh_hash == oauth._sha256(tokens["refresh_token"])
+        hashes = {oauth._sha256(o["refresh_token"]) for o in outcomes}
+        assert hashes == {grant.refresh_hash, grant.superseded_refresh_hash}
 
-        async def one():
-            try:
-                async with session() as db:
-                    return await oauth.refresh(
-                        db, {"refresh_token": tokens["refresh_token"]}, client_id
-                    )
-            except oauth.OAuthError as e:
-                return e
+    run(main)
 
-        outcomes = await asyncio.gather(one(), one())
+
+def test_two_refreshes_with_one_token_rotate_it_once_without_a_grace(monkeypatch):
+    monkeypatch.setattr(settings, "mcp_refresh_reuse_grace_seconds", 0)
+
+    async def main(session, pubkey):
+        client_id, _, _, tokens = await _connect(session, pubkey)
+        outcomes = await _race(session, client_id, tokens["refresh_token"])
         assert sum(isinstance(o, dict) for o in outcomes) == 1
+
+    run(main)
+
+
+def test_the_reuse_grace_against_postgres(monkeypatch):
+    async def main(session, pubkey):
+        client_id, _, _, tokens = await _connect(session, pubkey)
+        first = tokens["refresh_token"]
+        async with session() as db:
+            lost = await oauth.refresh(db, {"refresh_token": first}, client_id)
+        async with session() as db:
+            retried = await oauth.refresh(db, {"refresh_token": first}, client_id)
+        async with session() as db:
+            grant = (
+                await db.execute(select(McpGrant).where(McpGrant.pubkey == pubkey))
+            ).scalar_one()
+            assert grant.ended_at is None
+            assert grant.refresh_hash == oauth._sha256(retried["refresh_token"])
+            assert grant.superseded_refresh_hash == oauth._sha256(lost["refresh_token"])
+            assert await oauth.verify_mcp_access_token(db, retried["access_token"])
+        # The grace runs out: the first token is now a reuse.
+        async with session() as db:
+            await db.execute(
+                update(McpGrant)
+                .where(McpGrant.id == grant.id)
+                .values(refresh_rotated_at=utc_now() - timedelta(seconds=31))
+            )
+        with pytest.raises(oauth.OAuthError):
+            async with session() as db:
+                await oauth.refresh(db, {"refresh_token": first}, client_id)
+        async with session() as db:
+            assert (await db.get(McpGrant, grant.id)).ended_reason == "refresh_reuse"
+
+    run(main)
+
+
+def test_connected_apps_against_postgres():
+    async def main(session, pubkey):
+        await _connect(session, pubkey)
+        _, _, _, newer = await _connect(session, pubkey)
+        async with session() as db:
+            listed = await oauth.list_connected_apps(db, pubkey)
+        assert len(listed) == 2
+        assert listed[0]["created_at"] >= listed[1]["created_at"]
+        assert {row["redirect_kind"] for row in listed} == {"web"}
+        assert {row["redirect_host"] for row in listed} == {"app.example"}
+        async with session() as db:
+            assert await oauth.disconnect_app(db, "ef" * 32, listed[0]["id"]) is False
+            assert await oauth.disconnect_app(db, pubkey, listed[0]["id"]) is True
+        async with session() as db:
+            assert await oauth.disconnect_app(db, pubkey, listed[0]["id"]) is False
+            remaining = await oauth.list_connected_apps(db, pubkey)
+            ended = await db.get(McpGrant, listed[0]["id"])
+        assert [row["id"] for row in remaining] == [listed[1]["id"]]
+        assert ended.ended_reason == "revoked_by_user"
 
     run(main)
 

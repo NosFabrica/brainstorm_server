@@ -1,8 +1,10 @@
 """The MCP's OAuth 2.1 endpoints and discovery documents (ADR public-mcp/0001).
 
 Bodies are the specs' own shapes (RFC 8414, 9728, 7591, 6749, 7009), never the
-`{data: ...}` envelope. Every endpoint but `/oauth/decide` is unauthenticated
-and limited per IP (`rate_limit_oauth`). The logic is
+`{data: ...}` envelope. Every endpoint is limited per IP (`rate_limit_oauth`);
+all are unauthenticated but the person's own: `/oauth/decide` and the Connected
+apps pair, `GET /oauth/grants` and `DELETE /oauth/grants/{id}` (`verify_token`,
+a session). The logic is
 `services/mcp_oauth_service.py`; this file is HTTP only.
 """
 
@@ -232,6 +234,41 @@ async def decide(
             headers=NO_STORE,
         )
     return JSONResponse({"redirect_to": redirect_to}, headers=NO_STORE)
+
+
+@router.get(
+    "/oauth/grants",
+    include_in_schema=False,
+    dependencies=[Depends(verify_token), Depends(rate_limit_oauth("grants"))],
+)
+async def connected_apps(
+    request: Request, db: AsyncDBSession = Depends(get_db)
+) -> JSONResponse:
+    """The signed-in person's Connected apps: their live grants, newest first.
+    A bare body, as the other consent endpoints."""
+    jwt_data: JWTData = request.state.jwt_data
+    grants = await oauth.list_connected_apps(db, jwt_data.nostr_pubkey)
+    return JSONResponse({"grants": grants}, headers=NO_STORE)
+
+
+@router.delete(
+    "/oauth/grants/{grant_id}",
+    include_in_schema=False,
+    dependencies=[Depends(verify_token), Depends(rate_limit_oauth("grants"))],
+)
+async def disconnect_app(
+    grant_id: str, request: Request, db: AsyncDBSession = Depends(get_db)
+) -> Response:
+    """End one of the person's grants: 204, or 404 when it isn't theirs or has
+    already ended (the same answer, so ids can't be probed)."""
+    jwt_data: JWTData = request.state.jwt_data
+    if not await oauth.disconnect_app(db, jwt_data.nostr_pubkey, grant_id):
+        return JSONResponse(
+            {"detail": "No such connected app; it may already be disconnected."},
+            status_code=404,
+            headers=NO_STORE,
+        )
+    return Response(status_code=204, headers=NO_STORE)
 
 
 @router.post(

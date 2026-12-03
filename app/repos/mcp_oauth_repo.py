@@ -58,6 +58,36 @@ async def lock_mcp_grant_by_prev_refresh_hash_on_db(
     return result.scalars().first()
 
 
+async def lock_mcp_grant_by_superseded_refresh_hash_on_db(
+    db: AsyncDBSession, refresh_hash: str
+) -> McpGrant | None:
+    """The grant whose refresh token was superseded by a retry within the reuse
+    grace (never handed out again), locked."""
+    result = await db.execute(
+        select(McpGrant)
+        .where(McpGrant.superseded_refresh_hash == refresh_hash)
+        .with_for_update()
+    )
+    return result.scalars().first()
+
+
+async def select_live_mcp_grants_for_pubkey_on_db(
+    db: AsyncDBSession, pubkey: str, now: datetime
+) -> list[McpGrant]:
+    """`pubkey`'s grants that are not ended and whose refresh token hasn't
+    lapsed, newest first."""
+    result = await db.execute(
+        select(McpGrant)
+        .where(
+            McpGrant.pubkey == pubkey,
+            McpGrant.ended_at.is_(None),
+            McpGrant.refresh_expires_at > now,
+        )
+        .order_by(McpGrant.created_at.desc(), McpGrant.id)
+    )
+    return list(result.scalars().all())
+
+
 async def rotate_mcp_refresh_on_db(
     db: AsyncDBSession,
     grant_id: str,
@@ -73,6 +103,31 @@ async def rotate_mcp_refresh_on_db(
         .values(
             refresh_hash=new_hash,
             prev_refresh_hash=old_hash,
+            refresh_rotated_at=now,
+            refresh_expires_at=expires_at,
+            last_used_at=now,
+        )
+    )
+
+
+async def retry_mcp_refresh_on_db(
+    db: AsyncDBSession,
+    grant_id: str,
+    *,
+    new_hash: str,
+    superseded_hash: str,
+    expires_at: datetime,
+    now: datetime,
+) -> None:
+    """A refresh retried within the reuse grace: a new live token, the one it
+    replaces remembered as superseded; the previous token and the time of the
+    rotation stay, so the grace isn't extended by retrying."""
+    await db.execute(
+        update(McpGrant)
+        .where(McpGrant.id == grant_id)
+        .values(
+            refresh_hash=new_hash,
+            superseded_refresh_hash=superseded_hash,
             refresh_expires_at=expires_at,
             last_used_at=now,
         )

@@ -788,10 +788,20 @@ class McpGrant(TimestampMixin, Base):
     # A registered client's id, or a metadata document's https URL.
     client_id: Mapped[str] = mapped_column(String(2048), nullable=False, index=True)
     client_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    client_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    # The callback the person approved: Connected apps shows its kind and host.
+    redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
     # sha256 (hex) of the live refresh token, and of the one it replaced: a
-    # replaced token presented again ends the grant.
+    # replaced token presented again ends the grant, unless within
+    # MCP_REFRESH_REUSE_GRACE_SECONDS of `refresh_rotated_at` (a retry).
     refresh_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     prev_refresh_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    refresh_rotated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The token a retry within the grace replaced (never handed out again):
+    # presented, it ends the grant.
+    superseded_refresh_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )
     refresh_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
