@@ -413,6 +413,18 @@ def test_a_client_over_its_limit_costs_no_grant_read(client, h, monkeypatch):
     assert reads == []
 
 
+def test_a_notification_over_the_limit_is_a_bare_429(client, h, monkeypatch):
+    """The limit now counts every message before the grant read; a
+    notification has no id to answer, so its refusal is a bare 429."""
+    token = connect(client)["access_token"]
+    monkeypatch.setattr(settings, "mcp_rate_limit_per_minute", 1)
+    note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    assert mcp(client, token, note).status_code == 202
+    refused = mcp(client, token, note)
+    assert refused.status_code == 429 and refused.headers["retry-after"]
+    assert refused.content == b""
+
+
 def test_a_graph_call_takes_the_account_from_the_grant_read(client, h, monkeypatch):
     """The grant read also brings the person's session version, scores and
     preset: the tool reads neither the availability nor the preset again."""

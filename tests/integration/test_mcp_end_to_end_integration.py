@@ -38,6 +38,7 @@ import app.neo4j_db.driver as neo4j_module
 from app.api import app
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.scorecard_database import dispose_scorecard_engine
 from app.db_models import BrainstormNsec, McpClient, McpGrant
 from app.services import mcp_oauth_service
 from app.services.mcp_oauth_service import s256
@@ -107,6 +108,10 @@ async def loop_local_stores(pooled: bool = False):
         await redis.aclose()
         await driver.close()
         await engine.dispose()
+        # Signing in gives the person a User id (USER_IDS_ENABLED) through the
+        # Scorecard engine, created on first use in this loop: drop it with the
+        # loop, or the next test to use it pings a connection of a closed loop.
+        await dispose_scorecard_engine()
 
 
 def _query(url: str) -> dict[str, str]:
