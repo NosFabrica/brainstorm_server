@@ -17,7 +17,10 @@ from app.db_models import (
     CompromisedPubkey,
     Scheduling,
 )
-from app.repos.brainstorm_request_repo import in_pipeline_condition
+from app.repos.brainstorm_request_repo import (
+    counts_toward_limits_condition,
+    in_pipeline_condition,
+)
 from app.services.scheduler import SchedulerCandidate
 from app.utils.datetimes import as_naive_utc
 
@@ -34,6 +37,7 @@ async def load_scheduler_candidates_on_db(
         .where(
             BrainstormRequest.pubkey == BrainstormNsec.pubkey,
             BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+            counts_toward_limits_condition(),
         )
         .correlate(BrainstormNsec)
         .scalar_subquery()
@@ -53,6 +57,7 @@ async def load_scheduler_candidates_on_db(
         .where(
             BrainstormRequest.pubkey == BrainstormNsec.pubkey,
             BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+            counts_toward_limits_condition(),
             or_(
                 last_success_at.is_(None),
                 BrainstormRequest.updated_at > last_success_at,

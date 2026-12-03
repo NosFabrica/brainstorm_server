@@ -91,9 +91,9 @@ from fastapi.testclient import TestClient
 from nostr_sdk import EventBuilder, Keys, Kind, Tag
 
 from app.api import app
-from app.routers.user.router import rate_limit_graperank
 from app.utils.api_validators import verify_token
 from app.utils.auth.auth_models import JWTData
+from app.utils.rate_limiting.rate_limiting import rate_limit_graperank_calls_per_ip
 
 
 # ---------------------------------------------------------------------------
@@ -205,9 +205,18 @@ def mock_rate_limit() -> AsyncMock:
     async def _limited() -> None:
         await limiter()
 
-    app.dependency_overrides[rate_limit_graperank] = _limited
+    app.dependency_overrides[rate_limit_graperank_calls_per_ip] = _limited
     yield limiter
-    app.dependency_overrides.pop(rate_limit_graperank, None)
+    app.dependency_overrides.pop(rate_limit_graperank_calls_per_ip, None)
+
+
+@pytest.fixture
+def observer_ready(monkeypatch) -> None:
+    """The caller has a User id and follows, so /user/graperank may queue a run."""
+    monkeypatch.setattr(
+        "app.services.graperank_readiness.check_follows_ready",
+        AsyncMock(return_value=True),
+    )
 
 
 class _LimiterRedis:
@@ -236,8 +245,24 @@ def limiter_redis(monkeypatch) -> _LimiterRedis:
     return fake
 
 
+class _SnapshotRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, **_kwargs) -> bool:
+        self.values[key] = value
+        return True
+
+
 @pytest.fixture
-def mock_kind3_write(monkeypatch) -> AsyncMock:
+def snapshot_redis(monkeypatch) -> _SnapshotRedis:
+    fake = _SnapshotRedis()
+    monkeypatch.setattr("app.services.graph_snapshot.redis_client", fake)
+    return fake
+
+
+@pytest.fixture
+def mock_kind3_write(monkeypatch, snapshot_redis) -> AsyncMock:
     """Patch the reused kind-3 handler + Neo4j session opener.
 
     Returns the ``process_event_kind_3`` mock so tests can assert how it was
@@ -255,6 +280,10 @@ def mock_kind3_write(monkeypatch) -> AsyncMock:
     fake_driver = MagicMock()
     fake_driver.session = lambda: _fake_session()
     monkeypatch.setattr("app.services.onboarding_service.neo4j_driver", fake_driver)
+    monkeypatch.setattr(
+        "app.services.onboarding_service.compromised_authors",
+        AsyncMock(return_value=frozenset()),
+    )
 
     return process_mock
 

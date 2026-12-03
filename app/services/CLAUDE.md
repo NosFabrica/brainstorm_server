@@ -10,9 +10,10 @@ publishing — and routers just thin-wrap them.
 
 | File | LOC | Owns |
 |---|---|---|
-| `auth_service.py` | 86 | Nostr login: issue the single-use challenge (Redis), verify the signed login event against it, apply the new-Observer limit, mint the session JWT at the user's current session version. |
+| `auth_service.py` | 95 | Nostr login: issue the single-use challenge (Redis), verify the signed login event against it, apply the new-Observer limit, give the account its User id (best-effort, while `user_ids_enabled`; a Scorecard error is logged, the login goes on), mint the session JWT at the user's current session version. |
 | `session_service.py` | 24 | Session versions: `current_session_version` (the cached read, via `repos/session_version_repo.py` — the same path `verify_token` checks against) and `revoke_sessions` (bump; commits itself, then writes the cache through — see **Transactions**). |
-| `user_service.py` | 380 | Everything under `/user/*`: graph fetches, stats, connection pagination, assistant-profile publish, GrapeRank trigger throttling. The biggest service. |
+| `user_service.py` | 454 | Everything under `/user/*`: graph fetches, stats, connection pagination, assistant-profile publish, GrapeRank trigger throttling (`enforce_graperank_trigger_block`). The biggest service. |
+| `graperank_readiness.py` | 34 | `ensure_follows_ready(pubkey)` (over `check_follows_ready`): `POST /user/graperank` queues a run only for an Observer with a User id (`ids_for(..., create=False)`, while `user_ids_enabled`) and follows (the scheduler's `has_grapevine`), else 409 with `detail={"code": "FOLLOWS_NOT_READY", "message": ...}`. A failing check fails open. |
 | `brainstorm_request_service.py` | 157 | GrapeRank job lifecycle: create, status, result attach, error capture, throttle decisions. |
 | `brainstorm_pubkey_service.py` | 54 | Create-or-get the per-user brainstorm-assistant pubkey (delegates to `brainstorm_nsec` repo + GrapeRank trigger). |
 | `graperank_preset_service.py` | 109 | Builtin presets (DEFAULT/PERMISSIVE/RESTRICTIVE) get/set + history; bridges camelCase API ↔ snake_case columns. |
@@ -63,11 +64,12 @@ Services raise `HTTPException` directly, with a **plain string** in the `detail`
 Routers don't translate. That's why error handling lives close to the domain logic.
 
 `ErrorResponseSchema` is declared as the error model on a few `/user` routes'
-`responses={...}`, but **nothing raises it** — every error path in the codebase is a
-plain string, and the clients read `detail` as text (their shared extractor does
-`data?.detail || data?.message`, so an object arrives as an object). Write plain
-strings until that changes, and keep them fit to show a user: some are surfaced
-verbatim in a toast.
+`responses={...}`, but **nothing raises it**. Every error path is a plain string
+but one: `POST /user/graperank`'s 409, whose `detail` is
+`{"code": "FOLLOWS_NOT_READY", "message": ...}` so the UI can tell it apart (the
+UI's shared extractor reads `message` out of an object `detail`). Write plain
+strings until the envelope lands, and keep them fit to show a user: some are
+surfaced verbatim in a toast.
 
 Making the envelope real is worth doing — it is what those `responses={...}`
 declarations already promise — but it is one change across every raise site plus the

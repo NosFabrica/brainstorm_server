@@ -74,7 +74,7 @@ def test_message_states_tier_limit_window_and_reset():
     assert reset.isoformat() in msg  # reset time
 
 
-def test_manual_trigger_over_quota_returns_429(client, monkeypatch):
+def test_manual_trigger_over_quota_returns_429(client, monkeypatch, observer_ready):
     _mock_quota(monkeypatch, _policy(), count=20, oldest=utc_now() - timedelta(days=6))
     create = AsyncMock()
     monkeypatch.setattr("app.routers.user.router.create_brainstorm_request", create)

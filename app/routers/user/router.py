@@ -1,8 +1,7 @@
 import asyncio
-from datetime import timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -58,6 +57,7 @@ from app.services.duty_menu_service import (
     publish_assistant_duty_menu,
     read_assistant_duty_menu_offer,
 )
+from app.services.graperank_readiness import ensure_follows_ready
 from app.services.manual_quota import enforce_manual_quota
 from app.services.onboarding_service import ingest_follow_list
 from app.services.self_map_service import (
@@ -73,6 +73,7 @@ from app.services.user_service import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
     ConnectionKind,
+    enforce_graperank_trigger_block,
     get_own_latest_graperank,
     get_trust_signals,
     get_user_connections,
@@ -84,11 +85,14 @@ from app.services.user_service import (
 from app.services.verified_cutoffs import VerifiedCutoffs, resolve_verified_cutoffs
 from app.utils.api_validators import verify_token_optional
 from app.utils.auth.auth_models import JWTData
-from app.utils.datetimes import as_naive_utc, utc_now
 from app.utils.rate_limiting.rate_limiting import (
     GRAPERANK_POLICY,
-    rate_limit,
+    rate_limit_follow_list_per_ip,
+    rate_limit_graperank_calls_per_ip,
+    resolve_client_ip,
     validate_agent_keys_allowed,
+    validate_follow_list_allowed,
+    validate_rate_limit,
     validate_subscription_refresh_allowed,
 )
 
@@ -100,9 +104,6 @@ router = APIRouter()
 # anonymously. When authenticated, the caller's pubkey is used as the observer
 # perspective; otherwise we fall back to the default observer.
 public_router = APIRouter()
-
-
-rate_limit_graperank = rate_limit(GRAPERANK_POLICY)
 
 
 @router.get(
@@ -126,8 +127,15 @@ async def get_own_latest_graperank_endpoint(
 @router.post(
     path="/graperank",
     tags=[],
-    dependencies=[Depends(rate_limit_graperank)],
+    dependencies=[Depends(rate_limit_graperank_calls_per_ip)],
     summary="Start a graperank calculation",
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "description": '`{"detail": {"code": "FOLLOWS_NOT_READY", "message": '
+            "...}}`: the Observer has no User id or no follows yet. Nothing is "
+            "recorded; retry shortly.",
+        },
+    },
 )
 async def create_graperank_calc_endpoint(
     request: Request,
@@ -136,18 +144,10 @@ async def create_graperank_calc_endpoint(
     jwt_data: JWTData = request.state.jwt_data
     user_pubkey = jwt_data.nostr_pubkey
 
+    await ensure_follows_ready(user_pubkey)
     await enforce_manual_quota(db, user_pubkey)
-
-    if settings.block_frequent_graperank_requests:
-        latest = await get_own_latest_graperank(db, user_pubkey)
-
-        if latest and as_naive_utc(latest.created_at) > utc_now() - timedelta(
-            minutes=settings.block_frequent_graperank_requests_minutes
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="The last triggered Graperank was too recent",
-            )
+    await enforce_graperank_trigger_block(db, user_pubkey)
+    await validate_rate_limit(resolve_client_ip(request), GRAPERANK_POLICY)
 
     result = await create_brainstorm_request(
         db=db,
@@ -163,8 +163,8 @@ async def create_graperank_calc_endpoint(
 @router.post(
     path="/followList",
     tags=[],
-    dependencies=[Depends(rate_limit_graperank)],
-    summary="Ingest a freshly-signed onboarding follow list synchronously",
+    dependencies=[Depends(rate_limit_follow_list_per_ip)],
+    summary="Ingest a freshly-signed follow list synchronously",
     responses={
         status.HTTP_400_BAD_REQUEST: {
             "model": ErrorResponseSchema,
@@ -176,11 +176,12 @@ async def create_graperank_calc_endpoint(
         },
         status.HTTP_403_FORBIDDEN: {
             "model": ErrorResponseSchema,
-            "description": "Event author does not match the authenticated user.",
+            "description": "Event author does not match the authenticated user, "
+            "or the key is marked compromised.",
         },
         status.HTTP_429_TOO_MANY_REQUESTS: {
             "model": ErrorResponseSchema,
-            "description": "Rate limit exceeded for the caller's IP.",
+            "description": "Rate limit exceeded for the caller or its IP.",
         },
     },
 )
@@ -190,6 +191,7 @@ async def submit_follow_list_endpoint(
 ) -> SubmitFollowListResponse:
     jwt_data: JWTData = request.state.jwt_data
     user_pubkey = jwt_data.nostr_pubkey
+    await validate_follow_list_allowed(user_pubkey)
 
     follow_count = await ingest_follow_list(user_pubkey, body.signed_event.model_dump())
 
