@@ -387,6 +387,23 @@ and 300 pending requests. Now:
 - **B: require a registration to be used within minutes.** Rejected: the sweep already forgets unused ones daily, and
   a shorter window would break a person who takes a while at the consent page.
 
+### D19 — The Events MCP has no default observer; this server hands out the House view
+
+Decided 2026-12-03 by the operator: the relay was built House-unaware and stays so. The Events MCP drops its
+`MCP_DEFAULT_OBSERVER`; every read there names its lens (the `/mcp/<npub>` URL, an `observer:` token, or
+`include:spam`), and a search naming none is refused with how to name one. This server already knows the House
+(`default_observer_pubkey()`), so `initialize`'s instructions name two Events URLs: the signed-in person's own
+(`…/mcp/<their npub>`) and Brainstorm's view (`…/mcp/<House npub>`).
+
+**Options considered.**
+- **A. (chosen)** The House URL is handed out here, where the House already lives.
+- **B. Keep the relay's default observer.** Rejected: it makes a generic relay carry one operator's key, and every
+  anonymous `/mcp` caller would silently read through it.
+- **C. Discover the House from the relay's NIP-11 or a well-known.** Rejected: still a House concept on the relay.
+
+**Consequence.** An agent that adds the bare `search.brainstorm.world/mcp` without this server is refused until it
+names an npub; Brainstorm's own docs should publish the House URL for that case.
+
 ## Consequences
 
 **Enables**

@@ -6,6 +6,7 @@ import pytest
 from app.core.config import settings
 from app.routers.mcp.protocol import npub_of
 from app.routers.mcp.tools import TOOLS
+from app.utils.observer import default_observer_pubkey
 from tests.mcp_harness import connect, install, mcp
 
 EVENTS = "https://search.brainstorm.world/mcp"
@@ -70,6 +71,18 @@ def test_the_instructions_name_the_person_and_their_events_url(client, token, ca
         f"use Brainstorm events at {EVENTS}/{npub}; if it isn't connected, tell "
         "the person to add that URL."
     )
+
+
+def test_the_instructions_hand_out_the_house_view_the_relay_doesnt_know(client, token):
+    # The Events MCP has no default observer: this server, which knows the House,
+    # names its URL, so an agent can read Brainstorm's view without a key of its own.
+    result = mcp(client, token, rpc("initialize", {})).json()["result"]
+    house = npub_of(default_observer_pubkey())
+    assert (
+        "For Brainstorm's own view instead (the House's web of trust), use "
+        f"{EVENTS}/{house}." in result["instructions"]
+    )
+    assert "it has no default." in result["instructions"]
 
 
 def test_ping(client, token):

@@ -25,6 +25,7 @@ from app.core.loggr import loggr
 from app.core.search_relay import SearchRelayUnavailable
 from app.routers.open_ranking.availability import PovComputing
 from app.services.mcp_oauth_service import McpCaller
+from app.utils.observer import default_observer_pubkey
 
 logger = loggr.get_logger(__name__)
 
@@ -56,7 +57,17 @@ class ToolContext:
 
     @property
     def events_url(self) -> str:
-        return f"{settings.mcp_events_url.rstrip('/')}/{self.npub}"
+        return events_url_for(self.caller.pubkey)
+
+    @property
+    def house_events_url(self) -> str:
+        """Brainstorm's own view on the Events MCP. The relay knows no House: every
+        read there names its lens, so this server, which does, hands it out."""
+        return events_url_for(default_observer_pubkey())
+
+
+def events_url_for(pubkey: str) -> str:
+    return f"{settings.mcp_events_url.rstrip('/')}/{npub_of(pubkey)}"
 
 
 ToolRun = Callable[[dict[str, Any], ToolContext], Awaitable[Any]]
@@ -100,7 +111,10 @@ def instructions(ctx: ToolContext) -> str:
         f"People, trust and your Brainstorm account, as the signed-in person "
         f"({ctx.npub}). To search, count or export nostr events ranked through "
         f"you, use Brainstorm events at {ctx.events_url}; if it isn't connected, "
-        "tell the person to add that URL.\n\n"
+        "tell the person to add that URL. For Brainstorm's own view instead (the "
+        f"House's web of trust), use {ctx.house_events_url}. Every search there "
+        "reads through the npub in its URL or an observer: in the query; it has no "
+        "default.\n\n"
         "Graph answers (brainstorm_*) rank through the signed-in person's web of "
         "trust: influence is 0..1 and rank is influence as 0..100. Account tools "
         "(my_*) read the person's own Brainstorm account; only my_preset can "

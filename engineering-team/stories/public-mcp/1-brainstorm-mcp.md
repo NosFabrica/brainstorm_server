@@ -325,7 +325,7 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
   `test_an_mcp_access_token_cannot_decide`; V `test_an_hs256_at_jwt_without_aud_is_never_a_session` (3),
   `test_the_same_token_without_the_at_jwt_header_is_a_session`
 - AC10 → O `test_no_token_is_a_401_naming_the_resource_metadata`, `test_cors_exposes_the_sign_in_challenge_and_protocol_version`;
-  P `test_initialize_negotiates_the_version` (5), `test_the_instructions_name_the_person_and_their_events_url`, `test_ping`,
+  P `test_initialize_negotiates_the_version` (5), `test_the_instructions_name_the_person_and_their_events_url`, `test_the_instructions_hand_out_the_house_view_the_relay_doesnt_know` (D19), `test_ping`,
   `test_notifications_and_responses_get_202_and_no_body`, `test_protocol_faults_are_json_rpc_errors` (5),
   `test_a_body_that_is_not_json_is_a_parse_error`, `test_an_unknown_method_is_method_not_found`,
   `test_an_unsupported_protocol_version_header_is_refused`, `test_a_body_over_the_limit_is_413`, `test_get_and_delete_are_405`
