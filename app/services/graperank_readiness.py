@@ -12,19 +12,19 @@ logger = loggr.get_logger(__name__)
 FOLLOWS_NOT_READY = "FOLLOWS_NOT_READY"
 
 
-async def follows_ready(pubkey: str) -> bool:
+async def check_follows_ready(pubkey: str) -> bool:
     # Fails open: a run that then fails NO_ELIGIBLE_USERS counts toward nothing.
     try:
         if settings.user_ids_enabled and not await ids_for([pubkey], create=False):
             return False
         return await has_grapevine(pubkey)
-    except Exception:
-        logger.exception("Readiness check failed for %s; treating as ready", pubkey)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"readiness check failed for {pubkey}, treating as ready: {e!r}")
         return True
 
 
 async def ensure_follows_ready(pubkey: str) -> None:
-    if not await follows_ready(pubkey):
+    if not await check_follows_ready(pubkey):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={

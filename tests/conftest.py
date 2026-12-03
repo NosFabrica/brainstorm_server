@@ -214,7 +214,8 @@ def mock_rate_limit() -> AsyncMock:
 def observer_ready(monkeypatch) -> None:
     """The caller has a User id and follows, so /user/graperank may queue a run."""
     monkeypatch.setattr(
-        "app.services.graperank_readiness.follows_ready", AsyncMock(return_value=True)
+        "app.services.graperank_readiness.check_follows_ready",
+        AsyncMock(return_value=True),
     )
 
 

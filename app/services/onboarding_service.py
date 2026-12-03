@@ -77,7 +77,7 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
     try:
         await request_graph_snapshot()
     except Exception as e:  # noqa: BLE001
-        logger.warning("snapshot request after follow list failed: %r", e)
+        logger.warning(f"snapshot request after follow list failed: {e!r}")
 
     return follow_count
 

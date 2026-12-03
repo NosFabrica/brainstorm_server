@@ -130,8 +130,11 @@ rate_limit_nip05 = rate_limit_per_ip(
 )
 
 # Every POST /user/graperank call; GRAPERANK_POLICY counts only queued runs.
+GRAPERANK_CALLS_WINDOW_SECONDS = 600
 rate_limit_graperank_calls_per_ip = rate_limit_per_ip(
-    "graperank_calls", lambda: settings.graperank_ip_rate_limit_per_10_minutes, 600
+    "graperank_calls",
+    lambda: settings.graperank_ip_rate_limit_per_10_minutes,
+    GRAPERANK_CALLS_WINDOW_SECONDS,
 )
 
 FOLLOW_LIST_WINDOW_SECONDS = 600
