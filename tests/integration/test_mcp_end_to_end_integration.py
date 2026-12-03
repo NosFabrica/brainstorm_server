@@ -52,17 +52,21 @@ DOCUMENT = "https://cursor.example/oauth/client-metadata.json"
 
 
 @asynccontextmanager
-async def loop_local_stores():
+async def loop_local_stores(pooled: bool = False):
     """The app's module-level Redis client and Neo4j driver pin connections to
     the loop that first used them, so for this test's one loop every module
-    holding them gets fresh ones; `get_db` gets a NullPool engine. All put back
-    after."""
+    holding them gets fresh ones; `get_db` gets a NullPool engine (`pooled`: a
+    real pool, as production's, to count checkouts). All put back after."""
     redis = redis_db.get_redis_client()
     driver = AsyncGraphDatabase.driver(
         settings.neo4j_db_url,
         auth=(settings.neo4j_db_username, settings.neo4j_db_password),
     )
-    engine = create_async_engine(settings.db_url, poolclass=NullPool)
+    engine = (
+        create_async_engine(settings.db_url, pool_pre_ping=True)
+        if pooled
+        else create_async_engine(settings.db_url, poolclass=NullPool)
+    )
     factory = async_sessionmaker(bind=engine, expire_on_commit=False)
     # Module-level Redis client, Neo4j driver and session factory (behind
     # `db_session()`, which some services open themselves): swapped wherever a
@@ -492,3 +496,121 @@ def test_a_sign_out_everywhere_ends_every_connected_app(monkeypatch):
                     await _cleanup(factory, driver, pks)
 
     asyncio.run(main())
+
+
+def test_a_graph_call_reads_postgres_once_and_holds_no_connection_over_neo4j(
+    monkeypatch, limiter_redis
+):
+    """The audit's S1 and S5, measured over HTTP on a real pool: what one
+    graph call costs in PostgreSQL statements, pool checkouts and Redis
+    commands, and whether the request still holds a connection while it waits
+    on Neo4j. Printed for the story's Checks (`-s`)."""
+    from sqlalchemy import event
+
+    from app.routers.mcp import tools as mcp_tools
+
+    keys = Keys.generate()
+    pks = {
+        "me": keys.public_key().to_hex(),
+        **{n: Keys.generate().public_key().to_hex() for n in ("alice", "bob", "carol")},
+    }
+    measured: dict[str, dict[str, int]] = {}
+
+    async def main():
+        async with loop_local_stores(pooled=True) as (factory, redis, driver):
+            engine = factory.kw["bind"]
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url=BASE, follow_redirects=False
+            ) as http:
+                try:
+                    await _seed_graph(driver, pks)
+                    await _measure(http, factory, engine, redis)
+                finally:
+                    await _cleanup(factory, driver, pks)
+
+    async def _measure(http, factory, engine, redis):
+        registered = await http.post(
+            "/oauth/register",
+            json={"redirect_uris": [LOOPBACK], "client_name": "E2E Loop"},
+        )
+        loop_app = App(http, registered.json()["client_id"], LOOPBACK)
+        session_jwt = await _sign_in(http, keys)
+        request_id = await loop_app.authorize()
+        decided = await http.post(
+            "/oauth/decide",
+            json={"request": request_id, "approve": True},
+            headers={"Authorization": f"Bearer {session_jwt}"},
+        )
+        await loop_app.exchange(decided.json()["redirect_to"])
+        async with factory() as db:
+            await db.execute(
+                update(BrainstormNsec)
+                .where(BrainstormNsec.pubkey == pks["me"])
+                .values(last_time_calculated_graperank=utc_now())
+            )
+            await db.commit()
+
+        statements: list[str] = []
+        checkouts: list[int] = []
+        redis_commands: list[str] = []
+        held_at_neo4j: list[int] = []
+        event.listen(
+            engine.sync_engine,
+            "before_cursor_execute",
+            lambda conn, cursor, statement, *rest: statements.append(statement),
+        )
+        event.listen(
+            engine.sync_engine.pool, "checkout", lambda *a: checkouts.append(1)
+        )
+        execute_command = redis.execute_command
+
+        async def counted(*args, **kwargs):
+            redis_commands.append(str(args[0]))
+            return await execute_command(*args, **kwargs)
+
+        monkeypatch.setattr(redis, "execute_command", counted)
+
+        def holding(original):
+            async def wrapper(*args, **kwargs):
+                held_at_neo4j.append(engine.pool.checkedout())
+                return await original(*args, **kwargs)
+
+            return wrapper
+
+        monkeypatch.setattr(
+            mcp_tools, "get_user_overview", holding(mcp_tools.get_user_overview)
+        )
+        monkeypatch.setattr(
+            mcp_tools.graph_service,
+            "get_shortest_follow_path",
+            holding(mcp_tools.graph_service.get_shortest_follow_path),
+        )
+
+        for name, args in (
+            ("brainstorm_profile", {"pubkey": pks["alice"]}),
+            ("brainstorm_path", {"to": pks["bob"]}),
+        ):
+            await loop_app.call(name, args)  # warm: caches filled once
+            for seen in (statements, checkouts, redis_commands, held_at_neo4j):
+                seen.clear()
+            limits_before = sum(limiter_redis.counts.values())
+            await loop_app.call(name, args)
+            measured[name] = {
+                "postgres_statements": len(statements),
+                "pool_checkouts": len(checkouts),
+                "redis_commands": len(redis_commands),
+                "limiter_incr": sum(limiter_redis.counts.values()) - limits_before,
+                "held_at_neo4j": max(held_at_neo4j),
+            }
+            print(f"ROUND TRIPS {name}: {measured[name]} {statements}")
+
+    asyncio.run(main())
+    profile, path = measured["brainstorm_profile"], measured["brainstorm_path"]
+    # The grant read (with the account) is the request's only statement; the
+    # profile's compromised-key check reads two more on a session of its own.
+    assert path["postgres_statements"] == 1
+    assert profile["postgres_statements"] == 3
+    assert path["held_at_neo4j"] == 0 and profile["held_at_neo4j"] == 0
+    assert path["redis_commands"] == 0
+    assert path["pool_checkouts"] == 1 and profile["pool_checkouts"] == 2
