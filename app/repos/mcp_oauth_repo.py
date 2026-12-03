@@ -10,7 +10,7 @@ from typing import cast
 from sqlalchemy import CursorResult, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
-from app.db_models import McpClient, McpGrant
+from app.db_models import BrainstormNsec, McpClient, McpGrant
 
 
 async def insert_mcp_client_on_db(db: AsyncDBSession, client: McpClient) -> None:
@@ -162,6 +162,17 @@ async def end_mcp_grants_for_pubkey_on_db(
         ),
     )
     return result.rowcount
+
+
+async def select_session_version_on_db(db: AsyncDBSession, pubkey: str) -> int:
+    """The person's session version, read from PostgreSQL itself: no Redis
+    cache (its 60 s are a window a sign-out-everywhere could slip through), and
+    a store failure comes through as itself (`STORE_UNAVAILABLE`), never as
+    `execute_db_statement`'s 500 carrying the SQL. 0 without an account row."""
+    result = await db.execute(
+        select(BrainstormNsec.session_version).where(BrainstormNsec.pubkey == pubkey)
+    )
+    return result.scalar_one_or_none() or 0
 
 
 async def touch_mcp_grant_on_db(

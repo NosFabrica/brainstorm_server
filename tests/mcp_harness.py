@@ -30,7 +30,11 @@ class FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
 
-    async def set(self, key: str, value: Any, ex: int | None = None) -> bool:
+    async def set(
+        self, key: str, value: Any, ex: int | None = None, nx: bool = False
+    ) -> bool | None:
+        if nx and key in self.data:
+            return None
         self.data[key] = str(value)
         self.ttl[key] = ex
         return True
@@ -154,7 +158,7 @@ def install(monkeypatch) -> Harness:
         "add_mcp_refresh_sibling_on_db": store.add_sibling,
         "end_mcp_grant_on_db": store.end,
         "touch_mcp_grant_on_db": store.touch,
-        "read_session_version_on_db": store.session_version,
+        "select_session_version_on_db": store.session_version,
         "fetch_client_metadata": fetch,
     }
     for name, value in patches.items():

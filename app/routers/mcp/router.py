@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -150,6 +151,11 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
 
     try:
         await validate_mcp_call_allowed(caller.pubkey)
+    except RedisError:
+        # Fail open: the caller holds a token this server signed, nothing else
+        # in a call needs Redis, and the ingress still limits per IP; failing
+        # closed would take the whole MCP down with Redis (ADR D17).
+        logger.warning("mcp: Redis is unreachable; the per-person limit is off")
     except HTTPException as e:
         if e.status_code != 429:
             raise

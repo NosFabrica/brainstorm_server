@@ -211,7 +211,7 @@ def test_two_refreshes_interleaved_on_the_lock_keep_the_grant(monkeypatch, keep)
         "rotate_mcp_refresh_on_db": store.rotate,
         "add_mcp_refresh_sibling_on_db": store.add_sibling,
         "end_mcp_grant_on_db": store.end,
-        "read_session_version_on_db": store.session_version,
+        "select_session_version_on_db": store.session_version,
         "validate_mcp_refresh_allowed": AsyncMock(),
     }.items():
         monkeypatch.setattr(mcp_oauth_service, name, value)
@@ -565,7 +565,7 @@ def test_the_token_endpoint_answers_503_and_mints_nothing_while_postgres_is_down
     verifier, challenge = pkce()
     request_id = request_id_of(authorize(client, client_id, challenge))
     code = query_of(approve(client, request_id))["code"]
-    monkeypatch.setattr(mcp_oauth_service, "read_session_version_on_db", _db_down)
+    monkeypatch.setattr(mcp_oauth_service, "select_session_version_on_db", _db_down)
     from tests.mcp_harness import exchange
 
     response = exchange(client, client_id, code, verifier)
@@ -580,7 +580,7 @@ def test_a_refresh_answers_503_while_postgres_is_down(client, h, monkeypatch):
     tokens = connect(client)
     grant = _only_grant(h)
     hash_before = grant.refresh_hash
-    monkeypatch.setattr(mcp_oauth_service, "read_session_version_on_db", _db_down)
+    monkeypatch.setattr(mcp_oauth_service, "select_session_version_on_db", _db_down)
     response = refresh(client, tokens["_client_id"], tokens["refresh_token"])
     assert response.status_code == 503
     assert "refresh_token" not in response.json()

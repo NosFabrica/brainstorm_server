@@ -66,9 +66,9 @@ from app.repos.mcp_oauth_repo import (
     select_live_mcp_grants_for_pubkey_on_db,
     select_mcp_client_on_db,
     select_mcp_grant_on_db,
+    select_session_version_on_db,
     touch_mcp_grant_on_db,
 )
-from app.repos.session_version_repo import read_session_version_on_db
 from app.services.mcp_client_metadata import ClientMetadataError, fetch_client_metadata
 from app.services.mcp_redirect_uris import (
     MAX_URI_LENGTH,
@@ -160,14 +160,16 @@ class AuthorizeRedirect(Exception):
         self.location = location
 
 
-# What PostgreSQL out of reach raises: asyncpg's connect errors come through
+# What a store out of reach raises: asyncpg's connect errors come through
 # unwrapped (`ConnectionRefusedError`, a DNS failure: OSError), the rest as
-# SQLAlchemy's. The token endpoint and /mcp answer 503 for them, not a 500.
+# SQLAlchemy's (a pool timeout included); Redis's as RedisError. The token
+# endpoint and /mcp answer 503 for them, not a 500 (ADR D17).
 STORE_UNAVAILABLE: tuple[type[BaseException], ...] = (
     OperationalError,
     InterfaceError,
     SQLAlchemyTimeoutError,
     OSError,
+    RedisError,
 )
 
 
@@ -591,7 +593,10 @@ async def decide(
         "redirect_uri": pending["redirect_uri"],
         "code_challenge": pending["code_challenge"],
         "resource": pending["resource"],
-        "session_version": await read_session_version_on_db(db, pubkey),
+        "session_version": await select_session_version_on_db(db, pubkey),
+        # So an exchange a store failure interrupted can put the code back
+        # for no longer than it had left (`_restore_code`).
+        "expires_at": int(time.time()) + CODE_TTL_SECONDS,
     }
     await redis_client.set(
         f"oauth:code:{_sha256(code)}", json.dumps(bound), ex=CODE_TTL_SECONDS
@@ -693,7 +698,31 @@ async def exchange_code(
         raise OAuthError(
             "invalid_grant", "The code_verifier does not match the code's challenge."
         )
-    current = await read_session_version_on_db(db, bound["pubkey"])
+    try:
+        return await _grant_for_code(db, bound, code_hash)
+    except STORE_UNAVAILABLE:
+        # Every check passed and nothing was committed: the code goes back, so
+        # the client's retry after the 503 works instead of starting over.
+        await _restore_code(code_hash, raw, bound)
+        raise
+
+
+async def _restore_code(code_hash: str, raw: str, bound: dict[str, Any]) -> None:
+    """Put a spent code back for the rest of its life, unless another exchange
+    took its place meanwhile (NX). Best effort: Redis may be what failed."""
+    left = int(bound.get("expires_at", 0)) - int(time.time())
+    if left <= 0:
+        return
+    try:
+        await redis_client.set(f"oauth:code:{code_hash}", raw, ex=left, nx=True)
+    except RedisError:
+        logger.warning("could not put back a code a store failure interrupted")
+
+
+async def _grant_for_code(
+    db: AsyncDBSession, bound: dict[str, Any], code_hash: str
+) -> dict[str, Any]:
+    current = await select_session_version_on_db(db, bound["pubkey"])
     if current > bound["session_version"]:
         raise OAuthError(
             "invalid_grant",
@@ -834,7 +863,7 @@ async def refresh(
             f"This connection went unused for {settings.mcp_refresh_token_days} days, "
             "so it has ended; connect again.",
         )
-    if grant.session_version < await read_session_version_on_db(db, grant.pubkey):
+    if grant.session_version < await select_session_version_on_db(db, grant.pubkey):
         await end_mcp_grant_on_db(db, grant.id, "sessions_revoked", now)
         await db.commit()
         raise OAuthError(
@@ -981,7 +1010,7 @@ async def verify_mcp_access_token(db: AsyncDBSession, token: str) -> McpCaller |
     ):
         return None
     now = utc_now()
-    current = await read_session_version_on_db(db, claims.pubkey)
+    current = await select_session_version_on_db(db, claims.pubkey)
     if grant.session_version < current:
         await end_mcp_grant_on_db(db, grant.id, "sessions_revoked", now)
         await db.commit()

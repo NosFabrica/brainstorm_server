@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -36,7 +37,7 @@ logger = loggr.get_logger(__name__)
 router = APIRouter()
 
 MAX_FORM_BYTES = 16 * 1024
-# Seconds a client is told to wait while the database is out of reach.
+# Seconds a client is told to wait while a store is out of reach.
 STORE_RETRY_AFTER = "5"
 EXPIRED = "This request expired or was already answered; start again from your app."
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -287,12 +288,19 @@ async def disconnect_app(
     return Response(status_code=204, headers=NO_STORE)
 
 
-@router.post(
-    "/oauth/token",
-    include_in_schema=False,
-    dependencies=[Depends(rate_limit_oauth("token"))],
-)
+_token_limit = rate_limit_oauth("token")
+
+
+@router.post("/oauth/token", include_in_schema=False)
 async def token(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
+    try:
+        # Here, not as a dependency, so Redis out of reach is this endpoint's
+        # 503 (fail closed: the per-IP limit is the only bound on an
+        # unauthenticated caller, and an exchange needs Redis anyway).
+        await _token_limit(request)
+    except RedisError:
+        logger.warning("mcp token endpoint: Redis is unreachable")
+        return _store_unavailable()
     form = await _form(request)
     if isinstance(form, JSONResponse):
         return form
@@ -312,18 +320,22 @@ async def token(request: Request, db: AsyncDBSession = Depends(get_db)) -> Respo
         return _oauth_error(e)
     except oauth.STORE_UNAVAILABLE:
         # Nothing was committed, so no token exists; the client may retry (a
-        # code was spent, so an exchange starts again from authorize).
+        # code that passed every check was put back, ADR D17).
         await oauth.rollback_quietly(db)
-        logger.warning("mcp token endpoint: the database is unreachable")
-        return _oauth_error(
-            oauth.OAuthError(
-                "temporarily_unavailable",
-                "Brainstorm can't reach its database right now; try again shortly.",
-                503,
-                headers={"Retry-After": STORE_RETRY_AFTER},
-            )
-        )
+        logger.warning("mcp token endpoint: a store is unreachable")
+        return _store_unavailable()
     return JSONResponse(answer, headers=NO_STORE)
+
+
+def _store_unavailable() -> JSONResponse:
+    return _oauth_error(
+        oauth.OAuthError(
+            "temporarily_unavailable",
+            "Brainstorm can't reach its database right now; try again shortly.",
+            503,
+            headers={"Retry-After": STORE_RETRY_AFTER},
+        )
+    )
 
 
 @router.post(
