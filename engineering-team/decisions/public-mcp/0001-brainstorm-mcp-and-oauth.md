@@ -67,10 +67,18 @@ owes this ADR and runs the Standard phases:
   sign in with the official MCP SDKs; round 5: `jsonschema` in `pyproject.toml`'s dev group and `poetry.lock`, for
   the output-schema test. Neither is in the server's image (`.dockerignore`; the Dockerfile installs
   `--without dev`); the server itself takes no new runtime dependency (D9).
-- round 6 and 7 add to the **cross-repo contract**: `MCP_RELAY_URL` and `MCP_ALLOWED_ORIGINS` (brainstorm-k8s'
-  `server.env`), the ingress's `/server-card` route, `server.json` for the MCP Registry, and the server card's public
-  URL (`<MCP URL>/server-card`) and media type (`application/mcp-server-card+json`), which Brainstorm-UI publishes in
-  its `/llms.txt` and `/.well-known/ai-catalog.json` (`docker-entrypoint.sh`) and on `/developers/mcp`.
+- rounds 5–7 add to the **cross-repo contract**: `MCP_RELAY_URL` and `MCP_ALLOWED_ORIGINS` (brainstorm-k8s'
+  `server.env`), the ingress's `/server-card` route, `server.json` for the MCP Registry, and the values Brainstorm-UI repeats from this server (its `/developers/mcp`, `pages/DeveloperMcpPage.tsx`, pinned by
+  `DeveloperMcpPage.test.tsx`; its `/llms.txt` and `/.well-known/ai-catalog.json`, written by `docker-entrypoint.sh`,
+  pinned by `client/src/test/dockerEntrypoint.test.ts`): the 11 tool names with a one-line summary each and their
+  limits (`brainstorm_trust` up to 200 pubkeys; `my_preset` the one tool that writes); the supported protocol versions
+  (`PROTOCOL_VERSIONS`) and "stateless"; the registry name `world.brainstorm/brainstorm`; the server card's URL
+  (`<MCP URL>/server-card`) and media type (`application/mcp-server-card+json`); the sign-in (OAuth 2.1, client ID
+  metadata documents, PKCE, the consent page, Connected apps); and that a signed-in agent is told its own Relay MCP
+  address and the House's (D19). The other way, `server.json`'s `websiteUrl` (`https://brainstorm.world/developers/mcp`)
+  and `icons` (`favicon-192.png`, `favicon.svg`) are Brainstorm-UI's route (`client/src/App.tsx`) and assets
+  (`client/public/`), served in `serverInfo` from 2025-11-25 and on the card.
+  Each is a value in more than one repo (Gate A's trigger, covered by this ADR).
 
 ### Repo facts this builds on
 
@@ -792,6 +800,10 @@ token came, and an invalid one would spend Redis and a decode first.
 - Per-call grant lookup is one indexed read (round 4: joined with the account row, after the limit); if `/mcp`
   traffic grows, a short Redis cache of ended grants would do.
 - (Round 5's two debts, no `scope` in the 401's challenge and no `Origin` check, are closed by D24.)
+- Rounds 5–7: Brainstorm-UI's `/developers/mcp` and `/llms.txt` repeat this server's tools, limits, protocol
+  versions, registry name, card URL and sign-in (Context, cross-repo contract), and `server.json` points at
+  Brainstorm-UI's page and favicons. Nothing checks the two against each other: a change on either side is made on
+  both by hand (a follow-up could have the page read the live server card and `tools/list` instead).
 - Round 5: a 2026-07-28 client may cache `server/discover` and `tools/list` an hour (`ttlMs`); a deploy that changes a
   tool reaches it when the hour is up, or sooner if a call fails as unknown.
 - Round 4, not done: `my_assistant`'s Treasure Map check (`self_map_service`, shared with its HTTP route) holds its
@@ -818,18 +830,26 @@ token came, and an invalid one would spend Redis and a decode first.
   `tests/test_mcp_modern.py`, `tests/test_mcp_output_schemas.py`; `pyproject.toml`/`poetry.lock` (`jsonschema` in the
   dev group, never the image: the Dockerfile installs `--without dev`); `scripts/mcp_sdk_check/` (adds
   `@modelcontextprotocol/client` 2.4.0, pinned in its lockfile). Nothing outside `routers/mcp` changes: the models
-  `output_schemas.py` reads are only read (`model_json_schema`). Consumers: MCP clients only; Brainstorm-UI reads no
-  `/mcp` body. No new path; the new request headers (`Mcp-Method`, `Mcp-Name`) must reach the server through
+  `output_schemas.py` reads are only read (`model_json_schema`). Consumers: MCP clients; Brainstorm-UI reads no
+  `/mcp` body, but repeats the supported versions and "stateless" (with the rest of what it repeats, listed under
+  round 6): a version added or dropped is a change to its `/developers/mcp` and `/llms.txt` too. No new path; the new request headers (`Mcp-Method`, `Mcp-Name`) must reach the server through
   brainstorm-k8s' ingress, which nginx does for hyphenated headers by default (not checked in that repo's chart).
 - **Round 6 (D22, D23):** `server.json` (new, root), `app/routers/mcp/metadata.py` (new), `router.py`
   (`GET`/`OPTIONS /mcp/server-card`), `protocol.py` (`server_info(version)`), `app/api.py` (CORS exposes `ETag`, for
   every route), `app/core/config.py` and `env.example` (`MCP_RELAY_URL`),
   `tests/test_mcp_server_metadata.py`, `tests/fixtures/mcp/` (the two vendored schemas). Consumers: brainstorm-k8s
   (sets `MCP_RELAY_URL`; routes `/server-card`), the MCP Registry (publishes `server.json`), MCP clients, and
-  Brainstorm-UI, which publishes the card's URL (`<MCP URL>/server-card`) and media type
-  (`application/mcp-server-card+json`) in `/llms.txt` and `/.well-known/ai-catalog.json` (`docker-entrypoint.sh`,
-  pinned by `client/src/test/dockerEntrypoint.test.ts`) and on `/developers/mcp` (`pages/DeveloperMcpPage.tsx`): a
-  change to the card's path or media type is a change there too. The
+  Brainstorm-UI, both ways: the values Brainstorm-UI repeats from this server (its `/developers/mcp`, `pages/DeveloperMcpPage.tsx`, pinned by
+  `DeveloperMcpPage.test.tsx`; its `/llms.txt` and `/.well-known/ai-catalog.json`, written by `docker-entrypoint.sh`,
+  pinned by `client/src/test/dockerEntrypoint.test.ts`): the 11 tool names with a one-line summary each and their
+  limits (`brainstorm_trust` up to 200 pubkeys; `my_preset` the one tool that writes); the supported protocol versions
+  (`PROTOCOL_VERSIONS`) and "stateless"; the registry name `world.brainstorm/brainstorm`; the server card's URL
+  (`<MCP URL>/server-card`) and media type (`application/mcp-server-card+json`); the sign-in (OAuth 2.1, client ID
+  metadata documents, PKCE, the consent page, Connected apps); and that a signed-in agent is told its own Relay MCP
+  address and the House's (D19). The other way, `server.json`'s `websiteUrl` (`https://brainstorm.world/developers/mcp`)
+  and `icons` (`favicon-192.png`, `favicon.svg`) are Brainstorm-UI's route (`client/src/App.tsx`) and assets
+  (`client/public/`), served in `serverInfo` from 2025-11-25 and on the card. A change to any of them, here or there, is a change
+  in both repos. The
   exposed `ETag` reaches three existing routes that already send one: `GET /whitelisted/{observer_pubkey}`
   (`routers/router.py`), `GET /user/support` (`routers/support/router.py`) and `GET /admin/support/tickets`
   (`routers/admin/support/router.py`, via `utils/etags.py`). A cross-origin script may now read their `ETag`. Benign:

@@ -823,6 +823,13 @@ Re-judged blind on `git diff 8e839b1..5026f6b` (fresh spawns, each given its own
   publishes the server card's URL and media type (`/llms.txt`, `/.well-known/ai-catalog.json`, `/developers/mcp`).
   Fixed: both name it, with its files and test. Non-blocking, also fixed: the 2025-03-26 bullet now names D22's
   wording change, and `protocol.py`'s two docstrings no longer say legacy is served "exactly as before".
+- **J1 (third run, on `50c4b32`) — KICK_BACK.** Every prior finding resolved; new, of the same kind: round 5's blast
+  radius said "MCP clients only" though Brainstorm-UI repeats the supported versions and "stateless", round 6's
+  Brainstorm-UI entry left out the registry name, and `server.json`'s `websiteUrl` and `icons` depend on Brainstorm-UI.
+  Fixed by a sweep of everything Brainstorm-UI repeats from this server rather than the items named one by one: the
+  Context's cross-repo list and round 6's blast radius now list it all (tools and limits, versions, registry name,
+  card URL and media type, sign-in, the Relay addresses) and both directions; round 5's names it; a Consequence
+  records that nothing checks the two repos against each other.
 
 ### Gate self-checks (no blinded judge available)
 
