@@ -1,5 +1,9 @@
 // Signs in to the Brainstorm MCP with the official MCP TypeScript SDK, the way
 // an MCP client does, then lists and calls tools. Story public-mcp/1, Checks.
+// Twice: as a 2025 client (@modelcontextprotocol/sdk 1.x: initialize,
+// 2025-11-25) and as a 2026-07-28 one (@modelcontextprotocol/client 2.x pinned
+// to 2026-07-28: no initialize, server/discover, per-request _meta and
+// Mcp-Method / Mcp-Name headers), each with its own sign-in and grant.
 //
 //   cd scripts/mcp_sdk_check && npm install
 //   MCP_URL=http://localhost:8765/mcp API_URL=http://localhost:8765 node check.mjs
@@ -35,6 +39,11 @@ import {
   discoverAuthorizationServerMetadata,
   discoverOAuthProtectedResourceMetadata,
 } from '@modelcontextprotocol/sdk/client/auth.js';
+import {
+  Client as ModernClient,
+  StreamableHTTPClientTransport as ModernTransport,
+  UnauthorizedError as ModernUnauthorizedError,
+} from '@modelcontextprotocol/client';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { hexToBytes } from 'nostr-tools/utils';
 import * as nip19 from 'nostr-tools/nip19';
@@ -143,14 +152,14 @@ async function signIn() {
 }
 
 // What Brainstorm-UI's /connect page does with the authorization URL.
-async function consent(authorizationUrl) {
+async function consent(authorizationUrl, clientName) {
   const authorize = await fetch(authorizationUrl, { redirect: 'manual' });
   must('GET /oauth/authorize sends the browser to /connect', authorize.status === 302, `${authorize.status}`);
   const connect = new URL(authorize.headers.get('location'));
   must('… /connect?request=<id>', connect.pathname === '/connect' && connect.searchParams.has('request'), connect.href);
   const id = connect.searchParams.get('request');
   const shown = await (await fetch(new URL(`/oauth/requests/${id}`, API_URL))).json();
-  check('GET /oauth/requests/{id} shows the app and its callback', shown.client_name === 'Brainstorm SDK check' && shown.redirect_uri === REDIRECT && shown.redirect_kind === 'loopback' && shown.redirect_host === '127.0.0.1:53682', JSON.stringify(shown));
+  check('GET /oauth/requests/{id} shows the app and its callback', shown.client_name === clientName && shown.redirect_uri === REDIRECT && shown.redirect_kind === 'loopback' && shown.redirect_host === '127.0.0.1:53682', JSON.stringify(shown));
   const decided = await fetch(new URL('/oauth/decide', API_URL), {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${sessionJwt}` },
@@ -160,22 +169,24 @@ async function consent(authorizationUrl) {
   const back = new URL((await decided.json()).redirect_to);
   must('redirect_to is the registered callback + ?code', back.href.startsWith(REDIRECT + '?') && back.searchParams.has('code'), back.href);
   check('redirect_to carries state and iss (RFC 9207)', back.searchParams.has('state') && back.searchParams.get('iss') === authorizationUrl.origin);
-  return back.searchParams.get('code');
+  return { code: back.searchParams.get('code'), iss: back.searchParams.get('iss') };
 }
 
 // --- 3. The SDK's OAuth client provider, kept in memory ------------------------
 
 class MemoryProvider {
-  constructor() {
+  constructor(name = 'Brainstorm SDK check') {
+    this.name = name;
     this.info = undefined;
     this.saved = undefined;
     this.verifier = undefined;
     this.pendingCode = undefined;
+    this.pendingIss = undefined;
   }
   get redirectUrl() { return REDIRECT; }
   get clientMetadata() {
     return {
-      client_name: 'Brainstorm SDK check',
+      client_name: this.name,
       redirect_uris: [REDIRECT],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
@@ -187,9 +198,17 @@ class MemoryProvider {
   saveClientInformation(info) { this.info = info; }
   tokens() { return this.saved; }
   saveTokens(tokens) { this.saved = tokens; }
-  async redirectToAuthorization(url) { this.pendingCode = await consent(url); }
+  async redirectToAuthorization(url) {
+    const { code, iss } = await consent(url, this.name);
+    this.pendingCode = code;
+    this.pendingIss = iss;
+  }
   saveCodeVerifier(v) { this.verifier = v; }
   codeVerifier() { return this.verifier; }
+  // SDK 2.x: the authorization server found at redirect time, so the code is
+  // redeemed only with the issuer it was asked of (SEP-2352). 1.x ignores these.
+  saveDiscoveryState(state) { this.discovery = state; }
+  discoveryState() { return this.discovery; }
 }
 
 // Two other people, real keys (a pubkey must be a point on the curve).
@@ -308,6 +327,9 @@ async function main() {
   });
   check('after disconnecting, the access token is refused (401)', after.status === 401, `${after.status}`);
   await client.close();
+
+  await modernEra();
+
   if (process.env.SEED_LOCAL === '1') {
     execFileSync('docker', ['exec', NEO4J_CONTAINER, 'cypher-shell', '-u', 'neo4j', '-p', 'password',
       `MATCH (u:NostrUser) WHERE u.pubkey IN ['${pubkey}', '${alice}', '${bob}'] DETACH DELETE u`]);
@@ -316,6 +338,132 @@ async function main() {
 
   console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
   process.exit(failures ? 1 : 0);
+}
+
+// --- 4. A 2026-07-28 client: SDK 2.x pinned to the stateless revision ----------
+
+const MODERN = '2026-07-28';
+const MODERN_OPTIONS = { versionNegotiation: { mode: { pin: MODERN } } };
+
+// One raw 2026-07-28 request, to see what the server says to a malformed one.
+async function rawModern(token, method, params, headers) {
+  const res = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      authorization: `Bearer ${token}`,
+      ...headers,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': MODERN,
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      },
+    }),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+async function modernEra() {
+  console.log(`\n     as a ${MODERN} client (@modelcontextprotocol/client 2.x)`);
+  const provider = new MemoryProvider('Brainstorm SDK check (2026-07-28)');
+  let transport = new ModernTransport(MCP_URL, { authProvider: provider });
+  let client = new ModernClient({ name: 'brainstorm-sdk-check-modern', version: '1.0.0' }, MODERN_OPTIONS);
+  try {
+    await client.connect(transport);
+    must('2026-07-28: the first connect asks for sign-in', false, 'it connected without a token');
+  } catch (e) {
+    must('2026-07-28: the first connect asks for sign-in (UnauthorizedError)', e instanceof ModernUnauthorizedError, `${e} ${e.cause ?? ''}`);
+  }
+  must('2026-07-28: the SDK registered itself (DCR)', !!provider.info?.client_id?.startsWith('bmc_'), provider.info?.client_id);
+  // SDK 2.x checks the authorization response's iss (RFC 9207) against the issuer.
+  await transport.finishAuth(provider.pendingCode, provider.pendingIss);
+  must('2026-07-28: the SDK exchanged the code for tokens', !!provider.saved?.access_token);
+
+  transport = new ModernTransport(MCP_URL, { authProvider: provider });
+  client = new ModernClient({ name: 'brainstorm-sdk-check-modern', version: '1.0.0' }, MODERN_OPTIONS);
+  await client.connect(transport);
+  check('2026-07-28: the era is modern (no initialize)', client.getProtocolEra() === 'modern', client.getProtocolEra());
+  check('2026-07-28: negotiated 2026-07-28', client.getNegotiatedProtocolVersion() === MODERN, client.getNegotiatedProtocolVersion());
+  const discovered = client.getDiscoverResult();
+  check('server/discover: supportedVersions has 2026-07-28 and the 2025 ones', JSON.stringify(discovered?.supportedVersions) === JSON.stringify([MODERN, '2025-11-25', '2025-06-18', '2025-03-26']), JSON.stringify(discovered?.supportedVersions));
+  check('server/discover: serverInfo in _meta, name = brainstorm', client.getServerVersion()?.name === 'brainstorm', JSON.stringify(client.getServerVersion()));
+  const instructions = client.getInstructions() ?? '';
+  const eventsUrls = new Set(instructions.match(/\/mcp\/npub1[0-9a-z]+/g) ?? []);
+  check('server/discover: instructions name the person', instructions.includes(nip19.npubEncode(pubkey)));
+  check("server/discover: instructions name the person's Events URL and the House's", eventsUrls.has(`/mcp/${nip19.npubEncode(pubkey)}`) && eventsUrls.size === 2, [...eventsUrls].join(' '));
+
+  const { tools } = await client.listTools();
+  check('2026-07-28 tools/list: the eleven v1 tools', tools.length === 11, tools.map((t) => t.name).join(', '));
+  check('2026-07-28 tools/list: every tool has an object outputSchema', tools.every((t) => t.outputSchema?.type === 'object'));
+
+  const calls = [
+    ['my_preset', {}],
+    ['my_graperank', {}],
+    ['my_subscription', {}],
+    ['my_support', {}],
+    ['my_assistant', {}],
+    ['brainstorm_profile', {}],
+    ['brainstorm_trust', { pubkeys: [alice, bob] }],
+    ['brainstorm_path', { to: bob }],
+    ['brainstorm_connections', { kind: 'following' }],
+    ['brainstorm_alerts', {}],
+  ];
+  const answers = {};
+  for (const [name, args] of calls) {
+    // The SDK validates structuredContent against the tool's outputSchema and
+    // throws when it doesn't conform (or is missing from a non-error result).
+    let result;
+    try {
+      result = await client.callTool({ name, arguments: args });
+    } catch (e) {
+      check(`2026-07-28 tools/call ${name}`, false, `${e}`);
+      continue;
+    }
+    const text = result.content?.[0]?.text ?? '';
+    if (result.isError) {
+      check(`2026-07-28 tools/call ${name} (a tool error, as a result, no structuredContent)`, result.structuredContent === undefined, text.slice(0, 160));
+      continue;
+    }
+    const same = JSON.stringify(result.structuredContent) === JSON.stringify(JSON.parse(text));
+    check(`2026-07-28 tools/call ${name}: structuredContent, the same as the text`, same, (process.env.VERBOSE ? text : text.slice(0, 160)).replace(/\s+/g, ' '));
+    answers[name] = result.structuredContent;
+  }
+  if (process.env.SEED_LOCAL === '1') {
+    const trust = Object.fromEntries((answers.brainstorm_trust?.results ?? []).map((r) => [r.pubkey, r]));
+    check('2026-07-28 brainstorm_trust ranks through the person (90, 40)', trust[alice]?.rank === 90 && trust[bob]?.rank === 40);
+    check('2026-07-28 brainstorm_path finds me → alice → bob', answers.brainstorm_path?.reachable === true && answers.brainstorm_path?.hops === 2);
+  }
+  const unknownArg = await client.callTool({ name: 'my_preset', arguments: { nope: 1 } });
+  check('2026-07-28: an unknown argument is a tool error', unknownArg.isError === true, unknownArg.content[0].text);
+
+  // What the SDK never sends: the server's answers to malformed modern requests.
+  const token = provider.saved.access_token;
+  const v = { 'mcp-protocol-version': MODERN };
+  let r = await rawModern(token, 'tools/list', {}, v);
+  check('raw: no Mcp-Method is 400 HeaderMismatch (-32020)', r.status === 400 && r.body.error?.code === -32020, JSON.stringify(r.body));
+  r = await rawModern(token, 'tools/call', { name: 'my_preset' }, { ...v, 'mcp-method': 'tools/call', 'mcp-name': 'my_support' });
+  check('raw: an Mcp-Name not the body\'s is 400 -32020', r.status === 400 && r.body.error?.code === -32020, JSON.stringify(r.body));
+  r = await rawModern(token, 'tools/list', {}, { 'mcp-protocol-version': '2099-01-01', 'mcp-method': 'tools/list' });
+  check('raw: an unknown version is 400 UnsupportedProtocolVersion (-32022) listing the supported', r.status === 400 && r.body.error?.code === -32022 && r.body.error?.data?.supported?.[0] === MODERN, JSON.stringify(r.body));
+  r = await rawModern(token, 'initialize', {}, { ...v, 'mcp-method': 'initialize' });
+  check('raw: initialize in 2026-07-28 is 404 -32601', r.status === 404 && r.body.error?.code === -32601, JSON.stringify(r.body));
+  r = await rawModern(token, 'tools/list', {}, { ...v, 'mcp-method': 'tools/list' });
+  check('raw: tools/list carries resultType, ttlMs and cacheScope private', r.status === 200 && r.body.result?.resultType === 'complete' && r.body.result?.cacheScope === 'private' && typeof r.body.result?.ttlMs === 'number');
+  await client.close();
+
+  // The SDK's own probe: 'auto' finds the modern era by itself.
+  const auto = new ModernClient({ name: 'brainstorm-sdk-check-auto', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+  await auto.connect(new ModernTransport(MCP_URL, { authProvider: provider }));
+  check("2026-07-28: 'auto' negotiation probes server/discover and stays modern", auto.getProtocolEra() === 'modern' && auto.getNegotiatedProtocolVersion() === MODERN, `${auto.getProtocolEra()} ${auto.getNegotiatedProtocolVersion()}`);
+  await auto.close();
 }
 
 main().catch((e) => {

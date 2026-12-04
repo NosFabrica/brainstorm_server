@@ -285,6 +285,13 @@ the code exchange, the SDK's own refresh — and then lists and calls tools. The
 by field, a refresh retry within the grace, and Connected apps (list, disconnect, the next call refused). Story
 `public-mcp/1`'s Checks record its runs.
 
+It runs twice over, each with its own sign-in and grant: as a 2025 client (`@modelcontextprotocol/sdk` 1.x,
+`initialize`, 2025-11-25) and as a 2026-07-28 one (`@modelcontextprotocol/client` 2.x, `versionNegotiation` pinned to
+2026-07-28: no `initialize`, `server/discover`, per-request `_meta`, `Mcp-Method`/`Mcp-Name`; then `'auto'`, which
+must find the modern era by itself). Both SDKs validate every `structuredContent` against the tool's `outputSchema`
+and fail the call when it doesn't conform. The 2026-07-28 half also sends a few malformed requests by hand (no
+`Mcp-Method`, a wrong `Mcp-Name`, an unknown version, `initialize`) and checks the 400/404 and error codes.
+
 ```bash
 cd scripts/mcp_sdk_check && npm ci            # from package-lock.json; node_modules is git-ignored
 # a server with MCP_ENABLED=true MCP_PUBLIC_URL=http://localhost:8765 on port 8765, then:
