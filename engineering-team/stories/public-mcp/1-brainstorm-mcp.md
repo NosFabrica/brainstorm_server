@@ -184,8 +184,11 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       `Mcp-Method` or (for `tools/call`) `Mcp-Name` missing or not the body's is 400 `-32020` (a base64-sentinel
       `Mcp-Name` decoded first); `initialize`, `ping` and any other method are 404 `-32601`; a notification 202;
       `Mcp-Session-Id` ignored. The JWT, the per-person limit and the grant and session-version check run on every
-      modern request, `server/discover` included. Every other request is served exactly as before (2025-11-25,
-      2025-06-18, 2025-03-26, `initialize` and `ping`; `initialize` never answers 2026-07-28).
+      modern request, `server/discover` included. Every other request is served as a 2025 one (2025-11-25, 2025-06-18,
+      2025-03-26, `initialize` and `ping`; `initialize` never answers 2026-07-28), receiving exactly what ADR D21's
+      "What a 2025 client now receives" lists: an unknown version header is `-32022`; from 2025-06-18 `outputSchema`
+      and `structuredContent` (AC24); from 2025-11-25 `serverInfo`'s description, website and icons (AC25); in every
+      version the 401's `scope` and the Origin check (AC26).
 - [x] **AC24 — structured tool output** (round 5, ADR D21). Each of the eleven tools declares an object
       `outputSchema` and answers that object as `structuredContent`, the text staying its JSON, for 2025-06-18,
       2025-11-25 and 2026-07-28; 2025-03-26 (or no version header) gets neither. A tool error has no
@@ -387,6 +390,35 @@ Checked items have a handle; the rest are not covered, with a reason.
       run), `my_preset` (read, custom, set), `my_support` (list, thread), `my_assistant` (none, map, map unreadable),
       `brainstorm_path` (network, one hop, unreachable), `brainstorm_profile` (compromised, a successor):
       `tests/test_mcp_output_schemas.py`; its teeth, `test_the_check_refuses_what_a_schema_doesnt_say`.
+- [x] **Round 6 — `server.json` missing from the image or malformed:** the image check
+      `test_server_json_is_at_the_root_and_in_the_image` (`COPY . .`, not in `.dockerignore`) and the schema check
+      `test_server_json_is_a_valid_registry_entry`. Not covered by a test: a missing or unparseable file at run time.
+      `metadata.py` reads it at import, and `routers/mcp` is imported only when `MCP_ENABLED`, so such a server fails at
+      startup, loudly; one with the MCP off never reads it.
+- [x] **Round 6 — `serverInfo` past what a version's schema has** (2025-06-18 has `title`, not `description`):
+      `test_description_website_and_icons_only_where_the_schema_has_them` (4),
+      `test_initialize_gives_the_negotiated_versions_server_info` (3: the negotiated version decides, not the header).
+- [x] **Round 6 — `If-None-Match` as a list, weak (`W/`) or `*`:** `test_a_matching_if_none_match_is_304` (4); a
+      stale tag gets the card, `test_another_etag_gets_the_card`.
+- [x] **Round 6 — a plain `OPTIONS` against a browser's preflight on the card** (the route answers one, the app's CORS
+      middleware the other): `test_the_cors_preflight_is_answered`.
+- [x] **Round 6 — staging's card names staging** (the remote is `MCP_PUBLIC_URL`, not `server.json`'s production URL):
+      `test_the_card_names_this_deployments_url`.
+- [x] **Round 6 — `POST` to the card is not the MCP, and `GET /mcp` stays 405:**
+      `test_the_card_is_get_only_and_get_mcp_is_unchanged`.
+- [x] **Round 7 — an `MCP_PUBLIC_URL` with a path** (an MCP mounted under one) still lets its own origin in (`55a78d2`):
+      `test_the_own_origin_is_the_public_urls_scheme_and_host_whatever_its_path`. Defensive only:
+      `check_public_origin` (`utils/auth/mcp_keys.py`) refuses such a URL at startup today. Not derivable from AC26.
+- [x] **Round 7 — Origin lookalikes and normalization:** case and the default port (`HTTPS://app.example:443`),
+      `[::1]` with a port, `localhost.evil.example`, `127.0.0.2`, `ws://localhost`, userinfo, a path, a query, two
+      origins in one header, an out-of-range port, non-ASCII, `null`: `test_normalize_origin` (18),
+      `test_origin_allowed` (18); the scheme alone makes another origin (`http://` for an `https://` deployment).
+- [x] **Round 7 — two `Origin` headers, one of them good:** `test_two_origin_headers_are_refused`.
+- [x] **Round 7 — a refused Origin spends no one's budget:** `test_the_origin_is_checked_before_the_limit`.
+- [x] **Round 7 — a malformed `MCP_ALLOWED_ORIGINS` entry:** stops the server at startup,
+      `test_settings_refuse_a_bad_allowed_origin_when_on`, `test_a_listed_entry_that_is_no_origin_is_refused`.
+- [ ] **Not covered (round 7): a browser-based MCP client on a hosted origin** (one that sends `Origin`). None is in
+      use against this server yet; the curl probe (Checks, Round 7) and the G tests stand in.
 - [ ] **Not covered (round 5): hosted clients (Claude, ChatGPT, Cursor) speaking 2026-07-28.** None was checked; the
       official SDK's 2.4.0 client, pinned and `'auto'`, is the stand-in (Checks, Round 5).
 - [ ] **Not covered (round 4): `my_assistant` holding its session through relay reads.** Its Treasure Map check
@@ -424,6 +456,14 @@ Checked items have a handle; the rest are not covered, with a reason.
 | Malformed input | a callback or grant id | `invalid_redirect_uri` / a page / 404 | N `test_a_callback_outside_the_rules_is_refused`, A `test_a_malformed_or_unknown_id_is_404` |
 | PostgreSQL | the disconnect's commit fails | 500, no 204: the grant isn't claimed ended | not covered: shared by every committing route |
 | Settings | `MCP_SIGNING_KEY_PREVIOUS` not a P-256 PEM | the server refuses to start, naming the setting | R `test_settings_check_the_previous_key_when_on` |
+| Settings | `MCP_ALLOWED_ORIGINS` names something that isn't an origin (round 7) | the server refuses to start, naming the setting and the entry | G `test_settings_refuse_a_bad_allowed_origin_when_on` |
+| `server.json` | missing or unparseable at startup (round 6) | the MCP's import fails, so a server with `MCP_ENABLED` doesn't start; off, it is never read | not covered at run time: the image and schema checks guard the file (Edge cases) |
+
+Rounds 5–7 add no external dependency at run time: the server card is built from memory, the Origin check and the
+scope are pure. A 2026-07-28 request meets PostgreSQL and Redis on the same code as a 2025 one: `negotiate` runs first,
+then the router's one path for the per-person limit (Redis, fails open) and the grant read (PostgreSQL, 503), whatever
+the era, so the PostgreSQL-down and Redis-down handles above (H `test_the_mcp_answers_503_while_postgres_is_down`, F
+`test_redis_down_at_the_mcp_limit_lets_the_call_through`, both sent as 2025 `ping`s) cover it; no era-specific test.
 
 ## AC→handle lines
 
@@ -595,7 +635,8 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_other_origins_are_403_with_a_token_or_without` (5), `test_two_origin_headers_are_refused`,
   `test_a_listed_origin_and_the_wildcard`, `test_the_origin_is_checked_before_the_limit`,
   `test_get_and_delete_on_mcp_check_the_origin_too`, `test_the_server_card_and_the_preflight_are_unaffected`,
-  `test_a_refusal_logs_the_origin_but_never_the_token`
+  `test_a_refusal_logs_the_origin_but_never_the_token`,
+  `test_the_own_origin_is_the_public_urls_scheme_and_host_whatever_its_path` (`55a78d2`)
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's
@@ -744,9 +785,32 @@ Same stores and server as round 6 (containers recreated; Docker restarted first)
 | Stage | Command | Exit | Result |
 |---|---|---|---|
 | Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all` | 0 | black, isort, flake8 clean; mypy clean (245 files); 2897 passed, 281 deselected, none skipped |
+| Gate, after `55a78d2` (the orchestrator's: the own origin from `MCP_PUBLIC_URL`'s scheme and host, and its test) | the same | 0 | 2898 passed, 281 deselected, none skipped |
 | Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 1, then 0 | the first run failed `E` on its pinned 401 challenge (no `scope`), which the fast suite doesn't reach; fixed (`f3f9dcf`): 18 passed |
 | Official SDKs, both eras | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 107 checks passed, unchanged: Node's fetch sends no `Origin` |
 | By hand | `curl -X POST /mcp -H 'Origin: https://evil.example'`; `curl -X POST /mcp` without a token | — | 403, `x-reason: origin-not-allowed`, `cache-control: no-store`, a JSON-RPC error with no `id`; 401 `Bearer resource_metadata="http://localhost:8765/.well-known/oauth-protected-resource", scope="brainstorm"` |
+
+### Gate judges, rounds 5–7 (2026-12-04)
+
+The orchestrator spawned the three blinded `gate-judge` runs on `git diff 8e839b1..55a78d2`. All three: **KICK_BACK**,
+each on the book, not the code:
+- **J1 — KICK_BACK.** The book said 2025 clients are served "as before" (and "the one change") while D21, D23 and D24
+  give them `outputSchema`/`structuredContent`, a richer `serverInfo`, a scope and an Origin check; the blast radius
+  didn't name the three routes whose `ETag` the CORS change exposes, nor how "Brainstorm-UI never calls `/mcp`" was
+  verified; the trigger text was stale (round 6 named none, the Context list lacked the new route and headers, and
+  said no dependency was in `poetry.lock`); D22 had no Options; Consequences recorded nothing of D22–D24. Fixed: D21's
+  "What a 2025 client now receives", by version, which the round headers and AC23 now refer to; the three `ETag`
+  routes named, with why it is benign; the Brainstorm-UI grep stated; the round headers and Context list name every
+  trigger, `jsonschema` in `poetry.lock` included; D22's Options; five Consequences.
+- **J2 — KICK_BACK.** No round-6 or round-7 edge cases, the public-URL-with-a-path case (`55a78d2`) nowhere; no error
+  path rows for rounds 6–7; the 2026-07-28 era's PostgreSQL-down and Redis-down unaccounted for. Fixed: twelve
+  round-6/7 entries in Edge cases (one not covered, with its reason), two error-path rows and a paragraph saying the
+  two eras share those paths and handles.
+- **J3 — KICK_BACK.** `test_the_own_origin_is_the_public_urls_scheme_and_host_whatever_its_path` had no handle, and
+  Checks recorded 2897 passed where HEAD gives 2898. Fixed: the handle is in AC26's line, `55a78d2` and the 2898-passed
+  gate are in Round 7's table, and the story says the change is defensive (`check_public_origin` refuses a path).
+
+The re-judge verdicts are owed.
 
 ### Gate self-checks (no blinded judge available)
 

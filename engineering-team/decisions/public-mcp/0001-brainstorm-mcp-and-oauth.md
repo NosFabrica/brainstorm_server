@@ -19,17 +19,25 @@ D8, D9, D10, D15, D17 and D18 revised, D20 new, one migration (`d2c4f6a8b1e3`). 
 every datetime in a tool's answer is now ISO-8601 UTC with `Z` (D9) and an over-the-limit notification gets a bare 429
 (D10).
 **Round 5** (2026-12-04, the orchestrator's task): D21 new. `POST /mcp` also speaks MCP 2026-07-28 (stateless: no
-`initialize`, `server/discover`, per-request `_meta`, `Mcp-Method`/`Mcp-Name`) beside the 2025 versions, which are
-served as before, and every tool declares an `outputSchema` and answers `structuredContent`. A wire format changes
-(new methods, error codes and result fields; an unknown version header's error code), and a dev-only dependency is
-added (`jsonschema`, and the SDK check's `@modelcontextprotocol/client`): both triggers already listed. No rename: the
-server's name and title, the tools, the settings and the words "Events MCP" are as they were (the rename came after,
-in round 6: D22).
+`initialize`, `server/discover`, per-request `_meta`, `Mcp-Method`/`Mcp-Name`) beside the 2025 versions, and every tool
+declares an `outputSchema` and answers `structuredContent` from 2025-06-18. 2025 clients are *not* all served as
+before: what each version receives now is D21's "What a 2025 client now receives". Triggers (all already listed): a
+wire format (new methods, error codes and result fields; an unknown version header's error code; `outputSchema` and
+`structuredContent` for 2025-06-18 and later) and a dev-only dependency (`jsonschema` in `pyproject.toml`'s dev group
+and `poetry.lock`; the SDK check's `@modelcontextprotocol/client`). No rename: the server's name and title, the tools,
+the settings and the words "Events MCP" are as they were (the rename came after, in round 6: D22).
 **Round 6** (2026-12-04): D22 (the Events MCP renamed the Relay MCP; `MCP_RELAY_URL`) and D23 (`server.json`, a
-richer `serverInfo`, the server card at `GET /mcp/server-card`) new.
+richer `serverInfo`, the server card at `GET /mcp/server-card`) new. Triggers (all already listed): request routing
+(a new public, unauthenticated route, `GET`/`OPTIONS /mcp/server-card`), response headers (the card's
+`application/mcp-server-card+json`, `Cache-Control`, `ETag` and CORS; `ETag` added to the app-wide CORS exposed
+headers), a cross-repo contract (`MCP_RELAY_URL`, which brainstorm-k8s sets; the ingress's `/server-card` →
+`/mcp/server-card`; `server.json` read by the MCP Registry) and a wire format (`serverInfo` from 2025-11-25).
 **Round 7** (2026-12-04, the user's ask): D24 new, closing round 5's two debts: the 401 names its `scope`, and the MCP
-endpoint validates `Origin` (a new setting, `MCP_ALLOWED_ORIGINS`). A response header and an auth default change:
-both listed triggers.
+endpoint validates `Origin` (a new setting, `MCP_ALLOWED_ORIGINS`, shared with brainstorm-k8s). Triggers (all already
+listed): an auth default (a browser origin not allowed is refused, token or not), response headers (the challenge's
+`scope`; the 403's `X-Reason`) and request routing (a check ordered before the token, the body and the limit). After
+the book commit the orchestrator added `55a78d2`: the own origin is `MCP_PUBLIC_URL`'s scheme and host whatever its
+path (D24).
 
 ## Context
 
@@ -46,13 +54,21 @@ owes this ADR and runs the Standard phases:
 - a **schema and migration**: tables `mcp_client` and `mcp_grant` (revision `e4b7c2a9d1f6`);
 - a **cross-repo contract**: endpoint paths, payloads, settings and token claims shared with Brainstorm-UI and
   brainstorm-k8s;
-- **response headers**: CORS now exposes `WWW-Authenticate` and `Mcp-Protocol-Version`; the MCP answers
-  `Mcp-Protocol-Version`;
-- **request routing**: root-mounted `/mcp`, `/oauth/*`, `/.well-known/oauth-*`;
-- a **wire format**: the access token's claims and the MCP tools' names and inputs;
-- a **new dependency**, dev-only: `scripts/mcp_sdk_check/` installs `@modelcontextprotocol/sdk` and `nostr-tools` from
-  npm (pinned in its `package.json` and `package-lock.json`) to sign in with the official MCP SDK. It is never in the
-  server's image (`.dockerignore`) nor in `poetry.lock`; the server itself takes no new dependency (D9).
+- **response headers**: CORS now exposes `WWW-Authenticate` and `Mcp-Protocol-Version` (round 6: and `ETag`); the
+  MCP answers `Mcp-Protocol-Version`; round 6: the server card's content type, `Cache-Control`, `ETag` and CORS
+  headers; round 7: the 401 challenge's `scope`, the Origin refusal's `X-Reason`;
+- **request routing**: root-mounted `/mcp`, `/oauth/*`, `/.well-known/oauth-*`; round 6: the public
+  `GET`/`OPTIONS /mcp/server-card`; round 7: the Origin check, before the token, the body and the limit;
+- a **wire format**: the access token's claims and the MCP tools' names and inputs; round 5: the 2026-07-28 methods,
+  codes and result fields, and `outputSchema`/`structuredContent` from 2025-06-18; round 6: `serverInfo`'s
+  description, website and icons from 2025-11-25, `server.json`, the card;
+- a **new dependency**, dev-only: `scripts/mcp_sdk_check/` installs `@modelcontextprotocol/sdk` and `nostr-tools`
+  (round 5: and `@modelcontextprotocol/client`) from npm (pinned in its `package.json` and `package-lock.json`) to
+  sign in with the official MCP SDKs; round 5: `jsonschema` in `pyproject.toml`'s dev group and `poetry.lock`, for
+  the output-schema test. Neither is in the server's image (`.dockerignore`; the Dockerfile installs
+  `--without dev`); the server itself takes no new runtime dependency (D9).
+- round 6 and 7 add to the **cross-repo contract**: `MCP_RELAY_URL` and `MCP_ALLOWED_ORIGINS` (brainstorm-k8s'
+  `server.env`), the ingress's `/server-card` route, and `server.json` for the MCP Registry.
 
 ### Repo facts this builds on
 
@@ -556,20 +572,32 @@ page, and the [schema](https://github.com/modelcontextprotocol/modelcontextproto
 - The GET stream is gone (405, as we already answered) and `Mcp-Session-Id` is ignored, never minted.
 - "Authorization MUST be included in every HTTP request from client to server" (authorization § Token Requirements):
   nothing in 2026-07-28 makes discovery reachable unauthenticated, so `server/discover` passes the same checks as
-  every call (the JWT, the per-person limit, the grant and session version). No unauthenticated surface is added; an
-  unauthenticated client still gets the 401 with `resource_metadata`, as before.
+  every call (the JWT, the per-person limit, the grant and session version). No unauthenticated surface is added here (round 6's
+  server card, D23, is the one public route since); an unauthenticated client still gets the 401 with
+  `resource_metadata` (round 7: and `scope`, D24).
 
 **Decisions:**
 - **Dual-era on the one endpoint** (versioning § Backward Compatibility: a dual-era server MAY serve both eras
   concurrently). A request is modern when its `MCP-Protocol-Version` header names 2026-07-28 or its `_meta` names a
   version that isn't a 2025 one; then `protocol.negotiate` demands what 2026-07-28 requires, in the order `_meta`
-  (-32602), version (-32022), headers (-32020). Anything else is legacy and served as before: the header's version,
+  (-32602), version (-32022), headers (-32020). Anything else is legacy, served as a 2025 request (what that now means, by version, is below): the header's version,
   or 2025-03-26 without one; a 2025 client's own `_meta` (a progress token) changes nothing. In a modern request
   `initialize` and `ping` are 404s; in a legacy one `server/discover` is the `-32601` at 200 it always was.
   Notifications in either era are 202 with no header checks (2026-07-28 defines no client notification over HTTP).
-- **The one change a 2025 client can see:** an unknown version header is now `-32022` with `data.supported`
-  (it was `-32600`), still a 400. The 2026-07-28 rule binds the server whatever the client speaks, and a dual-era
-  client reads that code as "a modern server: retry with a supported version".
+- **What a 2025 client now receives** (rounds 5–7 together; the one statement the rest of the book refers to):
+  - **every version, and a request without the header:** an unknown version header is `-32022` with
+    `data.supported` (it was `-32600`), still a 400 (the 2026-07-28 rule binds the server whatever the client speaks,
+    and a dual-era client reads that code as "a modern server: retry with a supported version"); the 401's challenge
+    names `scope="brainstorm"` (D24); a request whose `Origin` isn't allowed is a 403 (D24; desktop and CLI clients
+    send none);
+  - **2025-03-26 (and no version header):** nothing else; `initialize`, `ping`, `tools/list` and `tools/call` answer
+    as before;
+  - **2025-06-18:** also `outputSchema` on every tool in `tools/list` and `structuredContent` on every successful
+    tool result (tool errors carry none). This is a new way for a call to fail: an SDK that validates (both official
+    TypeScript SDKs do) fails a call whose `structuredContent` doesn't conform. Held by the schemas being open and the
+    test closing them (below);
+  - **2025-11-25:** as 2025-06-18, and `initialize`'s `serverInfo` also carries `description`, `websiteUrl` and
+    `icons` (D23).
 - `supportedVersions` and `-32022`'s `supported` list all four versions, newest first.
 - **`cacheScope: "private"`, `ttlMs` one hour, for both `server/discover` and `tools/list`.** The instructions name the
   person's npub and Relay MCP URL, and the graph tools' descriptions their Relay MCP URL, so neither answer is the same for
@@ -632,6 +660,14 @@ alias for the old one: nothing with it was merged or deployed; `ToolContext.even
 MCP at <url>" where they said "Brainstorm events at <url>". What reads as a record (round 5's note that nothing was
 renamed, D19's decision, the story's earlier Checks) keeps the old name.
 
+**Options considered:**
+- **A (chosen): rename the setting and the helpers with the words, no alias.** One name in code, docs and the chart;
+  `MCP_EVENTS_URL` was in no merged commit and no deployment, so nothing reads it.
+- **B: keep `MCP_EVENTS_URL` as a deprecated alias of `MCP_RELAY_URL`.** Rejected: an alias for a name nothing sets
+  is code to carry and a second spelling for the chart to drift to.
+- **C: rename only the words agents read, keep the setting and helper names.** Rejected: brainstorm-k8s already
+  wrote `MCP_RELAY_URL`, so the old setting name would have been the mismatch.
+
 ### D23 — `server.json`, `serverInfo` and the server card (round 6)
 
 Decided 2026-12-04 on the orchestrator's task (the user's).
@@ -693,7 +729,9 @@ this server mints carries the one scope every tool needs, so none can; nothing r
 § Security & Endpoint: servers MUST validate `Origin` on every connection; present and invalid is HTTP 403, whose body
 MAY be a JSON-RPC error with no `id`. Policy, decided by the user:
 - no `Origin` → allowed (desktop, CLI and server-side clients send none);
-- allowed: this deployment's own origin (`MCP_PUBLIC_URL`'s), a loopback origin (`http(s)://localhost`, `127.0.0.1`
+- allowed: this deployment's own origin (`MCP_PUBLIC_URL`'s scheme and host; `55a78d2` takes them whatever the
+  URL's path, which is defensive only: `check_public_origin` already refuses an `MCP_PUBLIC_URL` with a path), a
+  loopback origin (`http(s)://localhost`, `127.0.0.1`
   or `[::1]`, any port: local tools such as the MCP Inspector), or one in **`MCP_ALLOWED_ORIGINS`** (comma-separated
   exact origins, normalized: lowercase scheme and host, the default port dropped, no path; `*` allows any
   well-formed origin, the escape hatch; a malformed entry stops the server at startup while the MCP is on);
@@ -733,6 +771,17 @@ token came, and an invalid one would spend Redis and a decode first.
   `MCP_MAX_UNUSED_CLIENTS` cap instead.
 - A native app's code can be intercepted on a device where another app registered the same scheme; PKCE makes it
   unredeemable (D13). Consent phishing under a known app's name and scheme is met only at the consent page.
+- Rounds 5–7: from 2025-06-18 a change to a tool's answer is a change to a contract clients validate: a key or type
+  its `outputSchema` doesn't allow fails the call in a validating SDK (D21). `tests/test_mcp_output_schemas.py` fails
+  first; the schemas stay open so an added key alone doesn't.
+- `MCP_RELAY_URL` has no alias (D22): renaming or dropping it again is a change coordinated with brainstorm-k8s'
+  `server.env`, as `MCP_ALLOWED_ORIGINS` is (D24).
+- `server.json`'s `version` is bumped by hand; `serverInfo` and the card follow it, nothing checks it against a release
+  (D23). The registry entry names `https://mcp.brainstorm.world`; a host change edits it too.
+- `GET /mcp/server-card` is public and unauthenticated with no per-IP limit of ours (the ingress's only), served from
+  memory with a one-hour cache and a 304 (D23).
+- A browser-based MCP client on another origin is refused (403) until an operator lists its origin in
+  `MCP_ALLOWED_ORIGINS` or sets `*` (D24); local tools on loopback and same-origin pages need nothing.
 
 **Debt and follow-ups**
 - (Round 1's "no Connected apps" and "native apps can't connect" are closed by D14 and D13.)
@@ -769,16 +818,25 @@ token came, and an invalid one would spend Redis and a decode first.
   `output_schemas.py` reads are only read (`model_json_schema`). Consumers: MCP clients only; Brainstorm-UI reads no
   `/mcp` body. No new path; the new request headers (`Mcp-Method`, `Mcp-Name`) must reach the server through
   brainstorm-k8s' ingress, which nginx does for hyphenated headers by default (not checked in that repo's chart).
-- **Round 7 (D24):** `app/utils/auth/mcp_origins.py` (new, pure), `router.py` (`origin_refusal`, the challenge's
-  `scope`), `app/core/config.py` and `env.example` (`MCP_ALLOWED_ORIGINS`, checked at startup when the MCP is on),
-  `tests/test_mcp_origins.py`. Consumers: brainstorm-k8s (may set `MCP_ALLOWED_ORIGINS`), browser-based MCP clients
-  on other origins (403 until listed). Desktop, CLI and server-side clients send no `Origin` and are unaffected;
-  Brainstorm-UI never calls `/mcp`.
 - **Round 6 (D22, D23):** `server.json` (new, root), `app/routers/mcp/metadata.py` (new), `router.py`
   (`GET`/`OPTIONS /mcp/server-card`), `protocol.py` (`server_info(version)`), `app/api.py` (CORS exposes `ETag`, for
-  every route: harmless where none is sent), `app/core/config.py` and `env.example` (`MCP_RELAY_URL`),
+  every route), `app/core/config.py` and `env.example` (`MCP_RELAY_URL`),
   `tests/test_mcp_server_metadata.py`, `tests/fixtures/mcp/` (the two vendored schemas). Consumers: brainstorm-k8s
-  (sets `MCP_RELAY_URL`; routes `/server-card`), the MCP Registry (publishes `server.json`), MCP clients.
+  (sets `MCP_RELAY_URL`; routes `/server-card`), the MCP Registry (publishes `server.json`), MCP clients. The
+  exposed `ETag` reaches three existing routes that already send one: `GET /whitelisted/{observer_pubkey}`
+  (`routers/router.py`), `GET /user/support` (`routers/support/router.py`) and `GET /admin/support/tickets`
+  (`routers/admin/support/router.py`, via `utils/etags.py`). A cross-origin script may now read their `ETag`. Benign:
+  CORS already lets any origin read those bodies (`allow_origins=["*"]`, no credentials; the two support listings need
+  the caller's bearer token, which the script would have to hold), and each tag is a digest of what that body says, so
+  it discloses nothing the body doesn't; Brainstorm-UI, cross-origin to the API, can now use them for conditional GETs.
+- **Round 7 (D24):** `app/utils/auth/mcp_origins.py` (new, pure), `router.py` (`origin_refusal`, the challenge's
+  `scope`), `app/core/config.py` and `env.example` (`MCP_ALLOWED_ORIGINS`, checked at startup when the MCP is on),
+  `tests/test_mcp_origins.py`; `55a78d2` (the own origin from `MCP_PUBLIC_URL`'s scheme and host). Consumers:
+  brainstorm-k8s (may set `MCP_ALLOWED_ORIGINS`), browser-based MCP clients on other origins (403 until listed).
+  Desktop, CLI and server-side clients send no `Origin` and are unaffected. Brainstorm-UI never requests `/mcp`:
+  checked by grep of its `client/src` at `da672ee8` (2026-12-04): its only server calls here are `/oauth/requests`,
+  `/oauth/decide` and `/oauth/grants` (`services/api/oauth.ts`); `/mcp` appears only as text and links
+  (`lib/mcpAddresses.ts`, the `/developers/mcp` page).
 - **Changed in round 4, outside `routers/mcp` and the MCP services:** `app/repos/user_repo.py` (every `session.run`
   through `timed()`: unchanged where no timeout is set, i.e. every HTTP route); `app/services/graperank_preset_service.py`
   (`cached_builtin_preset_params`, used only by `verified_cutoffs.cutoffs_for_saved_preset`, used only by the MCP
