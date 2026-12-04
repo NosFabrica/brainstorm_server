@@ -68,7 +68,9 @@ owes this ADR and runs the Standard phases:
   the output-schema test. Neither is in the server's image (`.dockerignore`; the Dockerfile installs
   `--without dev`); the server itself takes no new runtime dependency (D9).
 - round 6 and 7 add to the **cross-repo contract**: `MCP_RELAY_URL` and `MCP_ALLOWED_ORIGINS` (brainstorm-k8s'
-  `server.env`), the ingress's `/server-card` route, and `server.json` for the MCP Registry.
+  `server.env`), the ingress's `/server-card` route, `server.json` for the MCP Registry, and the server card's public
+  URL (`<MCP URL>/server-card`) and media type (`application/mcp-server-card+json`), which Brainstorm-UI publishes in
+  its `/llms.txt` and `/.well-known/ai-catalog.json` (`docker-entrypoint.sh`) and on `/developers/mcp`.
 
 ### Repo facts this builds on
 
@@ -590,8 +592,9 @@ page, and the [schema](https://github.com/modelcontextprotocol/modelcontextproto
     and a dual-era client reads that code as "a modern server: retry with a supported version"); the 401's challenge
     names `scope="brainstorm"` (D24); a request whose `Origin` isn't allowed is a 403 (D24; desktop and CLI clients
     send none);
-  - **2025-03-26 (and no version header):** nothing else; `initialize`, `ping`, `tools/list` and `tools/call` answer
-    as before;
+  - **2025-03-26 (and no version header):** nothing else of shape; `initialize`, `ping`, `tools/list` and
+    `tools/call` answer as before, except the wording D22's rename changes in the instructions and the tool
+    descriptions (as in every version);
   - **2025-06-18:** also `outputSchema` on every tool in `tools/list` and `structuredContent` on every successful
     tool result (tool errors carry none). This is a new way for a call to fail: an SDK that validates (both official
     TypeScript SDKs do) fails a call whose `structuredContent` doesn't conform. Held by the schemas being open and the
@@ -822,7 +825,11 @@ token came, and an invalid one would spend Redis and a decode first.
   (`GET`/`OPTIONS /mcp/server-card`), `protocol.py` (`server_info(version)`), `app/api.py` (CORS exposes `ETag`, for
   every route), `app/core/config.py` and `env.example` (`MCP_RELAY_URL`),
   `tests/test_mcp_server_metadata.py`, `tests/fixtures/mcp/` (the two vendored schemas). Consumers: brainstorm-k8s
-  (sets `MCP_RELAY_URL`; routes `/server-card`), the MCP Registry (publishes `server.json`), MCP clients. The
+  (sets `MCP_RELAY_URL`; routes `/server-card`), the MCP Registry (publishes `server.json`), MCP clients, and
+  Brainstorm-UI, which publishes the card's URL (`<MCP URL>/server-card`) and media type
+  (`application/mcp-server-card+json`) in `/llms.txt` and `/.well-known/ai-catalog.json` (`docker-entrypoint.sh`,
+  pinned by `client/src/test/dockerEntrypoint.test.ts`) and on `/developers/mcp` (`pages/DeveloperMcpPage.tsx`): a
+  change to the card's path or media type is a change there too. The
   exposed `ETag` reaches three existing routes that already send one: `GET /whitelisted/{observer_pubkey}`
   (`routers/router.py`), `GET /user/support` (`routers/support/router.py`) and `GET /admin/support/tickets`
   (`routers/admin/support/router.py`, via `utils/etags.py`). A cross-origin script may now read their `ETag`. Benign:

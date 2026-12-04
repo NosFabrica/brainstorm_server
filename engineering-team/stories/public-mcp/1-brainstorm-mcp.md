@@ -376,7 +376,8 @@ Checked items have a handle; the rest are not covered, with a reason.
 - [x] **Round 4, minor:** `test_revoke_sessions_ends_grants_even_without_an_account_row`;
       `test_the_unused_grant_ender_is_gone` (dead code; `grep -rn end_grants_for_pubkey app/` finds nothing).
 - [x] **Round 5 — a 2025 client's own `_meta` (a progress token) doesn't make it modern:**
-      `test_a_2025_request_with_other_meta_stays_2025`. Not derivable from AC23's wording alone.
+      `test_a_2025_request_with_other_meta_stays_2025`. A sentinel for AC23's `_meta` rule (a `_meta` without a
+      version), not a scenario beyond it.
 - [x] **Round 5 — `initialize` asked for 2026-07-28** (a handshake for a version that has none) answers the newest
       2025 one: `test_initialize_never_negotiates_the_stateless_version`.
 - [x] **Round 5 — an `Mcp-Name` that is base64 of another name, or a sentinel that doesn't decode:**
@@ -637,6 +638,7 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_get_and_delete_on_mcp_check_the_origin_too`, `test_the_server_card_and_the_preflight_are_unaffected`,
   `test_a_refusal_logs_the_origin_but_never_the_token`,
   `test_the_own_origin_is_the_public_urls_scheme_and_host_whatever_its_path` (`55a78d2`)
+
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's
@@ -810,7 +812,17 @@ each on the book, not the code:
   Checks recorded 2897 passed where HEAD gives 2898. Fixed: the handle is in AC26's line, `55a78d2` and the 2898-passed
   gate are in Round 7's table, and the story says the change is defensive (`check_public_origin` refuses a path).
 
-The re-judge verdicts are owed.
+Re-judged blind on `git diff 8e839b1..5026f6b` (fresh spawns, each given its own prior findings verbatim):
+- **J3 — APPROVE.** Its own `poe check_all` at `5026f6b`: exit 0, 2898 passed, 281 deselected, none skipped; every
+  new or renamed test has a handle and every planned handle exists; the diff stays inside the blast radius.
+- **J2 — APPROVE.** Every round 5–7 handle and count checked against `pytest --collect-only`; the 401-scope handles
+  fail by assertion on `8e839b1`; the shared PostgreSQL/Redis path confirmed in `router.py`. Two non-blocking notes:
+  the round-5 `_meta` entry's "not derivable" claim, and a missing blank line before `## Checks`. Both fixed.
+- **J1 — KICK_BACK** (its second on this phase in a row, so the human was paged, per the profile). All five prior
+  findings resolved; one new: the blast radius and the Context's cross-repo list didn't name Brainstorm-UI, which
+  publishes the server card's URL and media type (`/llms.txt`, `/.well-known/ai-catalog.json`, `/developers/mcp`).
+  Fixed: both name it, with its files and test. Non-blocking, also fixed: the 2025-03-26 bullet now names D22's
+  wording change, and `protocol.py`'s two docstrings no longer say legacy is served "exactly as before".
 
 ### Gate self-checks (no blinded judge available)
 

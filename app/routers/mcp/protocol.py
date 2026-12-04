@@ -4,8 +4,10 @@ Streamable HTTP, stateless, JSON answers: one JSON-RPC message per POST, no
 session, no SSE. Dual-era (ADR D21): a request is served as MCP 2026-07-28
 ("modern") when its `MCP-Protocol-Version` header or its
 `_meta["io.modelcontextprotocol/protocolVersion"]` names a version that isn't
-one of the 2025 ones; otherwise exactly as before, as 2025-11-25, 2025-06-18
-or 2025-03-26 ("legacy", with an `initialize` handshake).
+one of the 2025 ones; otherwise as 2025-11-25, 2025-06-18 or 2025-03-26
+("legacy", with an `initialize` handshake), with what ADR D21 lists as new for
+each 2025 version (structured output from 2025-06-18, a richer serverInfo on
+2025-11-25, -32022 for an unknown version).
 
 Legacy methods: `initialize`, `ping`, `tools/list`, `tools/call`. Modern
 methods: `server/discover`, `tools/list`, `tools/call`; every modern request
@@ -466,8 +468,8 @@ def negotiate(message: dict[str, Any], headers: Mapping[str, str]) -> Negotiated
     capabilities (else -32602), a version this server speaks (else -32022), the
     version header matching it, and `Mcp-Method` (and, for `tools/call`,
     `Mcp-Name`) matching the body (else -32020; transports/streamable-http §
-    Server Validation). Anything else is legacy and served exactly as before:
-    the header's version, or 2025-03-26 without one. An unknown version header
+    Server Validation). Anything else is legacy: the header's version, or
+    2025-03-26 without one, served as ADR D21 says each 2025 version is. An unknown version header
     is refused in either era with the supported versions."""
     msg_id = message.get("id")
     header = headers.get("mcp-protocol-version")
