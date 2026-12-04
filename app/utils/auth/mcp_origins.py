@@ -79,7 +79,10 @@ def origin_allowed(origin: str, own_url: str, allowed_raw: str) -> bool:
     normalized = normalize_origin(origin)
     if normalized is None:
         return False
-    if normalized == normalize_origin(own_url) or is_loopback(normalized):
+    own = urlsplit(own_url)
+    if normalized == normalize_origin(f"{own.scheme}://{own.netloc}") or is_loopback(
+        normalized
+    ):
         return True
     listed, anything = parse_allowed_origins(allowed_raw)
     return anything or normalized in listed

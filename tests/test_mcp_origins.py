@@ -240,3 +240,17 @@ def test_a_refusal_logs_the_origin_but_never_the_token(client, token, caplog):
         _refused(mcp(client, token, PING, {"Origin": "https://evil.example"}))
     logged = caplog.text
     assert "https://evil.example" in logged and token not in logged
+
+
+def test_the_own_origin_is_the_public_urls_scheme_and_host_whatever_its_path():
+    # MCP_PUBLIC_URL is a bare origin in every deployment today; one with a path
+    # (an MCP mounted under one) must still let its own pages in.
+    assert origin_allowed(
+        "https://mcp.example.test", "https://mcp.example.test/mcp", ""
+    )
+    assert origin_allowed(
+        "https://mcp.example.test:8443", "https://mcp.example.test:8443/x/", ""
+    )
+    assert not origin_allowed(
+        "https://other.example.test", "https://mcp.example.test/mcp", ""
+    )
