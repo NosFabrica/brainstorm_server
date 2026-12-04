@@ -396,9 +396,9 @@ async function modernEra() {
   check('server/discover: supportedVersions has 2026-07-28 and the 2025 ones', JSON.stringify(discovered?.supportedVersions) === JSON.stringify([MODERN, '2025-11-25', '2025-06-18', '2025-03-26']), JSON.stringify(discovered?.supportedVersions));
   check('server/discover: serverInfo in _meta, name = brainstorm', client.getServerVersion()?.name === 'brainstorm', JSON.stringify(client.getServerVersion()));
   const instructions = client.getInstructions() ?? '';
-  const eventsUrls = new Set(instructions.match(/\/mcp\/npub1[0-9a-z]+/g) ?? []);
+  const relayUrls = new Set(instructions.match(/\/mcp\/npub1[0-9a-z]+/g) ?? []);
   check('server/discover: instructions name the person', instructions.includes(nip19.npubEncode(pubkey)));
-  check("server/discover: instructions name the person's Events URL and the House's", eventsUrls.has(`/mcp/${nip19.npubEncode(pubkey)}`) && eventsUrls.size === 2, [...eventsUrls].join(' '));
+  check("server/discover: instructions name the person's Relay MCP URL and the House's", relayUrls.has(`/mcp/${nip19.npubEncode(pubkey)}`) && relayUrls.size === 2, [...relayUrls].join(' '));
 
   const { tools } = await client.listTools();
   check('2026-07-28 tools/list: the eleven v1 tools', tools.length === 11, tools.map((t) => t.name).join(', '));

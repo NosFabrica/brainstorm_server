@@ -23,12 +23,13 @@ every datetime in a tool's answer is now ISO-8601 UTC with `Z` (D9) and an over-
 served as before, and every tool declares an `outputSchema` and answers `structuredContent`. A wire format changes
 (new methods, error codes and result fields; an unknown version header's error code), and a dev-only dependency is
 added (`jsonschema`, and the SDK check's `@modelcontextprotocol/client`): both triggers already listed. No rename: the
-server's name and title, the tools, the settings and the words "Events MCP" are as they were.
+server's name and title, the tools, the settings and the words "Events MCP" are as they were (the rename came after,
+in round 6: D22).
 
 ## Context
 
 Brainstorm's people-and-trust functions become an MCP that anyone's AI agent can use, signed in as any nostr key
-(the epic's "Brainstorm MCP"). Its sibling, the Events MCP, lives in vespa-relay and needs no sign-in. This server has
+(the epic's "Brainstorm MCP"). Its sibling, the Relay MCP (called the Events MCP until D22), lives in vespa-relay and needs no sign-in. This server has
 to become an OAuth 2.1 authorization server for its own MCP, because MCP clients (Claude, ChatGPT, Cursor, VS Code)
 sign in only by the MCP authorization spec: protected-resource metadata (RFC 9728), authorization-server metadata
 (RFC 8414), the authorization code grant with PKCE, and either a client ID metadata document (CIMD) or dynamic
@@ -295,7 +296,7 @@ gets it.
 - CORS `expose_headers` gains `WWW-Authenticate` and `Mcp-Protocol-Version`, so a browser-based MCP client can read the
   sign-in challenge and the negotiated version. Allowed origins stay `*` without credentials, as before.
 - Settings (all defaulted, so the fast suite imports): `MCP_ENABLED`, `MCP_PUBLIC_URL`, `MCP_SIGNING_KEY` (secret,
-  `repr=False`; a validator demands a P-256 PEM and an https or loopback origin only when enabled), `MCP_EVENTS_URL`,
+  `repr=False`; a validator demands a P-256 PEM and an https or loopback origin only when enabled), `MCP_EVENTS_URL` (since D22 `MCP_RELAY_URL`),
   `MCP_ACCESS_TOKEN_MINUTES`, `MCP_REFRESH_TOKEN_DAYS`, `MCP_RATE_LIMIT_PER_MINUTE`, `OAUTH_RATE_LIMIT_PER_MINUTE`;
   round 2: `MCP_SIGNING_KEY_PREVIOUS` (secret, `repr=False`, verify only) and `MCP_REFRESH_REUSE_GRACE_SECONDS` (D15).
 
@@ -478,7 +479,7 @@ and 300 pending requests. Now:
 - **B: require a registration to be used within minutes.** Rejected: the sweep already forgets unused ones daily, and
   a shorter window would break a person who takes a while at the consent page.
 
-### D19 — The Events MCP has no default observer; this server hands out the House view
+### D19 — The Events MCP (now the Relay MCP, D22) has no default observer; this server hands out the House view
 
 Decided 2026-12-03 by the operator: the relay was built House-unaware and stays so. The Events MCP drops its
 `MCP_DEFAULT_OBSERVER`; every read there names its lens (the `/mcp/<npub>` URL, an `observer:` token, or
@@ -537,7 +538,7 @@ page, and the [schema](https://github.com/modelcontextprotocol/modelcontextproto
   `io.modelcontextprotocol/serverInfo` (basic § `_meta`, § ResultType).
 - `server/discover` MUST be implemented: `supportedVersions`, `capabilities`, `instructions`, `ttlMs`, `cacheScope`.
   The `instructions` that `initialize` used to carry live here now (`DiscoverResult.instructions`), so this is where
-  the person's and the House's Events MCP URLs reach a 2026-07-28 client (D19).
+  the person's and the House's Relay MCP URLs reach a 2026-07-28 client (D19, D22).
 - `ping` is removed (and `initialize` doesn't exist for a modern request); a method the server doesn't have is HTTP
   **404** with `-32601` (Streamable HTTP § Protocol Version Header), so a client can tell it from a legacy server's 404.
 - POSTs carry `MCP-Protocol-Version` (matching the `_meta` version), `Mcp-Method` and, for `tools/call`, `Mcp-Name`
@@ -566,7 +567,7 @@ page, and the [schema](https://github.com/modelcontextprotocol/modelcontextproto
   client reads that code as "a modern server: retry with a supported version".
 - `supportedVersions` and `-32022`'s `supported` list all four versions, newest first.
 - **`cacheScope: "private"`, `ttlMs` one hour, for both `server/discover` and `tools/list`.** The instructions name the
-  person's npub and Events URL, and the graph tools' descriptions their Events URL, so neither answer is the same for
+  person's npub and Relay MCP URL, and the graph tools' descriptions their Relay MCP URL, so neither answer is the same for
   everyone ("public" would let a shared cache hand one person's to another). Both change only with a deploy; a client
   that meets a tool it doesn't know re-fetches early.
 - Capabilities stay `{"tools": {"listChanged": false}}` in both eras; nothing here is pushed, so no
@@ -614,6 +615,17 @@ resource's `scopes_supported`: it isn't (`["brainstorm"]`). A `scope` in the 401
 (`versionNegotiation: { mode: { pin: '2026-07-28' } }` or `'auto'`), as does the Python SDK `mcp` 2.3.0;
 `@modelcontextprotocol/sdk` 1.32.2 does not (its newest is 2025-11-25). `scripts/mcp_sdk_check/` now signs in with
 both TypeScript SDKs in turn (story, Checks, Round 5).
+
+### D22 — The Events MCP is renamed the Relay MCP (round 6)
+
+Decided 2026-12-04 by the user. The MCP in vespa-relay is the **Relay MCP** from now on; its tools keep their names
+(`events_search`, `events_count`), so this server still points an `events_*` call there. Here: every "Events MCP" in
+the instructions, the tool descriptions and the docs that describe the present; the setting `MCP_EVENTS_URL` becomes
+`MCP_RELAY_URL` (`settings.mcp_relay_url`), the name brainstorm-k8s already sets (`server.env.mcpRelayUrl`), with no
+alias for the old one: nothing with it was merged or deployed; `ToolContext.events_url`/`house_events_url` and
+`events_url_for` become `relay_url`/`house_relay_url` and `relay_url_for`. The instructions say "the Brainstorm Relay
+MCP at <url>" where they said "Brainstorm events at <url>". What reads as a record (round 5's note that nothing was
+renamed, D19's decision, the story's earlier Checks) keeps the old name.
 
 ## Consequences
 

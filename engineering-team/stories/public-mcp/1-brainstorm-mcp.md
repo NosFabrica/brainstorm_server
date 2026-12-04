@@ -95,7 +95,7 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       without `aud` (which only the `typ: at+jwt` refusal stops; round 3).
 - [x] **AC10 — the MCP.** `POST /mcp` without a live token is a 401 with
       `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`.
-      `initialize` negotiates among the three versions and names the person's npub and Events URL in the contract's
+      `initialize` negotiates among the three versions and names the person's npub and Relay MCP URL in the contract's
       words; `ping`, `tools/list`, `tools/call`; notifications 202; batches, bad JSON and bad messages are JSON-RPC
       errors; GET/DELETE 405. CORS exposes `WWW-Authenticate` and `Mcp-Protocol-Version`. (Round 5: an unknown
       version header is `-32022` with the supported versions, still a 400; AC23.)
@@ -166,7 +166,7 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
 - [x] **AC23 — MCP 2026-07-28, dual-era** (round 5, ADR D21). A request whose `MCP-Protocol-Version` header names
       2026-07-28, or whose `_meta` names a non-2025 version, is served statelessly as 2026-07-28 with no
       `initialize`: `server/discover` (all four `supportedVersions`, newest first; the capabilities; the instructions
-      naming the person's npub, their Events URL and the House's; `ttlMs`, `cacheScope: "private"`), `tools/list`
+      naming the person's npub, their Relay MCP URL and the House's; `ttlMs`, `cacheScope: "private"`), `tools/list`
       (the tools in a fixed order, `ttlMs`, `cacheScope: "private"`), `tools/call`; every result carries
       `resultType: "complete"` and `_meta` `serverInfo`. Missing `_meta` version or `clientCapabilities` is 400
       `-32602`; an unsupported version 400 `-32022` with `data.supported` and `data.requested`; a version header,
@@ -440,12 +440,12 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_an_mcp_access_token_cannot_decide`; V `test_an_hs256_at_jwt_without_aud_is_never_a_session` (3),
   `test_the_same_token_without_the_at_jwt_header_is_a_session`
 - AC10 → O `test_no_token_is_a_401_naming_the_resource_metadata`, `test_cors_exposes_the_sign_in_challenge_and_protocol_version`;
-  P `test_initialize_negotiates_the_version` (5), `test_the_instructions_name_the_person_and_their_events_url`, `test_the_instructions_hand_out_the_house_view_the_relay_doesnt_know` (D19), `test_ping`,
+  P `test_initialize_negotiates_the_version` (5), `test_the_instructions_name_the_person_and_their_relay_url`, `test_the_instructions_hand_out_the_house_view_the_relay_doesnt_know` (D19), `test_ping`,
   `test_notifications_and_responses_get_202_and_no_body`, `test_protocol_faults_are_json_rpc_errors` (5),
   `test_a_body_that_is_not_json_is_a_parse_error`, `test_an_unknown_method_is_method_not_found`,
   `test_an_unsupported_protocol_version_header_is_refused`, `test_a_body_over_the_limit_is_413`, `test_get_and_delete_are_405`
 - AC11 → P `test_tools_list_is_the_v1_set_each_annotated_and_closed`, `test_no_tool_reaches_what_is_never_an_mcp_tool`,
-  `test_arguments_are_checked_against_the_tools_own_schema` (12), `test_an_events_tool_asked_here_points_to_brainstorm_events`,
+  `test_arguments_are_checked_against_the_tools_own_schema` (12), `test_an_events_tool_asked_here_points_to_the_relay_mcp`,
   `test_an_unknown_tool_lists_the_tools`, `test_tools_call_without_a_name_is_invalid_params`; T (all 24)
 - AC12 → P `test_over_the_limit_a_call_is_told_how_long_to_wait`, `test_the_limit_is_per_person_not_per_grant`;
   O `test_a_grant_refreshing_in_a_loop_is_held_back_on_its_own`; H `test_registration_is_limited_per_ip_per_hour`

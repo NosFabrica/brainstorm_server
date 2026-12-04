@@ -9,7 +9,7 @@ from app.routers.mcp.tools import TOOLS
 from app.utils.observer import default_observer_pubkey
 from tests.mcp_harness import connect, install, mcp
 
-EVENTS = "https://search.brainstorm.world/mcp"
+RELAY = "https://search.brainstorm.world/mcp"
 V1_TOOLS = {
     "brainstorm_trust",
     "brainstorm_profile",
@@ -62,25 +62,25 @@ def test_initialize_negotiates_the_version(client, token, asked, answered):
     assert result["capabilities"] == {"tools": {"listChanged": False}}
 
 
-def test_the_instructions_name_the_person_and_their_events_url(client, token, caller):
+def test_the_instructions_name_the_person_and_their_relay_url(client, token, caller):
     result = mcp(client, token, rpc("initialize", {})).json()["result"]
     npub = npub_of(caller.pubkey)
     assert result["instructions"].startswith(
         "People, trust and your Brainstorm account, as the signed-in person "
         f"({npub}). To search, count or export nostr events ranked through you, "
-        f"use Brainstorm events at {EVENTS}/{npub}; if it isn't connected, tell "
-        "the person to add that URL."
+        f"use the Brainstorm Relay MCP at {RELAY}/{npub}; if it isn't connected, "
+        "tell the person to add that URL."
     )
 
 
 def test_the_instructions_hand_out_the_house_view_the_relay_doesnt_know(client, token):
-    # The Events MCP has no default observer: this server, which knows the House,
+    # The Relay MCP has no default observer: this server, which knows the House,
     # names its URL, so an agent can read Brainstorm's view without a key of its own.
     result = mcp(client, token, rpc("initialize", {})).json()["result"]
     house = npub_of(default_observer_pubkey())
     assert (
         "For Brainstorm's own view instead (the House's web of trust), use "
-        f"{EVENTS}/{house}." in result["instructions"]
+        f"{RELAY}/{house}." in result["instructions"]
     )
     assert "it has no default." in result["instructions"]
 
@@ -172,7 +172,7 @@ def test_tools_list_is_the_v1_set_each_annotated_and_closed(client, token, calle
         assert annotations["destructiveHint"] is False
         assert annotations["readOnlyHint"] is (tool["name"] != "my_preset")
         if tool["name"].startswith("brainstorm_"):
-            assert f"{EVENTS}/{npub_of(caller.pubkey)}" in tool["description"]
+            assert f"{RELAY}/{npub_of(caller.pubkey)}" in tool["description"]
 
 
 def test_no_tool_reaches_what_is_never_an_mcp_tool():
@@ -221,10 +221,10 @@ def test_arguments_are_checked_against_the_tools_own_schema(
     assert says in result["content"][0]["text"]
 
 
-def test_an_events_tool_asked_here_points_to_brainstorm_events(client, token, caller):
+def test_an_events_tool_asked_here_points_to_the_relay_mcp(client, token, caller):
     result = _call(client, token, "events_search", {"query": "x"})["result"]
     assert result["isError"] is True
-    assert f"{EVENTS}/{npub_of(caller.pubkey)}" in result["content"][0]["text"]
+    assert f"{RELAY}/{npub_of(caller.pubkey)}" in result["content"][0]["text"]
 
 
 def test_an_unknown_tool_lists_the_tools(client, token):

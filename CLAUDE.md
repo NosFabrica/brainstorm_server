@@ -46,7 +46,7 @@ answers `structuredContent` to its `outputSchema` (ADR public-mcp/0001 D21). Sig
 and the person ends one from Brainstorm-UI's Connected apps (`GET`/`DELETE /oauth/grants`). Native apps connect with
 their own scheme (`cursor://…`), PKCE mandatory. Key rotation: `MCP_SIGNING_KEY_PREVIOUS` verifies the old key's
 tokens until removed. `scripts/mcp_sdk_check/` signs in with the official MCP TypeScript SDK against a running server.
-Event search is not here: it is the Events MCP in vespa-relay (`https://search.brainstorm.world/mcp`).
+Event search is not here: it is the Relay MCP in vespa-relay (`https://search.brainstorm.world/mcp`).
 
 ## Directory map
 

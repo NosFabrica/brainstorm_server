@@ -19,7 +19,7 @@ from app.utils.observer import default_observer_pubkey
 from tests.mcp_harness import connect, install, mcp
 
 MODERN = "2026-07-28"
-EVENTS = "https://search.brainstorm.world/mcp"
+RELAY = "https://search.brainstorm.world/mcp"
 META = {
     "io.modelcontextprotocol/protocolVersion": MODERN,
     "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
@@ -85,12 +85,12 @@ def test_server_discover_says_versions_capabilities_and_the_instructions(
     assert result["supportedVersions"][0] == MODERN
     assert result["capabilities"] == {"tools": {"listChanged": False}}
     # What initialize gave a 2025 client reaches a modern one here: the
-    # person's npub, their Events URL and the House's.
+    # person's npub, their Relay MCP URL and the House's.
     npub = npub_of(caller.pubkey)
     house = npub_of(default_observer_pubkey())
     assert f"({npub})" in result["instructions"]
-    assert f"{EVENTS}/{npub}" in result["instructions"]
-    assert f"{EVENTS}/{house}" in result["instructions"]
+    assert f"{RELAY}/{npub}" in result["instructions"]
+    assert f"{RELAY}/{house}" in result["instructions"]
     assert result["ttlMs"] >= 0 and result["cacheScope"] == "private"
 
 
@@ -100,12 +100,12 @@ def test_tools_list_without_initialize(client, token, caller):
     assert [tool["name"] for tool in result["tools"]] == [tool.name for tool in t.TOOLS]
     again = modern(client, token, "tools/list").json()["result"]
     assert again["tools"] == result["tools"]
-    # The descriptions name the person's Events URL: never a "public" answer.
+    # The descriptions name the person's Relay MCP URL: never a "public" answer.
     assert result["cacheScope"] == "private" and result["ttlMs"] >= 0
     for tool in result["tools"]:
         assert tool["outputSchema"]["type"] == "object"
         if tool["name"].startswith("brainstorm_"):
-            assert f"{EVENTS}/{npub_of(caller.pubkey)}" in tool["description"]
+            assert f"{RELAY}/{npub_of(caller.pubkey)}" in tool["description"]
 
 
 def test_tools_call_answers_structured_content(client, token, monkeypatch):

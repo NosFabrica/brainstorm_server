@@ -7,9 +7,10 @@ Brainstorm's functions become available to anyone's AI agent through two MCPs, s
 
 ## The split: by workload
 
-There are two MCPs, split by the kind of work they do:
+There are two MCPs, split by the kind of work they do. (The one in vespa-relay was the "Events MCP" until 2026-12-04,
+when it was renamed the **Relay MCP**; its tools keep their names, `events_search` and `events_count`.)
 
-| | Events MCP | Brainstorm MCP |
+| | Relay MCP | Brainstorm MCP |
 |---|---|---|
 | Runs in | **vespa-relay**, on its own instance | **brainstorm_server**, as one thin router |
 | What | Nostr events: search, count and export, up to 20,000 a query | People, trust and your account |
@@ -19,20 +20,20 @@ There are two MCPs, split by the kind of work they do:
 | Address | `https://search.brainstorm.world/mcp` and `/mcp/npub1…` | `https://mcp.brainstorm.world` (staging: `mcp-staging.brainstorm.world`) |
 | Cluster | brainstormk2, beside the relay | brainstormk1, beside the server |
 
-The two MCPs never call each other, and no capability appears in both. The Events MCP is on the search relay's own host, not under `mcp.brainstorm.world`, because the relay and the server run on different clusters: one host can't route to both without a cross-cluster hop.
+The two MCPs never call each other, and no capability appears in both. The Relay MCP is on the search relay's own host, not under `mcp.brainstorm.world`, because the relay and the server run on different clusters: one host can't route to both without a cross-cluster hop.
 
 ## How an agent knows which to use
 
-- **One rule.** Events, posts, notes, lists, labels, or many of them go to Events. People, trust, connections, or your Brainstorm account go to Brainstorm.
-- **Names.** The servers are "Brainstorm events" (`brainstorm-events`) and "Brainstorm" (`brainstorm`). Event tools start `events_`. Graph tools start `brainstorm_`, and account tools start `my_`.
+- **One rule.** Events, posts, notes, lists, labels, or many of them go to the Relay MCP. People, trust, connections, or your Brainstorm account go to Brainstorm.
+- **Names.** The servers are the Relay MCP (its server name is vespa-relay's; it was `brainstorm-events`) and "Brainstorm" (`brainstorm`). Event tools start `events_`. Graph tools start `brainstorm_`, and account tools start `my_`.
 - **Instructions that point to each other.**
-  - Events: "Reads nostr events from Brainstorm's search relay, ranked through an npub's web of trust (this URL's npub, an `observer:` in the query, or Brainstorm's default view). For trust scores, followers, paths between people, alerts, or your own Brainstorm account, use the Brainstorm MCP at https://mcp.brainstorm.world (sign-in); if it isn't connected, tell the person to add it."
-  - Brainstorm: "People, trust and your Brainstorm account, as the signed-in person (<npub>). To search, count or export nostr events ranked through you, use Brainstorm events at https://search.brainstorm.world/mcp/<npub of the signed-in person>; if it isn't connected, tell the person to add that URL." It knows the signed-in npub, so it hands over the exact URL.
+  - Relay MCP: "Reads nostr events from Brainstorm's search relay, ranked through an npub's web of trust (this URL's npub, an `observer:` in the query, or Brainstorm's default view). For trust scores, followers, paths between people, alerts, or your own Brainstorm account, use the Brainstorm MCP at https://mcp.brainstorm.world (sign-in); if it isn't connected, tell the person to add it."
+  - Brainstorm: "People, trust and your Brainstorm account, as the signed-in person (<npub>). To search, count or export nostr events ranked through you, use the Brainstorm Relay MCP at https://search.brainstorm.world/mcp/<npub of the signed-in person>; if it isn't connected, tell the person to add that URL." It knows the signed-in npub, so it hands over the exact URL.
 - **Answers that redirect a wrong guess.** A call that belongs on the other server says where to go, and doesn't return an empty answer.
 - **The same identifiers on both.** npubs, event ids and `kind:pubkey:d` addresses are written the same way, so an agent can carry results from one to the other unchanged.
 - **People connect them, agents can't.** An instruction can only tell the person which URL to add.
 
-## Events MCP (vespa-relay)
+## Relay MCP (vespa-relay)
 
 **Settings.** Other people run vespa-relay, so nothing in it names Brainstorm, and it reuses the relay's own settings wherever one exists.
 
@@ -132,7 +133,7 @@ Graph answers rank through the signed-in person.
 - `sessions/revoke`, `/passkeyVault`, `/authChallenge`: security actions and the login itself;
 - everything under `/admin` and `/admin/billing`;
 - `/webhooks`;
-- ORE-05 `/search/pubkeys`: profile search is the Events MCP's.
+- ORE-05 `/search/pubkeys`: profile search is the Relay MCP's.
 
 **Limits.** The Redis limiter already there: `/mcp` per pubkey (`MCP_RATE_LIMIT_PER_MINUTE`, 60), `/oauth/*` per IP (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), refreshes per grant. After the security review (ADR D18): registration per IP per hour (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 10), metadata-document fetches per IP per minute (30), and a cap on unused registrations (`MCP_MAX_UNUSED_CLIENTS`, 50,000).
 
@@ -141,7 +142,7 @@ Graph answers rank through the signed-in person.
 1. **ADRs.**
    - vespa-relay: an MCP in the relay, behind a flag, on its own instance.
    - brainstorm_server: an OAuth authorization server and an MCP router. This trips the Light profile's triggers for an auth default, a migration and a cross-repo contract.
-2. **Events MCP.**
+2. **Relay MCP** (then called the Events MCP).
    - the settings and the endpoint;
    - the Kotlin compiler and its test cases generated from the JavaScript;
    - `events_search` with inline answers and the export link;

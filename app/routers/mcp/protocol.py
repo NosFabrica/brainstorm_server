@@ -82,8 +82,8 @@ META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 # answers (`ttlMs`). Both change only with a deploy; a client that meets an
 # unknown tool re-fetches early (server/utilities/caching).
 LIST_TTL_MS = 3_600_000
-# Both name the signed-in person (the instructions their npub and Events URL,
-# the graph tools' descriptions their Events URL), so neither is "public".
+# Both name the signed-in person (the instructions their npub and Relay MCP
+# URL, the graph tools' descriptions their Relay MCP URL), so neither is "public".
 LIST_CACHE_SCOPE = "private"
 
 
@@ -111,18 +111,18 @@ class ToolContext:
         return npub_of(self.caller.pubkey)
 
     @property
-    def events_url(self) -> str:
-        return events_url_for(self.caller.pubkey)
+    def relay_url(self) -> str:
+        return relay_url_for(self.caller.pubkey)
 
     @property
-    def house_events_url(self) -> str:
-        """Brainstorm's own view on the Events MCP. The relay knows no House: every
+    def house_relay_url(self) -> str:
+        """Brainstorm's own view on the Relay MCP. The relay knows no House: every
         read there names its lens, so this server, which does, hands it out."""
-        return events_url_for(default_observer_pubkey())
+        return relay_url_for(default_observer_pubkey())
 
 
-def events_url_for(pubkey: str) -> str:
-    return f"{settings.mcp_events_url.rstrip('/')}/{npub_of(pubkey)}"
+def relay_url_for(pubkey: str) -> str:
+    return f"{settings.mcp_relay_url.rstrip('/')}/{npub_of(pubkey)}"
 
 
 ToolRun = Callable[[dict[str, Any], ToolContext], Awaitable[Any]]
@@ -132,7 +132,7 @@ ToolRun = Callable[[dict[str, Any], ToolContext], Awaitable[Any]]
 class Tool:
     name: str
     title: str
-    # Gets the context so it can name the person's own Events URL.
+    # Gets the context so it can name the person's own Relay MCP URL.
     description: Callable[[ToolContext], str]
     input_schema: dict[str, Any]
     run: ToolRun
@@ -172,9 +172,9 @@ def instructions(ctx: ToolContext) -> str:
     return (
         f"People, trust and your Brainstorm account, as the signed-in person "
         f"({ctx.npub}). To search, count or export nostr events ranked through "
-        f"you, use Brainstorm events at {ctx.events_url}; if it isn't connected, "
-        "tell the person to add that URL. For Brainstorm's own view instead (the "
-        f"House's web of trust), use {ctx.house_events_url}. Every search there "
+        f"you, use the Brainstorm Relay MCP at {ctx.relay_url}; if it isn't "
+        "connected, tell the person to add that URL. For Brainstorm's own view "
+        f"instead (the House's web of trust), use {ctx.house_relay_url}. Every search there "
         "reads through the npub in its URL or an observer: in the query; it has no "
         "default.\n\n"
         "Graph answers (brainstorm_*) rank through the signed-in person's web of "
@@ -304,8 +304,8 @@ async def call_tool(
     if tool is None:
         if name.startswith("events_"):
             return text_result(
-                f"{name} is a tool of Brainstorm events, not this server: "
-                f"use Brainstorm events at {ctx.events_url} (add that URL if "
+                f"{name} is a tool of the Brainstorm Relay MCP, not this server: "
+                f"use the Brainstorm Relay MCP at {ctx.relay_url} (add that URL if "
                 "it isn't connected).",
                 is_error=True,
             )

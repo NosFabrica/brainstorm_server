@@ -118,10 +118,10 @@ def _rank(influence: float | None) -> int:
     return round((influence or 0.0) * 100)
 
 
-def _events_hint(ctx: ToolContext) -> str:
+def _relay_hint(ctx: ToolContext) -> str:
     return (
-        f" Events (notes, posts, lists, search): use Brainstorm events at "
-        f"{ctx.events_url}."
+        f" Events (notes, posts, lists, search): use the Brainstorm Relay MCP at "
+        f"{ctx.relay_url}."
     )
 
 
@@ -565,7 +565,7 @@ TOOLS: list[Tool] = [
             "How much the signed-in person's web of trust trusts each of these "
             "people: influence (0..1), rank (0..100), verified (above their "
             "preset's line), flagged (reported by people they trust), and "
-            "whether the key is marked compromised." + _events_hint(ctx)
+            "whether the key is marked compromised." + _relay_hint(ctx)
         ),
         input_schema=_schema({"pubkeys": _pubkey_list_schema()}, ["pubkeys"]),
         output_schema=out.TRUST,
@@ -578,7 +578,7 @@ TOOLS: list[Tool] = [
             "One person's standing in the signed-in person's web of trust: rank, "
             "tier, whether they are flagged, follower/muter/reporter counts with "
             "how many are verified, and compromised-key status. Leave pubkey out "
-            "for the signed-in person." + _events_hint(ctx)
+            "for the signed-in person." + _relay_hint(ctx)
         ),
         input_schema=_schema({"pubkey": PUBKEY_SCHEMA}),
         output_schema=out.PROFILE,
@@ -591,7 +591,7 @@ TOOLS: list[Tool] = [
             "A page of one person's connections of one kind, most trusted first "
             "by the signed-in person's ranking: who follows, mutes or reports "
             "them, whom they follow, mute or report, or the flagged ones. Pass "
-            "next_cursor back as cursor for the next page." + _events_hint(ctx)
+            "next_cursor back as cursor for the next page." + _relay_hint(ctx)
         ),
         input_schema=_schema(
             {
@@ -621,7 +621,7 @@ TOOLS: list[Tool] = [
             "are reachable, in how many hops, how many shortest paths there are, "
             "one example path and the people on each hop. from defaults to the "
             "signed-in person. only_hops answers faster with just the hop count."
-            + _events_hint(ctx)
+            + _relay_hint(ctx)
         ),
         input_schema=_schema(
             {
@@ -646,7 +646,7 @@ TOOLS: list[Tool] = [
         description=lambda ctx: (
             "People in the signed-in person's network who carry more verified "
             "reports than their reach justifies: those they follow directly, and "
-            "those their trusted network vouches for." + _events_hint(ctx)
+            "those their trusted network vouches for." + _relay_hint(ctx)
         ),
         input_schema=_schema(
             {
@@ -667,8 +667,8 @@ TOOLS: list[Tool] = [
         description=lambda ctx: (
             "Sellers of nostr product listings (kind 30402) whom the signed-in "
             "person's web of trust trusts, most trusted first, optionally on a "
-            "topic. For the listings themselves, search Brainstorm events at "
-            f"{ctx.events_url}."
+            "topic. For the listings themselves, search the Brainstorm Relay MCP at "
+            f"{ctx.relay_url}."
         ),
         input_schema=_schema(
             {

@@ -227,8 +227,8 @@ class Settings(BaseSettings):
     # old key keep working until they expire. Remove it after
     # MCP_ACCESS_TOKEN_MINUTES. Optional; a secret.
     mcp_signing_key_previous: str = Field(default="", repr=False)
-    # The Events MCP, named in this MCP's instructions with the person's npub.
-    mcp_events_url: str = Field(default="https://search.brainstorm.world/mcp")
+    # The Relay MCP, named in this MCP's instructions with the person's npub.
+    mcp_relay_url: str = Field(default="https://search.brainstorm.world/mcp")
     mcp_access_token_minutes: int = Field(default=60, gt=0)
     # A refresh token unused this long ends its grant (sliding: each refresh renews it).
     mcp_refresh_token_days: int = Field(default=30, gt=0)
