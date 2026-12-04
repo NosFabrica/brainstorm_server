@@ -297,12 +297,16 @@ class Settings(BaseSettings):
             raise ValueError(
                 "MCP_ENABLED needs MCP_SIGNING_KEY ('hs512:' + base64url of 64 bytes)"
             )
+        session_key = self.auth_secret_key.encode("utf-8")
         signer = signing_key(self.mcp_signing_key)
-        if signer.sign_key == self.auth_secret_key.encode("utf-8"):
+        if signer.verify_key == session_key:
             # D4: the MCP's key is never the sessions'.
             raise ValueError("MCP_SIGNING_KEY must not be AUTH_SECRET_KEY")
         if self.mcp_signing_key_previous.strip():
-            previous_key(self.mcp_signing_key_previous)
+            # Nor the key it replaced: PREVIOUS verifies tokens, so a session
+            # key there would let whoever holds AUTH_SECRET_KEY mint them.
+            if previous_key(self.mcp_signing_key_previous).verify_key == session_key:
+                raise ValueError("MCP_SIGNING_KEY_PREVIOUS must not be AUTH_SECRET_KEY")
         return self
 
     @property

@@ -695,6 +695,16 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   R `test_every_token_names_its_key_by_rfc7638_thumbprint`, `test_a_rotated_key_keeps_old_tokens_while_previous_is_set`,
   `test_an_unknown_missing_or_mismatched_kid_is_refused`, `test_settings_check_the_previous_key_when_on`; V
   `test_an_hs256_at_jwt_without_aud_is_never_a_session` (unchanged, still green); S (all three key stages)
+
+**Round 9 audit (2026-12-04).** An audit of this round's PR found four minor issues, all fixed:
+the PREVIOUS key is now refused when it is the session key too
+(`test_the_previous_key_is_never_the_session_secret_either`); `signing_key`/`previous_key` are cached
+by value, not rebuilt per request (about 4 µs, plus 11 µs for a legacy PEM previous key;
+`test_a_key_is_built_once_per_setting_value`); minting with the legacy P-256 key repeats the
+warning at most hourly, so a rotation never done stays in the logs
+(`test_signing_with_the_legacy_key_warns_again_at_most_hourly`); and brainstorm-k8s's seal script
+accepts any secret of 64 bytes or more, as this server does. Gate after the fixes: 2960 passed.
+
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's

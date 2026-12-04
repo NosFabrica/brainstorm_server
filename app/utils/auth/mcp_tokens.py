@@ -21,14 +21,30 @@ This module only signs and checks the token; whether its grant is still live is
 """
 
 import secrets
+import time
 from dataclasses import dataclass
 from datetime import timedelta
 
 import jwt
 
 from app.core.config import settings
-from app.utils.auth.mcp_keys import HS512, TokenKey, previous_key, signing_key
+from app.core.loggr import loggr
+from app.utils.auth.mcp_keys import (
+    ES256,
+    HS512,
+    LEGACY_SIGNING_KEY_WARNING,
+    TokenKey,
+    previous_key,
+    signing_key,
+)
 from app.utils.datetimes import utc_now
+
+logger = loggr.get_logger(__name__)
+
+# While MCP_SIGNING_KEY is still the legacy P-256 PEM, minting says so at most
+# this often, so a rotation never done stays in the logs, not only at startup.
+LEGACY_WARNING_INTERVAL_SECONDS = 3600
+_last_legacy_warning = 0.0
 
 ACCESS_TOKEN_TYP = "at+jwt"
 ALGORITHM = HS512
@@ -73,6 +89,8 @@ def mint_access_token(
     """A signed access token and its lifetime in seconds."""
     lifetime = settings.mcp_access_token_minutes * 60
     signer = _signing()
+    if signer.algorithm == ES256:
+        _warn_legacy_signing()
     issued_at = utc_now().replace(microsecond=0)
     token = jwt.encode(
         payload={
@@ -92,6 +110,16 @@ def mint_access_token(
         headers={"typ": ACCESS_TOKEN_TYP, "kid": signer.kid},
     )
     return token, lifetime
+
+
+def _warn_legacy_signing() -> None:
+    """The startup warning again, at most once an hour while tokens are still
+    signed with the legacy P-256 key (ADR public-mcp/0001 D26)."""
+    global _last_legacy_warning
+    now = time.monotonic()
+    if now - _last_legacy_warning >= LEGACY_WARNING_INTERVAL_SECONDS:
+        _last_legacy_warning = now
+        logger.warning(LEGACY_SIGNING_KEY_WARNING)
 
 
 def is_access_token_shaped(token: str) -> bool:

@@ -278,3 +278,61 @@ def test_a_rotation_from_one_hs512_secret_to_the_next(client, h, monkeypatch):
     assert mcp(client, tokens["access_token"], _ping()).status_code == 200
     monkeypatch.setattr(settings, "mcp_signing_key_previous", "")
     assert mcp(client, tokens["access_token"], _ping()).status_code == 401
+
+
+def test_the_previous_key_is_never_the_session_secret_either():
+    # MCP_SIGNING_KEY_PREVIOUS verifies tokens: a session secret there would let
+    # whoever holds AUTH_SECRET_KEY mint them (D4's rejected option B).
+    raw = settings.auth_secret_key.encode("utf-8").ljust(64, b"x")
+    with pytest.raises(
+        ValueError, match="MCP_SIGNING_KEY_PREVIOUS must not be AUTH_SECRET_KEY"
+    ):
+        Settings(
+            mcp_enabled=True,
+            mcp_signing_key=_hs512(),
+            mcp_signing_key_previous=_hs512(raw),
+            auth_secret_key=raw.decode("latin-1"),
+        )
+    # A previous key of its own is fine.
+    Settings(
+        mcp_enabled=True, mcp_signing_key=_hs512(), mcp_signing_key_previous=_hs512()
+    )
+
+
+def test_a_key_is_built_once_per_setting_value():
+    # Every token check and mint asks for the keys; their thumbprints (and the
+    # legacy PEM's public half) are worked out once per value, not per request.
+    secret, pem = _hs512(), _p256()[1]
+    assert signing_key(secret) is signing_key(secret)
+    assert previous_key(pem) is previous_key(pem)
+    assert signing_key(_hs512()).kid != signing_key(secret).kid
+
+
+def test_signing_with_the_legacy_key_warns_again_at_most_hourly(monkeypatch, caplog):
+    import app.utils.auth.mcp_tokens as tokens
+
+    monkeypatch.setattr(settings, "mcp_signing_key", _p256()[1])
+    monkeypatch.setattr(settings, "mcp_signing_key_previous", "")
+    clock = [10_000.0]
+    monkeypatch.setattr(tokens.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tokens, "_last_legacy_warning", 0.0)
+    warned = lambda: sum(
+        LEGACY_SIGNING_KEY_WARNING in r.getMessage() for r in caplog.records
+    )  # noqa: E731
+    with caplog.at_level("WARNING"):
+        _mint()
+        _mint()
+        assert warned() == 1
+        clock[0] += tokens.LEGACY_WARNING_INTERVAL_SECONDS - 1
+        _mint()
+        assert warned() == 1
+        clock[0] += 1
+        _mint()
+        assert warned() == 2
+    # An hs512 key never warns.
+    monkeypatch.setattr(settings, "mcp_signing_key", _hs512())
+    caplog.clear()
+    clock[0] += 10 * tokens.LEGACY_WARNING_INTERVAL_SECONDS
+    with caplog.at_level("WARNING"):
+        _mint()
+    assert warned() == 0

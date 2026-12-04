@@ -15,6 +15,9 @@ signs.
 
 A key's `kid` is its RFC 7638 thumbprint: of the `oct` JWK for a secret, of the
 EC public JWK for the legacy PEM. No error ever carries a key's value.
+`signing_key` and `previous_key` are cached by the setting's value: every token
+check and mint asks for them, and a key's thumbprint (and, for the PEM, its
+public half) is the same each time. A test that swaps the setting gets its key.
 """
 
 import base64
@@ -171,6 +174,7 @@ def legacy_es256_key(pem: str, *, signs: bool, name: str) -> TokenKey:
     )
 
 
+@functools.lru_cache(maxsize=8)
 def signing_key(value: str) -> TokenKey:
     """MCP_SIGNING_KEY as the key that signs: an `hs512:` secret (HS512), or,
     deprecated until the rotation, the legacy P-256 PEM (ES256, as before)."""
@@ -179,6 +183,7 @@ def signing_key(value: str) -> TokenKey:
     return hs512_key(load_hs512_secret(value), signs=True)
 
 
+@functools.lru_cache(maxsize=8)
 def previous_key(value: str) -> TokenKey:
     """MCP_SIGNING_KEY_PREVIOUS as a verify-only key: a previous hs512 secret,
     or the legacy P-256 PEM (ES256). It never signs."""
