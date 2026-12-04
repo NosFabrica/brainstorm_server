@@ -262,16 +262,15 @@ def snapshot_redis(monkeypatch) -> _SnapshotRedis:
 
 
 @pytest.fixture
-def fake_flash():
+def fake_flash(monkeypatch):
     """The fake Flash under the real client, empty."""
-    import httpx
-
     from app.core import flash, flash_fake
+    from app.core.config import settings
 
     flash_fake.clear()
-    flash._client = httpx.AsyncClient(transport=flash_fake.transport())
+    monkeypatch.setattr(settings, "flash_mock_enabled", True)
+    monkeypatch.setattr(flash, "_client", None)
     yield flash_fake
-    flash._client = None
     flash_fake.clear()
 
 

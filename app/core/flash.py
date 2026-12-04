@@ -31,7 +31,6 @@ from urllib.parse import quote
 
 import httpx
 
-from app.core import flash_fake
 from app.core.config import settings
 from app.core.loggr import loggr
 
@@ -55,9 +54,14 @@ _RETRYABLE = (
 def _get_client() -> httpx.AsyncClient:
     global _client
     if _client is None:
+        transport = None
+        if settings.flash_mock_enabled:
+            from app.core import flash_fake
+
+            transport = flash_fake.transport()
         _client = httpx.AsyncClient(
             timeout=httpx.Timeout(settings.flash_http_timeout_seconds),
-            transport=flash_fake.transport() if settings.flash_mock_enabled else None,
+            transport=transport,
         )
     return _client
 

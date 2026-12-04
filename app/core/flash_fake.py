@@ -2,6 +2,8 @@
 
 Proves our pipeline against what we believe Flash sends, not that the belief is
 right. Imports nothing from `flash.py`, which imports this.
+
+A request it has no route for answers 404, as an HTTP API does.
 """
 
 import json
@@ -22,6 +24,7 @@ _ROW_DEFAULTS: dict = {
     "subscriberId": None,
     "serviceId": "",
     "planId": "",
+    "paymentType": None,
     "pricingSnapshot": None,
     "dunningPolicy": {
         "maxAttempts": 3,
@@ -41,16 +44,19 @@ _ROW_DEFAULTS: dict = {
     "anchorDate": None,
     "trialEndDate": None,
     "cancelEffectiveDate": None,
+    "canceledAt": None,
+    "cancelReason": None,
     "dunningAttempts": 0,
+    "firstFailedAt": None,
     "portalUrl": None,
+    "createdAt": None,
+    "updatedAt": None,
 }
+
+SUBSCRIPTION_FIELDS = frozenset({"id", *_ROW_DEFAULTS})
 
 _subscriptions: dict[str, dict] = {}
 _plans: dict[tuple[str, str], dict] = {}
-
-
-class UnroutedFlashRequest(Exception):
-    """Raised, not answered: a 404 means "absent" to the client."""
 
 
 def set_subscription(fields: dict) -> None:
@@ -80,25 +86,26 @@ def transport() -> httpx.MockTransport:
 
 def _handle(request: httpx.Request) -> httpx.Response:
     path = request.url.raw_path.decode().partition("?")[0]
-    route = (request.method, *map(unquote, path.removeprefix(_API).split("/")))
-    if path.startswith(_API):
-        match route:
-            case ("GET", "subscriptions"):
-                return _list_by_ref(request.url.params.get("ref"))
-            case ("GET", "subscriptions", subscription_id):
-                return _on_subscription(subscription_id, _subscription_body)
-            case ("POST", "subscriptions", subscription_id, "cancel"):
-                return _on_subscription(subscription_id, _cancel)
-            case ("PATCH", "subscriptions", subscription_id):
-                body = json.loads(request.content)
-                return _on_subscription(
-                    subscription_id, lambda found: _set_status(found, body)
-                )
-            case ("GET", "services"):
-                return _ok(services=_services())
-            case ("GET", "services", service_id):
-                return _read_service(service_id)
-    raise UnroutedFlashRequest(f"{request.method} {path}")
+    if not path.startswith(_API):
+        return _error(404, "Not found")
+    segments = map(unquote, path.removeprefix(_API).split("/"))
+    match (request.method, *segments):
+        case ("GET", "subscriptions"):
+            return _list_by_ref(request.url.params.get("ref"))
+        case ("GET", "subscriptions", subscription_id):
+            return _on_subscription(subscription_id, _subscription_body)
+        case ("POST", "subscriptions", subscription_id, "cancel"):
+            return _on_subscription(subscription_id, _cancel)
+        case ("PATCH", "subscriptions", subscription_id):
+            body = json.loads(request.content)
+            return _on_subscription(
+                subscription_id, lambda found: _set_status(found, body)
+            )
+        case ("GET", "services"):
+            return _ok(services=_services())
+        case ("GET", "services", service_id):
+            return _read_service(service_id)
+    return _error(404, "Not found")
 
 
 def _ok(**body: object) -> httpx.Response:
@@ -110,7 +117,8 @@ def _error(status: int, message: str) -> httpx.Response:
 
 
 def _list_by_ref(ref: str | None) -> httpx.Response:
-    return _ok(subscriptions=[r for r in _subscriptions.values() if r["ref"] == ref])
+    rows = [r for r in _subscriptions.values() if ref is None or r["ref"] == ref]
+    return _ok(subscriptions=rows)
 
 
 def _on_subscription(
@@ -149,7 +157,9 @@ def _cancel(found: dict) -> httpx.Response:
     if isinstance(policy, dict) and policy.get("mode") == "immediate":
         found.update(status="canceled", nextBillingDate=None)
     else:
-        found["cancelEffectiveDate"] = found["currentPeriodEnd"]
+        found["cancelEffectiveDate"] = (
+            found["cancelEffectiveDate"] or found["currentPeriodEnd"]
+        )
     return _ok(subscription=found)
 
 
