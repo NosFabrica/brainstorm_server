@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.loggr import loggr
-from app.routers.mcp.metadata import SERVER_CARD_MEDIA_TYPE, server_card
+from app.routers.mcp.metadata import MCP_PATH, SERVER_CARD_MEDIA_TYPE, server_card
 from app.routers.mcp.protocol import (
     DEFAULT_PROTOCOL_VERSION,
     INVALID_REQUEST,
@@ -62,7 +62,10 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 
 def resource_metadata_url() -> str:
-    return f"{settings.mcp_public_url}/.well-known/oauth-protected-resource"
+    """The protected-resource metadata of the endpoint clients connect to,
+    `<base>/mcp`: the well-known URL built from it (RFC 9728 § 3.1), whose
+    `resource` is that endpoint (§ 3.3; ADR D25)."""
+    return f"{settings.mcp_public_url}/.well-known/oauth-protected-resource{MCP_PATH}"
 
 
 def unauthorized(token_given: bool) -> JSONResponse:

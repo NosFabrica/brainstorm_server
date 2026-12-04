@@ -46,6 +46,16 @@ def server_info(version: str) -> dict[str, Any]:
     return SERVER_INFO_DESCRIBED if version >= DESCRIBED_SINCE else SERVER_INFO
 
 
+# The MCP endpoint, always MCP_PUBLIC_URL + /mcp (ADR D25): the URL clients
+# connect to, the protected resource they meet in the 401's metadata, the card's
+# remote. The bare origin stays an accepted resource indicator (D12).
+MCP_PATH = "/mcp"
+
+
+def endpoint_url(public_url: str) -> str:
+    return f"{public_url.rstrip('/')}{MCP_PATH}"
+
+
 # --- the server card (MCP server-card extension, SEP-2127; ADR D23) -----------
 
 SERVER_CARD_SCHEMA = (
@@ -57,7 +67,8 @@ SERVER_CARD_MEDIA_TYPE = "application/mcp-server-card+json"
 def server_card(public_url: str, protocol_versions: list[str]) -> dict[str, Any]:
     """The card for the deployment at `public_url` (MCP_PUBLIC_URL: staging's
     names staging): the registry entry's identity, and one remote, this
-    endpoint, with the versions it speaks. No tools or capabilities: a card
+    deployment's endpoint (`<public_url>/mcp`), with the versions it
+    speaks. No tools or capabilities: a card
     lists none (they are listed at runtime)."""
     card: dict[str, Any] = {"$schema": SERVER_CARD_SCHEMA}
     for key in (
@@ -73,7 +84,7 @@ def server_card(public_url: str, protocol_versions: list[str]) -> dict[str, Any]
     card["remotes"] = [
         {
             "type": "streamable-http",
-            "url": public_url,
+            "url": endpoint_url(public_url),
             "supportedProtocolVersions": protocol_versions,
         }
     ]

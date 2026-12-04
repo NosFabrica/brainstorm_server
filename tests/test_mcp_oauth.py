@@ -574,16 +574,32 @@ def test_no_token_is_a_401_naming_the_resource_metadata(client, h):
     assert response.status_code == 401
     # The scope too (MCP authorization § Scope Selection Strategy; ADR D24).
     assert response.headers["www-authenticate"] == (
-        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", '
+        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource/mcp", '
         'scope="brainstorm"'
     )
+
+
+def test_the_401_points_at_the_metadata_of_the_endpoint_clients_connect_to(client, h):
+    # ADR D25: the endpoint is <base>/mcp, so the challenge names the metadata
+    # built from it, whose resource is exactly that URL (RFC 9728 § 3.3).
+    challenge = mcp(client, None, _ping()).headers["www-authenticate"]
+    url = challenge.split('resource_metadata="', 1)[1].split('"', 1)[0]
+    assert url == f"{BASE}/.well-known/oauth-protected-resource/mcp"
+    prm = client.get(url.removeprefix(BASE)).json()
+    assert prm["resource"] == f"{BASE}/mcp"
+    assert prm["authorization_servers"] == [BASE]
+
+
+def test_the_default_public_url_is_the_sites_origin():
+    # ADR D25: no host of its own; the issuer is the site's origin.
+    assert Settings.model_fields["mcp_public_url"].default == "https://brainstorm.world"
 
 
 def test_an_invalid_token_is_a_401_naming_the_scope_too(client, h):
     response = mcp(client, "not.a.token", _ping())
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == (
-        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", '
+        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource/mcp", '
         'scope="brainstorm", error="invalid_token"'
     )
 

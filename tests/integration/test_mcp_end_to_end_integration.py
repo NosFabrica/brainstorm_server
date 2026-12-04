@@ -301,7 +301,7 @@ def test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j(monkeypatch):
         unauthorized = await http.post("/mcp", json=_rpc("ping"))
         assert unauthorized.status_code == 401
         assert unauthorized.headers["www-authenticate"] == (
-            f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", '
+            f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource/mcp", '
             'scope="brainstorm"'
         )
 

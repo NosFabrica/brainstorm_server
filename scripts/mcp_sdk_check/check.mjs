@@ -85,6 +85,8 @@ async function checkDiscovery() {
   must('POST /mcp without a token is 401', unauth.status === 401, `${unauth.status}`);
   const match = /resource_metadata="([^"]+)"/.exec(challenge);
   must('WWW-Authenticate names resource_metadata (RFC 9728 § 5.1)', !!match, challenge);
+  // ADR D25: the endpoint is <base>/mcp, so the metadata named is the one built from it.
+  check('resource_metadata is the endpoint\'s own (RFC 9728 § 3.1: /.well-known/oauth-protected-resource/mcp)', match[1] === `${MCP_URL.origin}/.well-known/oauth-protected-resource${MCP_URL.pathname}`, match[1]);
 
   // RFC 9728 § 2, § 3.3: the document at the well-known URL built from a
   // resource identifier names that same identifier.
@@ -402,7 +404,7 @@ async function modernEra() {
   const cardRes = await fetch(new URL('/mcp/server-card', MCP_URL.origin), { headers: { accept: 'application/mcp-server-card+json' } });
   const card = await cardRes.json();
   check('GET /mcp/server-card: 200 application/mcp-server-card+json, no token', cardRes.status === 200 && cardRes.headers.get('content-type') === 'application/mcp-server-card+json', `${cardRes.status} ${cardRes.headers.get('content-type')}`);
-  check('server card: name, description, remotes[0] = this server with the discover versions', card.name === 'world.brainstorm/brainstorm' && card.description === info.description && card.remotes?.[0]?.type === 'streamable-http' && JSON.stringify(card.remotes?.[0]?.supportedProtocolVersions) === JSON.stringify(discovered?.supportedVersions), JSON.stringify(card.remotes));
+  check('server card: name, description, remotes[0] = this server with the discover versions', card.name === 'world.brainstorm/brainstorm' && card.description === info.description && card.remotes?.[0]?.type === 'streamable-http' && card.remotes?.[0]?.url === MCP_URL.href && JSON.stringify(card.remotes?.[0]?.supportedProtocolVersions) === JSON.stringify(discovered?.supportedVersions), JSON.stringify(card.remotes));
   const again = await fetch(new URL('/mcp/server-card', MCP_URL.origin), { headers: { 'if-none-match': cardRes.headers.get('etag') } });
   check('server card: If-None-Match with its ETag is 304', again.status === 304, `${again.status}`);
   const instructions = client.getInstructions() ?? '';
