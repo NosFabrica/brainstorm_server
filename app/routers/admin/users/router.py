@@ -16,6 +16,7 @@ from app.repos.brainstorm_request_repo import (
     build_recent_active_pubkeys_stmt,
     build_recent_brainstorm_requests_stmt,
 )
+from app.repos.login_client_repo import list_login_clients_on_db
 from app.repos.scheduling_repo import (
     get_default_scheduling_on_db,
     get_scheduling_on_db,
@@ -28,6 +29,7 @@ from app.schemas.request_response_schemas import (
     GetRelayAuditResponse,
 )
 from app.schemas.schemas import (
+    AdminLoginClient,
     AdminUserDetail,
     AdminUserListItem,
     BrainstormRequestInstance,
@@ -175,6 +177,18 @@ async def revoke_user_sessions_endpoint(
 ) -> None:
     if await revoke_sessions(db, pubkey) is None:
         raise HTTPException(status_code=404, detail="Unknown user")
+
+
+@router.get(
+    path="/{pubkey}/clients",
+    response_model=list[AdminLoginClient],
+    summary="Admin: the clients a user logged in from, most recent first",
+)
+async def get_user_login_clients_endpoint(
+    pubkey: str,
+    db: AsyncDBSession = Depends(dependency=get_db),
+):
+    return await list_login_clients_on_db(db, pubkey)
 
 
 @router.get(

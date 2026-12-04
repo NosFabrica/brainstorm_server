@@ -22,6 +22,7 @@ from app.db_models import (
     BrainstormNsec,
     BrainstormRequest,
     BrainstormRequestStatus,
+    LoginClient,
     Scheduling,
     TriggerSource,
 )
@@ -178,6 +179,13 @@ def build_recent_active_pubkeys_stmt(
     direction = asc if order == SortOrder.asc else desc
 
     br_latest = BrainstormRequest.__table__.alias("br_latest")
+    last_client = (
+        select(LoginClient.client)
+        .where(LoginClient.pubkey == latest_subq.c.pubkey)
+        .order_by(desc(LoginClient.last_seen), desc(LoginClient.id))
+        .limit(1)
+        .scalar_subquery()
+    )
     return (
         select(
             latest_subq.c.pubkey,
@@ -192,6 +200,8 @@ def build_recent_active_pubkeys_stmt(
             # router fills NULL with the default policy's name in one lookup).
             Scheduling.id.label("scheduling_id"),
             Scheduling.name.label("scheduling_name"),
+            BrainstormNsec.signup_client.label("signup_client"),
+            last_client.label("last_client"),
         )
         .join(br_latest, br_latest.c.private_id == latest_subq.c.latest_id)
         .outerjoin(BrainstormNsec, BrainstormNsec.pubkey == latest_subq.c.pubkey)

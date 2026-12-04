@@ -164,7 +164,7 @@ process; if/when you horizontally scale the server, push this flag into Redis.
 ### `auth_service.py`
 
 - `generate_nostr_auth_challenge(pubkey)` → a nonce stored in Redis (`nostr:challenge:{nonce}` → pubkey, 5 min).
-- `verify_nostr_auth_challenge(db, request, pubkey, signed_event)` → checks the kind-22242 login event, consumes its challenge (GETDEL), rate-limits only verifies that would create an Observer (`request` is for the client IP), mints the JWT via `app/utils/auth/auth_util.py`.
+- `verify_nostr_auth_challenge(db, request, pubkey, signed_event)` → checks the kind-22242 login event, consumes its challenge (GETDEL), rate-limits only verifies that would create an Observer (`request` is for the client IP), records the login's client (`client` tag, else `Origin` host, else unknown) in `login_client` and, for a new Observer, `brainstorm_nsec.signup_client`, commits, then mints the JWT via `app/utils/auth/auth_util.py`.
 
 ### `user_service.py`
 
