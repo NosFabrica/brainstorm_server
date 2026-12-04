@@ -44,7 +44,8 @@ services the HTTP routes do ([`app/routers/mcp/`](app/routers/mcp/CLAUDE.md)). I
 `server/discover`, no `initialize`) beside 2025-11-25, 2025-06-18 and 2025-03-26, chosen per request, and every tool
 answers `structuredContent` to its `outputSchema` (ADR public-mcp/0001 D21). `server.json` (root) is its MCP Registry entry
 and the one source of `serverInfo`'s and the server card's metadata; the card is `GET /mcp/server-card`, no sign-in
-(ADR D23). Signing out everywhere ends every grant,
+(ADR D23). It is served at `https://brainstorm.world/mcp`, the site's own host (`MCP_PUBLIC_URL` is the site's
+origin, the endpoint `<MCP_PUBLIC_URL>/mcp`; ADR D25). Signing out everywhere ends every grant,
 and the person ends one from Brainstorm-UI's Connected apps (`GET`/`DELETE /oauth/grants`). Native apps connect with
 their own scheme (`cursor://…`), PKCE mandatory. Key rotation: `MCP_SIGNING_KEY_PREVIOUS` verifies the old key's
 tokens until removed. `scripts/mcp_sdk_check/` signs in with the official MCP TypeScript SDK against a running server.

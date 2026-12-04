@@ -17,17 +17,17 @@ when it was renamed the **Relay MCP**; its tools keep their names, `events_searc
 | Data | Vespa | Neo4j and Postgres, through the services that already exist |
 | Load | High throughput, streamed | Ordinary request and response, small bounded answers |
 | Sign-in | None. An npub in the URL picks whose trust ranks the results. | Required for every tool, with any nostr key |
-| Address | `https://search.brainstorm.world/mcp` and `/mcp/npub1…` | `https://mcp.brainstorm.world` (staging: `mcp-staging.brainstorm.world`) |
+| Address | `https://search.brainstorm.world/mcp` and `/mcp/npub1…` | `https://brainstorm.world/mcp` (staging: `https://brainstorm-staging.nosfabrica.com/mcp`), the site's own host (ADR public-mcp/0001 D25; planned as `mcp.brainstorm.world`, which never served) |
 | Cluster | brainstormk2, beside the relay | brainstormk1, beside the server |
 
-The two MCPs never call each other, and no capability appears in both. The Relay MCP is on the search relay's own host, not under `mcp.brainstorm.world`, because the relay and the server run on different clusters: one host can't route to both without a cross-cluster hop.
+The two MCPs never call each other, and no capability appears in both. The Relay MCP is on the search relay's own host, not under `brainstorm.world/mcp`, because the relay and the server run on different clusters: one host can't route to both without a cross-cluster hop.
 
 ## How an agent knows which to use
 
 - **One rule.** Events, posts, notes, lists, labels, or many of them go to the Relay MCP. People, trust, connections, or your Brainstorm account go to Brainstorm.
 - **Names.** The servers are the Relay MCP (its server name is vespa-relay's; it was `brainstorm-events`) and "Brainstorm" (`brainstorm`). Event tools start `events_`. Graph tools start `brainstorm_`, and account tools start `my_`.
 - **Instructions that point to each other.**
-  - Relay MCP: "Reads nostr events from Brainstorm's search relay, ranked through an npub's web of trust (this URL's npub, an `observer:` in the query, or Brainstorm's default view). For trust scores, followers, paths between people, alerts, or your own Brainstorm account, use the Brainstorm MCP at https://mcp.brainstorm.world (sign-in); if it isn't connected, tell the person to add it."
+  - Relay MCP: "Reads nostr events from Brainstorm's search relay, ranked through an npub's web of trust (this URL's npub, an `observer:` in the query, or Brainstorm's default view). For trust scores, followers, paths between people, alerts, or your own Brainstorm account, use the Brainstorm MCP at https://brainstorm.world/mcp (sign-in); if it isn't connected, tell the person to add it."
   - Brainstorm: "People, trust and your Brainstorm account, as the signed-in person (<npub>). To search, count or export nostr events ranked through you, use the Brainstorm Relay MCP at https://search.brainstorm.world/mcp/<npub of the signed-in person>; if it isn't connected, tell the person to add that URL." It knows the signed-in npub, so it hands over the exact URL.
 - **Answers that redirect a wrong guess.** A call that belongs on the other server says where to go, and doesn't return an empty answer.
 - **The same identifiers on both.** npubs, event ids and `kind:pubkey:d` addresses are written the same way, so an agent can carry results from one to the other unchanged.
@@ -37,7 +37,7 @@ The two MCPs never call each other, and no capability appears in both. The Relay
 
 **Settings.** Other people run vespa-relay, so nothing in it names Brainstorm, and it reuses the relay's own settings wherever one exists.
 
-| Setting | What it is | On mcp.brainstorm.world |
+| Setting | What it is | On the relay's MCP instance |
 |---|---|---|
 | `MCP_ENABLED` | Mounts `POST /mcp`, `POST /mcp/{npub}`, `GET /mcp/search`; off by default, like `ORE_ENABLED` | on |
 | `MCP_DEFAULT_OBSERVER` | Whose trust ranks a search that names no npub. The relay has no house observer of its own. Unset, an anonymous search must name one. | Brainstorm's House observer |
@@ -153,7 +153,10 @@ Graph answers rank through the signed-in person.
 6. **Brainstorm MCP router.** The v1 tools above, over the existing services.
 7. **Hosting** through brainstorm-k8s:
    - the relay's MCP instance, with no ingest and its own memory limit;
-   - `mcp.brainstorm.world`: exact `/` → `/mcp`, `/mcp`, `/.well-known/oauth-*` and `/oauth/` to brainstorm_server, anything else 404; `/mcp` on `search.brainstorm.world` to the relay's MCP instance.
+   - `brainstorm.world` (the site's own host; staging `brainstorm-staging.nosfabrica.com`): `/mcp`,
+     `/.well-known/oauth-` and `/oauth/` to brainstorm_server, everything else to Brainstorm-UI (ADR public-mcp/0001
+     D25; the plan's own host `mcp.brainstorm.world`, with its `/` → `/mcp` rewrite, was dropped); `/mcp` on
+     `search.brainstorm.world` to the relay's MCP instance.
 
    A merge to brainstorm_server's `main` reaches production only when its pod restarts, so plan that restart.
 8. **Try it** with Claude, ChatGPT and a phone, under a load test. Then announce it.
@@ -169,7 +172,7 @@ Steps 2–3 and 4–6 don't depend on each other, so they can run in parallel.
    - Does a page come back from Vespa as one response or stream? (Confirm in vespa-eventstore.)
    - Does `maxHits` allow 20,000?
    - Can a search sorted by trust rank go 20,000 deep under `maxOffset`, or does it have to return the top ranks first and the rest by time?
-5. **Export links in chat apps.** Can Claude.ai's and ChatGPT's code sandboxes fetch from `mcp.brainstorm.world`? If not, the person downloads the file and the model works from the summary.
+5. **Export links in chat apps.** Can Claude.ai's and ChatGPT's code sandboxes fetch the Relay MCP's export links (`search.brainstorm.world/mcp/search`)? If not, the person downloads the file and the model works from the summary.
 6. ~~**The Python MCP layer.**~~ Hand-written (ADR public-mcp/0001 D9).
 7. **The team tool.** A6.13 (NosFabrica/brainstorm-connector, `docs/loom/A6.13.md`) retires the team `brainstorm_search` when E5.2 ships. Do these MCPs count as that, or is E5 still separate?
 8. **Brainstorm-UI access.** That repo isn't in this session, so the `/connect` design is from its outside. Its owners should check how it reads the session.

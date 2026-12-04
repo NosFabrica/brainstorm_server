@@ -38,6 +38,14 @@ listed): an auth default (a browser origin not allowed is refused, token or not)
 `scope`; the 403's `X-Reason`) and request routing (a check ordered before the token, the body and the limit). After
 the book commit the orchestrator added `55a78d2`: the own origin is `MCP_PUBLIC_URL`'s scheme and host whatever its
 path (D24).
+**Round 8** (2026-12-04, the user's decision, after #188 merged to `staging`): D25 new. The MCP has no host of its own:
+it is `https://brainstorm.world/mcp` (staging `https://brainstorm-staging.nosfabrica.com/mcp`), the site's host,
+whose ingress routes `/mcp`, `/oauth/` and `/.well-known/oauth-` here. `MCP_PUBLIC_URL` (issuer, audience) becomes
+the site's origin; the endpoint is always `<MCP_PUBLIC_URL>/mcp`. D1's, D12's and D23's host text below is the
+record of the plan before; D25 says what replaced it. Triggers (all already listed): request routing (the site's
+ingress, brainstorm-k8s'), a cross-repo contract (the issuer, the resource and the endpoint URL Brainstorm-UI and
+vespa-relay name) and an auth default (the issuer changes, so every token minted for the old host would be refused:
+none was, the old host never served).
 
 ## Context
 
@@ -100,7 +108,7 @@ owes this ADR and runs the Standard phases:
 
 **Options considered:**
 - **A (chosen): an authorization server inside brainstorm_server.** Issuer and resource are both `MCP_PUBLIC_URL`
-  (`https://mcp.brainstorm.world`). Tokens are minted and checked in one process, so no key travels between services.
+  (`https://mcp.brainstorm.world` as planned; since D25 the site's origin, `https://brainstorm.world`). Tokens are minted and checked in one process, so no key travels between services.
 - **B: a separate auth service** (the team connector's shape). Rejected: another deployment and a key or an
   introspection call between it and this server, to protect one resource.
 - **C: a third-party identity provider.** Rejected: identity here is a nostr key, which Brainstorm's own login already
@@ -333,7 +341,9 @@ gets it.
 
 ### D12 — Two resource identifiers, one audience
 
-The ingress maps `/` and `/mcp` on the mcp host to `POST /mcp`, so a person may add either URL. RFC 9728 § 3.3 says the
+The ingress maps `/` and `/mcp` on the mcp host to `POST /mcp`, so a person may add either URL. (Round 8, D25: there
+is no mcp host; the endpoint is `<MCP_PUBLIC_URL>/mcp` only, and the 401 points at the `/mcp` document. Both
+identifiers are still taken, so a client that asks for the bare origin still signs in.) RFC 9728 § 3.3 says the
 metadata's `resource` must be the identifier the well-known URL was built from, so
 `/.well-known/oauth-protected-resource` answers `MCP_PUBLIC_URL` and `/.well-known/oauth-protected-resource/mcp`
 answers `MCP_PUBLIC_URL/mcp`. `/oauth/authorize` and `/oauth/token` take either (trailing slash tolerated) or none;
@@ -700,7 +710,8 @@ Decided 2026-12-04 on the orchestrator's task (the user's).
   [discovery](https://github.com/modelcontextprotocol/experimental-ext-server-card/blob/main/docs/discovery.md)) at
   **`GET /mcp/server-card`**, unauthenticated; the extension reserves `<streamable-http-url>/server-card`, our endpoint
   is the bare host, so the public URL is `https://mcp.brainstorm.world/server-card`, which brainstorm-k8s' ingress maps
-  here. `application/mcp-server-card+json`; `$schema` the extension's v1 URL (it doesn't resolve yet; it is the
+  here (round 8, D25: the endpoint is `https://brainstorm.world/mcp`, so the card is
+  `https://brainstorm.world/mcp/server-card`, the extension's own place, with no rewrite). `application/mcp-server-card+json`; `$schema` the extension's v1 URL (it doesn't resolve yet; it is the
   pattern the schema demands); `name`, `version`, `description`, `title`, `websiteUrl`, `repository`, `icons` from
   `server.json`; one remote, `streamable-http` at this deployment's `MCP_PUBLIC_URL` (staging's names staging) with
   `supportedProtocolVersions` = `PROTOCOL_VERSIONS`, the same list `server/discover` gives. No tools or capabilities
@@ -760,6 +771,56 @@ business here. An allowlist only (no loopback, no own origin): rejected, the Ins
 would need configuring everywhere. Checking after the token: rejected, a refusal would then differ by whether a
 token came, and an invalid one would spend Redis and a decode first.
 
+### D25 — The MCP is the site's `/mcp`, with no host of its own (round 8)
+
+Decided 2026-12-04 by the user, after #188 merged to `staging`. The planned `mcp.brainstorm.world` (staging
+`mcp-staging.brainstorm.world`) needed new DNS and never served. The Brainstorm MCP is **`https://brainstorm.world/mcp`**
+(staging `https://brainstorm-staging.nosfabrica.com/mcp`): the UI's primary host, whose ingress (brainstorm-k8s)
+routes `/mcp`, `/oauth/` and `/.well-known/oauth-` to this server and everything else to Brainstorm-UI.
+
+- `MCP_PUBLIC_URL` stays a bare origin (`check_public_origin` unchanged): the OAuth issuer and every token's `aud`,
+  now the site's origin, default `https://brainstorm.world` (`app/core/config.py`, `env.example`).
+- **The endpoint is always `<MCP_PUBLIC_URL>/mcp`** (`metadata.endpoint_url`). The bare origin was an endpoint only
+  through the dedicated host's `=/` → `/mcp` rewrite, which goes. On the site `/` is the home page.
+- The 401's `resource_metadata` is **`<base>/.well-known/oauth-protected-resource/mcp`**, the document built from the
+  endpoint (RFC 9728 § 3.1), whose `resource` is `<base>/mcp`, the URL the client connected to (§ 3.3; the MCP
+  authorization spec's discovery). D12's two identifiers stay accepted; `invalid_target` names `<base>/mcp`; one
+  audience (the base) as before. Brainstorm-UI's consent page shows the request's `resource` as the audience, the
+  base, as before (`GET /oauth/requests/{id}`, its contract unchanged).
+- The server card's remote is `<base>/mcp`, so `GET /mcp/server-card` is exactly `<endpoint>/server-card` (D23).
+  `server.json`'s remote is `https://brainstorm.world/mcp`; its version stays 1.0.0 (nothing was published).
+- Nothing names the old host in an answer: the instructions name the Relay MCP's URLs, not this one; `server/discover`
+  names no URL.
+- **Consent on the same origin.** `/oauth/authorize` still sends the browser to `<FRONTEND_URL>/connect`
+  (`settings.frontend_url`), the issuer's own origin wherever `FRONTEND_URL` is the site (as production's is meant to
+  be; not read from the chart); nothing assumed two origins. The server sets no
+  cookie and CORS stays `*` without credentials; `/connect` calls `/oauth/requests` and `/oauth/decide` on the API
+  host with the session's bearer token, as before. The Origin check (D24) counts the site's own pages as the own
+  origin, which they now are; Brainstorm-UI never requests `/mcp`.
+
+**Options considered:**
+- **A: an own host, `mcp.brainstorm.world`** (the plan). Rejected now: new DNS and a certificate for one path set, and
+  a second name for people to learn.
+- **B: the API host, `api.brainstorm.world/mcp`** (or `brainstormserver.nosfabrica.com/mcp`). Rejected: the API hosts
+  aren't Brainstorm's public name, the consent page and the developer docs would sit on another origin than the issuer,
+  and `/.well-known/oauth-*` there would answer for a host people never see.
+- **C (chosen): the site's `/mcp`.** One domain for people and agents; the discovery documents, the consent page and
+  the developer page share the origin the person already trusts; no DNS.
+
+**Consequences:**
+- The issuer is the site's origin, and `/.well-known/oauth-authorization-server` there is this server's: a second
+  OAuth server for the site (another product's) would need a host of its own.
+- Only the primary UI host serves the MCP. Production's alias `brainstorm.nosfabrica.com` doesn't: the metadata names
+  one resource, `https://brainstorm.world/mcp`, and a client that connected through the alias would be refused at the
+  resource check.
+- The API hosts (`brainstormserver[-staging].nosfabrica.com`) still reach `POST /mcp` through their catch-all to this
+  server. A client that connects there gets the 401 naming the site's metadata, whose `resource` isn't the URL it
+  connected to, so a conforming client refuses to sign in. **Left open, deliberately:** it fails closed (no token is
+  minted for that URL); a token minted for the site works there only because it is the same audience on the same
+  server, which gives its holder nothing it doesn't have at `brainstorm.world/mcp`; and closing it means refusing by
+  `Host`, which depends on what each ingress forwards and would be one more thing to keep in step with brainstorm-k8s.
+  Worth closing if the API hosts ever answer for another deployment's MCP.
+
 ## Consequences
 
 **Enables**
@@ -788,7 +849,7 @@ token came, and an invalid one would spend Redis and a decode first.
 - `MCP_RELAY_URL` has no alias (D22): renaming or dropping it again is a change coordinated with brainstorm-k8s'
   `server.env`, as `MCP_ALLOWED_ORIGINS` is (D24).
 - `server.json`'s `version` is bumped by hand; `serverInfo` and the card follow it, nothing checks it against a release
-  (D23). The registry entry names `https://mcp.brainstorm.world`; a host change edits it too.
+  (D23). The registry entry names the endpoint, `https://brainstorm.world/mcp` (D25); a host change edits it too.
 - `GET /mcp/server-card` is public and unauthenticated with no per-IP limit of ours (the ingress's only), served from
   memory with a one-hour cache and a 304 (D23).
 - A browser-based MCP client on another origin is refused (403) until an operator lists its origin in
@@ -866,6 +927,14 @@ token came, and an invalid one would spend Redis and a decode first.
   checked by grep of its `client/src` at `da672ee8` (2026-12-04): its only server calls here are `/oauth/requests`,
   `/oauth/decide` and `/oauth/grants` (`services/api/oauth.ts`); `/mcp` appears only as text and links
   (`lib/mcpAddresses.ts`, the `/developers/mcp` page).
+- **Round 8 (D25):** `app/core/config.py` and `env.example` (`MCP_PUBLIC_URL`'s default), `metadata.py`
+  (`MCP_PATH`, `endpoint_url`; the card's remote), `router.py` (`resource_metadata_url`), `services/mcp_oauth_service.py`
+  (`resources()`'s docstring, the `invalid_target` text), `app/api.py` (a log line), `server.json` (the remote);
+  tests updated and four added; `scripts/mcp_sdk_check/check.mjs` (the challenge's metadata URL, the card's remote).
+  Consumers: brainstorm-k8s (the site's ingress routes the three prefixes; `MCP_PUBLIC_URL` per environment),
+  Brainstorm-UI (`DEFAULT_MCP_URL`, its AI catalog and developer page: changed in parallel, `b2090507`), vespa-relay
+  (`MCP_BRAINSTORM_URL`, named in its instructions: changed in parallel), MCP clients. Nothing had connected to the old
+  host: it never served.
 - **Changed in round 4, outside `routers/mcp` and the MCP services:** `app/repos/user_repo.py` (every `session.run`
   through `timed()`: unchanged where no timeout is set, i.e. every HTTP route); `app/services/graperank_preset_service.py`
   (`cached_builtin_preset_params`, used only by `verified_cutoffs.cutoffs_for_saved_preset`, used only by the MCP

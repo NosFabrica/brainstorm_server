@@ -9,7 +9,8 @@ failing on round 3's code first; J2 and J3 judged blind (Checks, Round 4). Round
 versions, and an `outputSchema` and `structuredContent` for every tool (ADR D21; Checks, Round 5). Round 6: the
 Events MCP renamed the Relay MCP (`MCP_RELAY_URL`), `server.json`, a richer `serverInfo` and the server card (ADR D22,
 D23; Checks, Round 6). Round 7: the 401 names its scope, and `/mcp` validates `Origin` (ADR D24; Checks, Round 7).
-Gate B owed.
+Rounds 5–7 merged to `staging` in #188. Round 8: the MCP is the site's `/mcp`, no host of its own (ADR D25; Checks,
+Round 8). Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -65,6 +66,11 @@ request routing, a wire format, a new dependency (dev-only: the SDK check's npm 
 - **Round 7** (2026-12-04, the user's ask): round 5's two debts closed (ADR D24): `scope="brainstorm"` in the 401's
   challenge, and `Origin` validated on the MCP endpoint with a new setting, `MCP_ALLOWED_ORIGINS`. AC26 new; AC10's
   401 extended.
+- **Round 8** (2026-12-04, the user's decision, on `staging` after #188 merged, branch fast-forwarded to
+  `a883930`): the MCP is `https://brainstorm.world/mcp` (staging `https://brainstorm-staging.nosfabrica.com/mcp`), the
+  site's own host; `mcp.brainstorm.world` (never served) is dropped. ADR D25. Same classification (ADR); its triggers
+  (routing, a cross-repo contract, the issuer) were listed. AC27 new; AC26's and AC25's 401 and card expectations move
+  to `<base>/mcp`. brainstorm-k8s (the ingress), Brainstorm-UI and vespa-relay change in parallel.
 
 ## User-facing description
 
@@ -209,6 +215,12 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       with no `id` naming `MCP_ALLOWED_ORIGINS`, `Cache-Control: no-store`, `X-Reason: origin-not-allowed`, before the
       token and the limit, in both eras; no `Origin` passes. A malformed `MCP_ALLOWED_ORIGINS` entry stops the server
       at startup. The server card and the CORS preflight are unchanged.
+- [x] **AC27 — the site's `/mcp`** (round 8, ADR D25). `MCP_PUBLIC_URL` defaults to `https://brainstorm.world` (a bare
+      origin, the issuer and audience); the endpoint is `<MCP_PUBLIC_URL>/mcp`. The 401's `resource_metadata` is
+      `<base>/.well-known/oauth-protected-resource/mcp`, whose `resource` is `<base>/mcp`; both resource indicators are
+      still taken. The server card's remote is `<base>/mcp`, so the card is `<endpoint>/server-card`; `server.json`'s
+      remote is `https://brainstorm.world/mcp`. Both official SDKs sign in to `<base>/mcp` end to end, ask for that
+      resource, and use the tools and the card there.
 
 ## Design (ADR 0001, in brief)
 
@@ -420,6 +432,14 @@ Checked items have a handle; the rest are not covered, with a reason.
       `test_settings_refuse_a_bad_allowed_origin_when_on`, `test_a_listed_entry_that_is_no_origin_is_refused`.
 - [ ] **Not covered (round 7): a browser-based MCP client on a hosted origin** (one that sends `Origin`). None is in
       use against this server yet; the curl probe (Checks, Round 7) and the G tests stand in.
+- [ ] **Not covered (round 8): the MCP reached through production's alias `brainstorm.nosfabrica.com` or the API
+      hosts' catch-all** (`brainstormserver[-staging].nosfabrica.com/mcp`). The alias isn't routed (brainstorm-k8s);
+      through the API hosts a conforming client refuses to sign in, the metadata's `resource` not being the URL it
+      connected to. Left open on purpose (ADR D25: it fails closed; closing it means refusing by `Host`). No test: it
+      is the client's check and the ingress's routing.
+- [x] **Round 8 — a client that asks for the bare origin as its resource still signs in** (D12's second identifier):
+      every fast-suite sign-in does it (`tests/mcp_harness.py`'s `authorize` sends `resource` = the bare base), and
+      `test_the_mcp_path_metadata_names_the_resource_it_was_built_from` keeps both documents.
 - [ ] **Not covered (round 5): hosted clients (Claude, ChatGPT, Cursor) speaking 2026-07-28.** None was checked; the
       official SDK's 2.4.0 client, pinned and `'auto'`, is the stand-in (Checks, Round 5).
 - [ ] **Not covered (round 4): `my_assistant` holding its session through relay reads.** Its Treasure Map check
@@ -639,6 +659,13 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_a_refusal_logs_the_origin_but_never_the_token`,
   `test_the_own_origin_is_the_public_urls_scheme_and_host_whatever_its_path` (`55a78d2`)
 
+- AC27 → O `test_the_401_points_at_the_metadata_of_the_endpoint_clients_connect_to`,
+  `test_the_default_public_url_is_the_sites_origin`, `test_no_token_is_a_401_naming_the_resource_metadata`,
+  `test_an_invalid_token_is_a_401_naming_the_scope_too` (both now name the `/mcp` document); K
+  `test_the_card_is_at_its_remotes_url_plus_server_card`, `test_server_json_names_the_production_endpoint`,
+  `test_the_card_needs_no_token_and_says_what_server_json_says`, `test_the_card_names_this_deployments_url` (remotes at
+  `<base>/mcp`); E `test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j` (the challenge); S (both SDKs connect
+  to `<base>/mcp`, the challenge's metadata URL and the card's remote checked against it)
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's
@@ -791,6 +818,19 @@ Same stores and server as round 6 (containers recreated; Docker restarted first)
 | Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 1, then 0 | the first run failed `E` on its pinned 401 challenge (no `scope`), which the fast suite doesn't reach; fixed (`f3f9dcf`): 18 passed |
 | Official SDKs, both eras | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 107 checks passed, unchanged: Node's fetch sends no `Origin` |
 | By hand | `curl -X POST /mcp -H 'Origin: https://evil.example'`; `curl -X POST /mcp` without a token | — | 403, `x-reason: origin-not-allowed`, `cache-control: no-store`, a JSON-RPC error with no `id`; 401 `Bearer resource_metadata="http://localhost:8765/.well-known/oauth-protected-resource", scope="brainstorm"` |
+
+### Round 8 (2026-12-04, Python 3.12.3, Node 22.23.5): the site's `/mcp`
+
+The branch fast-forwarded to `origin/staging` (`a883930`, which holds #188's merge `090587c`). Stores as plain
+containers (`postgres:16`, `redis:7`, `neo4j:5`), the server run by hand with `MCP_ENABLED=true
+MCP_PUBLIC_URL=http://localhost:8765` on port 8765, so the endpoint is `http://localhost:8765/mcp`.
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all` | 0 | black, isort, flake8 clean; mypy clean (246 files); 2934 passed, 293 deselected, none skipped (four tests new) |
+| Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 0 | 18 passed |
+| Official SDKs, both eras, at `<base>/mcp` | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 108 checks passed: the 401 names `…/.well-known/oauth-protected-resource/mcp`; SDK 1.32.2 (2025-11-25) and SDK 2.4.0 (2026-07-28, pinned, then `'auto'`) each register, consent and exchange a code with `resource=http://localhost:8765/mcp` (the server's log: both `/oauth/authorize` calls asked for it), call the tools with the seeded numbers, refresh; the card's remote is `http://localhost:8765/mcp` |
+| By hand | `curl -X POST /mcp` without a token; `curl /mcp/server-card` | — | `Bearer resource_metadata="http://localhost:8765/.well-known/oauth-protected-resource/mcp", scope="brainstorm"`; `remotes: [{"type": "streamable-http", "url": "http://localhost:8765/mcp", …}]` |
 
 ### Gate judges, rounds 5–7 (2026-12-04)
 
