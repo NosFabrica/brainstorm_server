@@ -95,7 +95,7 @@ The limits are counted in memory, per pod, until traffic shows a shared counter 
   - `/oauth/authorize`, which redirects the browser to Brainstorm-UI's `<FRONTEND_URL>/connect?request=<id>`;
   - `GET /oauth/requests/{id}`, which the consent page reads, and `/oauth/decide`, which it calls with the session JWT (`verify_token`);
   - `/oauth/token`, with PKCE S256 only, and `/oauth/revoke`.
-- Access tokens are ES256 JWTs (`typ: at+jwt`, their own P-256 key `MCP_SIGNING_KEY`), last an hour, with `iss` = `aud` = `MCP_PUBLIC_URL`. Refresh tokens rotate, and only their hash is stored; reusing a replaced one ends the grant.
+- Access tokens are HS512 JWTs (`typ: at+jwt`, their own secret `MCP_SIGNING_KEY`, `hs512:` + 64 bytes; ES256 under a P-256 key until ADR public-mcp/0001 D26), last an hour, with `iss` = `aud` = `MCP_PUBLIC_URL`. Refresh tokens rotate, and only their hash is stored; reusing a replaced one ends the grant.
 - Two tables, `mcp_client` and `mcp_grant`: one Alembic migration. Bumping `session_version` (`sessions/revoke`) also ends MCP grants.
 - The MCP checks tokens in the same process, so no keys travel between services.
 

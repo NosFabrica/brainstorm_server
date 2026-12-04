@@ -47,6 +47,10 @@ ingress, brainstorm-k8s'), a cross-repo contract (the issuer, the resource and t
 vespa-relay name) and an auth default (the issuer changes, so every token minted for the old host would be refused:
 none was, the old host never served).
 
+**Round 9** (2026-12-04, the user's decision): D26 new. Access tokens are HS512 under a dedicated secret instead of
+ES256 under a P-256 key (D4, D15 revised; their earlier text stays as the record, pointing here). Triggers (all
+already listed): an auth default (the token algorithm and key), a cross-repo contract (the `MCP_SIGNING_KEY` format
+brainstorm-k8s' seal script generates) and a wire format (the token's header).
 ## Context
 
 Brainstorm's people-and-trust functions become an MCP that anyone's AI agent can use, signed in as any nostr key
@@ -141,6 +145,9 @@ The page reads `GET /oauth/requests/{id}` and posts `POST /oauth/decide` with th
   bare page can reach, duplicating the UI's login badly.
 
 ### D4 — Tokens: ES256 `at+jwt` access tokens, opaque rotating refresh tokens
+
+*Round 9: the access token is HS512 under a dedicated secret (D26); what follows is the record of round 1's ES256
+design. The separation argument below holds the same way: a key of its own, an algorithm of its own, the `typ`.*
 
 - **Access token:** a JWT per RFC 9068: header `typ: at+jwt`, `kid` (RFC 7638 thumbprint); claims `iss` = `aud` =
   `MCP_PUBLIC_URL`, `sub` = hex pubkey, `client_id`, `grant_id`, `session_version`, `scope: brainstorm`, `iat`, `exp`
@@ -337,7 +344,7 @@ gets it.
 - CORS `expose_headers` gains `WWW-Authenticate` and `Mcp-Protocol-Version`, so a browser-based MCP client can read the
   sign-in challenge and the negotiated version. Allowed origins stay `*` without credentials, as before.
 - Settings (all defaulted, so the fast suite imports): `MCP_ENABLED`, `MCP_PUBLIC_URL`, `MCP_SIGNING_KEY` (secret,
-  `repr=False`; a validator demands a P-256 PEM and an https or loopback origin only when enabled), `MCP_EVENTS_URL` (since D22 `MCP_RELAY_URL`),
+  `repr=False`; a validator demands a P-256 PEM (round 9: an `hs512:` secret, D26) and an https or loopback origin only when enabled), `MCP_EVENTS_URL` (since D22 `MCP_RELAY_URL`),
   `MCP_ACCESS_TOKEN_MINUTES`, `MCP_REFRESH_TOKEN_DAYS`, `MCP_RATE_LIMIT_PER_MINUTE`, `OAUTH_RATE_LIMIT_PER_MINUTE`;
   round 2: `MCP_SIGNING_KEY_PREVIOUS` (secret, `repr=False`, verify only) and `MCP_REFRESH_REUSE_GRACE_SECONDS` (D15).
 
@@ -436,7 +443,8 @@ document's URL).
   `superseded_refresh_hash`: a thief presenting the previous token twice overwrote it, so the client's own token came
   back as "unknown" without ending the grant and the thief kept it (finding 1), and two concurrent refreshes with one
   token left the client holding a token that ended the grant if it kept the first answer (finding 3).
-- **Key rotation.** Every access token's header names its key (`kid`, the RFC 7638 thumbprint of the public key).
+- **Key rotation.** *(Round 9, D26: the keys are `hs512:` secrets, `kid` the thumbprint of the `oct` JWK, and PREVIOUS
+  may also be the legacy P-256 PEM; the rotation steps are the same.)* Every access token's header names its key (`kid`, the RFC 7638 thumbprint of the public key).
   `MCP_SIGNING_KEY_PREVIOUS` (optional PEM, verify only, checked like the signing key when on) is accepted alongside it.
   A token whose `kid` names neither, or names none, is refused before any signature is checked, and a token signed by
   one key but naming the other fails its signature. To rotate: move the key to PREVIOUS, put a new one in
@@ -823,6 +831,53 @@ routes `/mcp`, `/oauth/` and `/.well-known/oauth-` to this server and everything
   `Host`, which depends on what each ingress forwards and would be one more thing to keep in step with brainstorm-k8s.
   Worth closing if the API hosts ever answer for another deployment's MCP.
 
+### D26 — HS512 under a dedicated secret replaces ES256 (round 9)
+
+Decided 2026-12-04 by the user. NSA's advisory of 2026-12-02 flags every elliptic curve but P-384 and P-521, and
+unconfirmed claims say P-256 is broken. This server is the only issuer *and* the only verifier of its `at+jwt` tokens
+(no JWKS is published, D15 C), so the public half of a keypair serves no one: the tokens move to **HS512 under a
+secret of their own**, with no curve at all.
+
+- **`MCP_SIGNING_KEY`** = `hs512:` + base64url (no padding) of **at least 64 random bytes** (brainstorm-k8s' seal
+  script makes exactly 64: 86 characters after the prefix). Anything else is refused at startup, naming the setting,
+  never the value: another prefix, characters outside base64url, padding, a body that doesn't round-trip, fewer than
+  64 bytes, a PEM on another curve. `Settings` now hides its input in every validation error
+  (`hide_input_in_errors`), so no refusal quotes a secret. The secret may not equal `AUTH_SECRET_KEY`.
+- **Deprecated, for one deploy:** `MCP_SIGNING_KEY` may still be the legacy P-256 PEM. It then signs ES256 exactly as
+  before, and the app logs once at startup: "MCP_SIGNING_KEY is the legacy P-256 key; rotate to an hs512 secret:
+  kubeseal/seal-brainstorm-mcp-secrets.sh --namespace <ns> --rotate --from-cluster". Without this there is no safe
+  deploy order: pods read the Secret at start, the old image can't read an `hs512:` secret and a new image that
+  refused the PEM would not start, so one of the two would take the API down.
+- **`MCP_SIGNING_KEY_PREVIOUS`** (optional, verify only, never signs) = a previous `hs512:` secret (HS512) or the
+  legacy PEM (ES256 only), for tokens minted before the switch, at most `MCP_ACCESS_TOKEN_MINUTES` (60) old.
+- **`kid`** = the RFC 7638 thumbprint: of `{"k":"<base64url secret>","kty":"oct"}` for a secret, of the EC public JWK
+  for the legacy PEM (the `kid` it always had, so tokens it signed still find it). Verification takes only a `kid` it
+  holds and pins that key's one algorithm, so `none`, HS256, or HS512 computed over the legacy public key are refused;
+  `typ: at+jwt`, `iss`, `aud` and the claims are checked as before. Refresh tokens are unchanged.
+- **D4's separation holds by construction.** D4 B was rejected for its *shared* key: HS256 under `AUTH_SECRET_KEY`
+  for both kinds, held apart only by `typ` and PyJWT's audience default. Here the key is dedicated (and refused if it
+  equals `AUTH_SECRET_KEY`), the algorithm differs (HS512 against the sessions' pinned HS256), the MCP verifier takes
+  only a `kid` it holds and demands the `typ`, and the session verifier refuses any `at+jwt`. No holder of
+  `AUTH_SECRET_KEY` can mint an MCP token, and the MCP secret rotates on its own.
+- **The migration, no sign-out at any step:** (1) deploy the new image with the Secret unchanged (current = the PEM:
+  ES256 as before, the warning); (2) seal `--rotate` (current = a new `hs512:` secret, PREVIOUS = the PEM) and restart:
+  new tokens are HS512, the hour's ES256 tokens still verify; (3) an hour later, seal `--drop-previous` and restart:
+  HS512 only. A client whose ES256 token was refused after step 3 would only have held one older than an hour, which
+  had expired. Production has no key yet: its first seal is `hs512:` directly.
+
+**Options considered:**
+- **A: ES384 (P-384).** Exempt from the advisory and keeps a keypair, but nothing needs a public key; it keeps a curve,
+  and with it the next advisory.
+- **B: EdDSA (Ed25519).** A 256-bit curve, flagged by the same advisory.
+- **C (chosen): HS512 under a dedicated secret.** No curve; the issuer is the verifier. A 512-bit secret holds against
+  a quantum adversary (Grover's search halves the effective strength, to 256 bits), where every curve falls to Shor.
+- **D: HS512 under `AUTH_SECRET_KEY`.** D4 B again: a shared key. Rejected for D4's reasons.
+
+**Consequences:** no one but this server can verify a token, and nobody needs to (no JWKS, D15 C; a future verifier
+elsewhere would need the secret or a return to a keypair); the secret must stay exactly as private as the P-256 key
+was (a Sealed Secret, `repr=False`, never in an error or a log); the rotation is the same two-step PREVIOUS dance
+(D15), and the PEM can be dropped an hour after the deploy that rotated it.
+
 ## Consequences
 
 **Enables**
@@ -929,6 +984,13 @@ routes `/mcp`, `/oauth/` and `/.well-known/oauth-` to this server and everything
   checked by grep of its `client/src` at `da672ee8` (2026-12-04): its only server calls here are `/oauth/requests`,
   `/oauth/decide` and `/oauth/grants` (`services/api/oauth.ts`); `/mcp` appears only as text and links
   (`lib/mcpAddresses.ts`, the `/developers/mcp` page).
+- **Round 9 (D26):** `app/utils/auth/mcp_keys.py` (`TokenKey`, `signing_key`, `previous_key`, `load_hs512_secret`,
+  `legacy_es256_key`; `load_signing_key` replaced), `mcp_tokens.py` (HS512, the algorithm pinned per `kid`),
+  `app/core/config.py` (the validator; `hide_input_in_errors` for every setting), `app/api.py` (the startup warning),
+  `env.example`, `tests/conftest.py` (an `hs512:` test key), `tests/test_mcp_hs512.py`, the key tests in
+  `test_mcp_oauth.py`, `test_mcp_token_robustness.py`, `test_mcp_origins.py`. Consumers: brainstorm-k8s' seal script
+  and `brainstorm-mcp-secrets` (the format above); MCP clients see a new `alg` and `kid` in a token they never read.
+  `hide_input_in_errors` changes only the text of a settings validation error, never which values pass.
 - **Round 8 (D25):** `app/core/config.py` and `env.example` (`MCP_PUBLIC_URL`'s default), `metadata.py`
   (`MCP_PATH`, `endpoint_url`; the card's remote), `router.py` (`resource_metadata_url`), `services/mcp_oauth_service.py`
   (`resources()`'s docstring, the `invalid_target` text), `app/api.py` (a log line), `server.json` (the remote);

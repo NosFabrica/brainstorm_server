@@ -10,7 +10,7 @@ versions, and an `outputSchema` and `structuredContent` for every tool (ADR D21;
 Events MCP renamed the Relay MCP (`MCP_RELAY_URL`), `server.json`, a richer `serverInfo` and the server card (ADR D22,
 D23; Checks, Round 6). Round 7: the 401 names its scope, and `/mcp` validates `Origin` (ADR D24; Checks, Round 7).
 Rounds 5–7 merged to `staging` in #188. Round 8: the MCP is the site's `/mcp`, no host of its own (ADR D25; Checks,
-Round 8). Gate B owed.
+Round 8). Round 9: access tokens are HS512 under a dedicated secret (ADR D26; Checks, Round 9). Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -71,6 +71,11 @@ request routing, a wire format, a new dependency (dev-only: the SDK check's npm 
   site's own host; `mcp.brainstorm.world` (never served) is dropped. ADR D25. Same classification (ADR); its triggers
   (routing, a cross-repo contract, the issuer) were listed. AC27 new; AC26's and AC25's 401 and card expectations move
   to `<base>/mcp`. brainstorm-k8s (the ingress), Brainstorm-UI and vespa-relay change in parallel.
+- **Round 9** (2026-12-04, the user's decision, branch fast-forwarded to `staging` at `d536847`): the access tokens
+  move off P-256 to HS512 under a dedicated secret (ADR D26). The `MCP_SIGNING_KEY` format is a contract with
+  brainstorm-k8s' seal script. Mid-round the orchestrator changed the contract for deploy-order safety: the legacy PEM
+  stays accepted as the current key (signing ES256, a startup warning) until the rotation. Same classification; its
+  triggers (an auth default, a cross-repo contract, a wire format) were listed. AC28 new; AC1, AC7 and AC18 revised.
 
 ## User-facing description
 
@@ -81,8 +86,8 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
 ## Acceptance criteria
 
 - [x] **AC1 — off by default.** With `MCP_ENABLED` false, none of `/mcp`, `/oauth/*`, `/.well-known/oauth-*` is
-      mounted. On, the server refuses to start without a P-256 `MCP_SIGNING_KEY` and an https (or loopback http)
-      `MCP_PUBLIC_URL` origin.
+      mounted. On, the server refuses to start without an `MCP_SIGNING_KEY` (round 9: an `hs512:` secret, or the
+      deprecated legacy P-256 PEM, AC28) and an https (or loopback http) `MCP_PUBLIC_URL` origin.
 - [x] **AC2 — discovery.** `/.well-known/oauth-protected-resource` names `resource` = `MCP_PUBLIC_URL`, it as the
       authorization server, `bearer_methods_supported: ["header"]`; the `/mcp` variant names `MCP_PUBLIC_URL/mcp` (ADR
       D12). `/.well-known/oauth-authorization-server` gives the contract's issuer, endpoints, `code`, both grant types,
@@ -101,7 +106,7 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
 - [x] **AC6 — decide.** `POST /oauth/decide` needs a session (`verify_token`), spends the request, and answers
       `{redirect_to}`: a one-time code (5 min) bound to person, client, callback, challenge, resource and session
       version, or `error=access_denied`; both carry `state` and `iss`.
-- [x] **AC7 — token.** The code becomes an ES256 `at+jwt` access token with the contract's claims and a rotating
+- [x] **AC7 — token.** The code becomes an HS512 (round 9; ES256 while the legacy PEM is current) `at+jwt` access token with the contract's claims and a rotating
       refresh token. A code works once (a second use ends its grant); a wrong verifier, client, callback or resource
       spends it. A replaced refresh token presented again ends the grant (outside the grace, AC17); an idle one
       (30 days) ends it; another client's is refused unspent.
@@ -154,7 +159,8 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       grant whichever answer the client keeps; retrying doesn't extend the grace; outside it, reuse ends the grant;
       past 16 retired tokens a retry ends the grant (`refresh_retry_limit`).
 - [x] **AC18 — signing-key rotation** (ADR D15). Every access token carries `kid`, the RFC 7638 thumbprint.
-      `MCP_SIGNING_KEY_PREVIOUS` (optional, checked as a P-256 PEM when on, not in the repr) verifies only: tokens it
+      `MCP_SIGNING_KEY_PREVIOUS` (optional, checked when on, not in the repr; round 9: a previous `hs512:` secret or
+      the legacy P-256 PEM, AC28) verifies only: tokens it
       signed work while it is set and are refused once it is removed; a `kid` naming no key we hold, naming none, or
       naming the other key is refused.
 - [x] **AC19 — against real stores and a real client.** The integration suite drives the whole flow over HTTP against
@@ -221,12 +227,21 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       still taken. The server card's remote is `<base>/mcp`, so the card is `<endpoint>/server-card`; `server.json`'s
       remote is `https://brainstorm.world/mcp`. Both official SDKs sign in to `<base>/mcp` end to end, ask for that
       resource, and use the tools and the card there.
+- [x] **AC28 — HS512 under a dedicated secret** (round 9, ADR D26). `MCP_SIGNING_KEY` is `hs512:` + base64url (no
+      padding) of ≥ 64 bytes and tokens are HS512 with `kid` = the RFC 7638 thumbprint of `{"k":…,"kty":"oct"}`; or,
+      deprecated, the legacy P-256 PEM, which signs ES256 as before with a startup warning naming the rotation command.
+      Anything else is refused at startup naming the setting, never the value (no refusal quotes an input). `MCP_SIGNING_KEY_PREVIOUS`
+      is a previous secret or the legacy PEM and never signs. A token is checked only with the algorithm its `kid`'s key
+      takes (`none`, HS256, HS512 over the legacy public key: refused). The MCP secret may not be `AUTH_SECRET_KEY`;
+      session and MCP tokens are never taken for each other. The migration (PEM current → `--rotate` → `--drop-previous`)
+      signs no one out.
 
 ## Design (ADR 0001, in brief)
 
 The ADR is the design. In brief:
 - **Approach:** the server is its own authorization server (D1): CIMD and public registration (D2), consent at
-  Brainstorm-UI's `/connect` with the session token (D3), ES256 `at+jwt` access tokens and hashed rotating refresh
+  Brainstorm-UI's `/connect` with the session token (D3), `at+jwt` access tokens (ES256 until round 9, HS512 under a
+  dedicated secret since, D26) and hashed rotating refresh
   tokens (D4) checked against a live grant and the session version on every call (D5), codes and requests in Redis
   spent by GETDEL (D6), strict callbacks (D7), an SSRF-safe document fetch (D8), and a hand-written JSON-RPC router
   over the existing services (D9). Round 2: native apps' private-use schemes with PKCE (D13), the person's
@@ -234,7 +249,7 @@ The ADR is the design. In brief:
   2025 versions on the one endpoint, decided per request, and an `outputSchema`/`structuredContent` per tool (D21).
 - **Rejected alternative:** HS256 access tokens under `AUTH_SECRET_KEY` (D4 B): kept apart from sessions only by PyJWT's
   default refusal of an `aud` the verifier didn't ask for and by our `typ` check, both of which a refactor can drop;
-  a separate ES256 key keeps them apart by construction (corrected in round 3: round 2 said the verifier "ignores
+  a separate key keeps them apart by construction (ES256 then, a dedicated HS512 secret since round 9, D26) (corrected in round 3: round 2 said the verifier "ignores
   `aud`", which isn't so).
 - **Blast radius:** ADR § Blast radius. Grep-verified non-consumers: `/.well-known/open-ranking.json` and
   `/.well-known/nostr.json` (other paths), every `verify_token` route (refuses only `at+jwt`, which no session is).
@@ -476,7 +491,7 @@ Checked items have a handle; the rest are not covered, with a reason.
 | Malformed input | a 2026-07-28 request without its `_meta`, with headers not the body's, or at an unknown version (round 5) | 400 `-32602` / `-32020` / `-32022` (with the supported versions); nothing reaches the limit or the grant | M `test_without_its_meta_a_modern_request_is_invalid_params` (4), `test_headers_that_do_not_match_the_body_are_a_header_mismatch` (4), `test_an_unsupported_version_lists_the_supported_ones` (3) |
 | Malformed input | a callback or grant id | `invalid_redirect_uri` / a page / 404 | N `test_a_callback_outside_the_rules_is_refused`, A `test_a_malformed_or_unknown_id_is_404` |
 | PostgreSQL | the disconnect's commit fails | 500, no 204: the grant isn't claimed ended | not covered: shared by every committing route |
-| Settings | `MCP_SIGNING_KEY_PREVIOUS` not a P-256 PEM | the server refuses to start, naming the setting | R `test_settings_check_the_previous_key_when_on` |
+| Settings | `MCP_SIGNING_KEY_PREVIOUS` neither an `hs512:` secret nor the legacy P-256 PEM (round 9: and `MCP_SIGNING_KEY` not an `hs512:` secret or that PEM, X `test_anything_else_is_refused_naming_the_setting_never_the_value`) | the server refuses to start, naming the setting | R `test_settings_check_the_previous_key_when_on` |
 | Settings | `MCP_ALLOWED_ORIGINS` names something that isn't an origin (round 7) | the server refuses to start, naming the setting and the entry | G `test_settings_refuse_a_bad_allowed_origin_when_on` |
 | `server.json` | missing or unparseable at startup (round 6) | the MCP's import fails, so a server with `MCP_ENABLED` doesn't start; off, it is never read | not covered at run time: the image and schema checks guard the file (Edge cases) |
 
@@ -493,10 +508,11 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
 `tests/test_mcp_native_apps.py`, `A` = `tests/test_mcp_connected_apps.py`, `R` = `tests/test_mcp_token_robustness.py`,
 `E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`; round 3: `H` =
 `tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`; round 4: `F` = `tests/test_mcp_audit_fixes.py`;
-round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas.py`; round 6: `K` =
+round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas.py`; round 9: `X` =
+`tests/test_mcp_hs512.py`; round 6: `K` =
 `tests/test_mcp_server_metadata.py`; round 7: `G` = `tests/test_mcp_origins.py`.
 
-- AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_a_p256_key_and_an_origin_when_on`
+- AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_an_hs512_secret_and_an_origin_when_on`
 - AC2 → O `test_protected_resource_metadata_names_the_mcp_url_and_its_issuer`,
   `test_the_mcp_path_metadata_names_the_resource_it_was_built_from`, `test_authorization_server_metadata`
 - AC3 → O `test_registration_makes_a_public_client_with_no_secret`,
@@ -511,7 +527,7 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_the_approved_redirect_is_on_the_host_the_consent_page_showed`
 - AC6 → O `test_deciding_needs_a_session`, `test_an_mcp_access_token_cannot_decide`,
   `test_approving_mints_a_code_for_the_callback_and_spends_the_request`, `test_denying_sends_access_denied_back_with_the_state`
-- AC7 → O `test_the_code_becomes_an_es256_at_jwt_for_the_person`, `test_a_code_works_once_and_its_reuse_ends_the_grant`,
+- AC7 → O `test_the_code_becomes_an_hs512_at_jwt_for_the_person`, `test_a_code_works_once_and_its_reuse_ends_the_grant`,
   `test_a_code_is_bound_and_a_wrong_try_spends_it` (4), `test_a_sign_out_everywhere_between_approval_and_exchange_kills_the_code`,
   `test_the_token_endpoint_takes_a_form_once_per_field`, `test_http_basic_names_the_client_and_must_agree_with_the_form`,
   `test_refresh_rotates_and_a_replaced_token_ends_the_grant`, `test_another_clients_refresh_token_is_refused_and_not_spent`,
@@ -540,7 +556,7 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
 - AC13 → O `test_no_code_or_token_reaches_a_log_line`, `test_the_signing_key_never_shows_in_the_settings_repr`,
   `test_a_good_request_goes_to_the_consent_page_and_can_be_read` (no raw id in Redis),
   `test_approving_mints_a_code_for_the_callback_and_spends_the_request` (no raw code in Redis),
-  `test_the_code_becomes_an_es256_at_jwt_for_the_person` (refresh stored hashed); R
+  `test_the_code_becomes_an_hs512_at_jwt_for_the_person` (refresh stored hashed); R
   `test_the_previous_key_never_shows_in_the_settings_repr`; H
   `test_the_request_logger_never_writes_a_consent_request_id`,
   `test_the_access_log_redacts_the_request_id_and_secret_query_values`
@@ -666,6 +682,29 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_the_card_needs_no_token_and_says_what_server_json_says`, `test_the_card_names_this_deployments_url` (remotes at
   `<base>/mcp`); E `test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j` (the challenge); S (both SDKs connect
   to `<base>/mcp`, the challenge's metadata URL and the card's remote checked against it)
+- AC28 → X `test_the_secret_is_hs512_colon_base64url_of_64_bytes`,
+  `test_anything_else_is_refused_naming_the_setting_never_the_value` (8), `test_settings_refuse_a_bad_key_at_startup_without_quoting_it`,
+  `test_a_pem_on_another_curve_is_refused_as_either_key`, `test_the_mcp_secret_is_never_the_session_secret`,
+  `test_the_legacy_warning_is_the_runbooks_command`, `test_the_kid_is_the_rfc7638_thumbprint_of_the_oct_jwk`,
+  `test_the_legacy_kid_is_the_ec_thumbprint_it_always_had`, `test_tokens_are_hs512_with_typ_and_kid`,
+  `test_a_token_whose_algorithm_is_not_its_kids_is_refused`, `test_an_mcp_token_is_never_a_session`,
+  `test_a_session_token_is_never_an_mcp_token`, `test_an_at_jwt_under_the_session_secret_is_neither` (2),
+  `test_the_migration_from_the_p256_key_signs_no_one_out`, `test_a_rotation_from_one_hs512_secret_to_the_next`; O
+  `test_the_code_becomes_an_hs512_at_jwt_for_the_person`, `test_tokens_with_another_key_audience_or_an_expiry_are_refused`,
+  `test_settings_demand_an_hs512_secret_and_an_origin_when_on`, `test_the_signing_key_never_shows_in_the_settings_repr`;
+  R `test_every_token_names_its_key_by_rfc7638_thumbprint`, `test_a_rotated_key_keeps_old_tokens_while_previous_is_set`,
+  `test_an_unknown_missing_or_mismatched_kid_is_refused`, `test_settings_check_the_previous_key_when_on`; V
+  `test_an_hs256_at_jwt_without_aud_is_never_a_session` (unchanged, still green); S (all three key stages)
+
+**Round 9 audit (2026-12-04).** An audit of this round's PR found four minor issues, all fixed:
+the PREVIOUS key is now refused when it is the session key too
+(`test_the_previous_key_is_never_the_session_secret_either`); `signing_key`/`previous_key` are cached
+by value, not rebuilt per request (about 4 µs, plus 11 µs for a legacy PEM previous key;
+`test_a_key_is_built_once_per_setting_value`); minting with the legacy P-256 key repeats the
+warning at most hourly, so a rotation never done stays in the logs
+(`test_signing_with_the_legacy_key_warns_again_at_most_hourly`); and brainstorm-k8s's seal script
+accepts any secret of 64 bytes or more, as this server does. Gate after the fixes: 2960 passed.
+
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's
@@ -831,6 +870,20 @@ MCP_PUBLIC_URL=http://localhost:8765` on port 8765, so the endpoint is `http://l
 | Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 0 | 18 passed |
 | Official SDKs, both eras, at `<base>/mcp` | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 108 checks passed: the 401 names `…/.well-known/oauth-protected-resource/mcp`; SDK 1.32.2 (2025-11-25) and SDK 2.4.0 (2026-07-28, pinned, then `'auto'`) each register, consent and exchange a code with `resource=http://localhost:8765/mcp` (the server's log: both `/oauth/authorize` calls asked for it), call the tools with the seeded numbers, refresh; the card's remote is `http://localhost:8765/mcp` |
 | By hand | `curl -X POST /mcp` without a token; `curl /mcp/server-card` | — | `Bearer resource_metadata="http://localhost:8765/.well-known/oauth-protected-resource/mcp", scope="brainstorm"`; `remotes: [{"type": "streamable-http", "url": "http://localhost:8765/mcp", …}]` |
+
+### Round 9 (2026-12-04, Python 3.12.3, Node 22.23.5): HS512
+
+The branch fast-forwarded to `origin/staging` (`d536847`). Stores as plain containers; the server run by hand at
+`MCP_PUBLIC_URL=http://localhost:8765`, the endpoint `http://localhost:8765/mcp`, through the three key stages of the
+migration in turn.
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all` | 0 | black, isort, flake8 clean; mypy clean (246 files); 2957 passed, 293 deselected, none skipped |
+| Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` (hs512 key) | 0 | 18 passed |
+| 1. The legacy PEM current | server with `MCP_SIGNING_KEY` = the old P-256 PEM; `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | the startup warning logged, word for word; 108 checks passed (both SDK generations, ES256 tokens) |
+| 2. `--rotate` | restarted with `MCP_SIGNING_KEY` = a new `hs512:` secret, `MCP_SIGNING_KEY_PREVIOUS` = the PEM; an ES256 token minted in stage 1 for a live grant, then the SDK check | 0 | the stage-1 token: `POST /mcp` 200; no warning; 108 checks passed (HS512 tokens) |
+| 3. `--drop-previous` | restarted without PREVIOUS; the same stage-1 token, then the SDK check | 0 | the stage-1 token: 401; 108 checks passed |
 
 ### Gate judges, rounds 5–7 (2026-12-04)
 

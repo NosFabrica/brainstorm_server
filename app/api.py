@@ -57,6 +57,7 @@ from app.services.nip05_service import backfill_assistant_identities
 from app.services.nsec_encryption_service import bootstrap_keys
 from app.services.support_notifier import drain_notifications
 from app.utils.auth.auth_util import warn_if_session_secret_short
+from app.utils.auth.mcp_keys import LEGACY_SIGNING_KEY_WARNING, is_legacy_pem
 from app.utils.constants import DEPLOY_ENVIRONMENT_LOCAL
 from app.utils.log_redaction import install_access_log_redaction, redact_path
 
@@ -100,6 +101,8 @@ async def lifespan(app: FastAPI):
     warn_if_session_secret_short(settings.auth_secret_key)
     if settings.mcp_enabled:
         logger.info(f"Brainstorm MCP enabled at {settings.mcp_public_url}/mcp")
+        if is_legacy_pem(settings.mcp_signing_key):
+            logger.warning(LEGACY_SIGNING_KEY_WARNING)
 
     await bootstrap_keys()
     await backfill_assistant_identities()
