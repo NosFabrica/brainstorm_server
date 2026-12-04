@@ -51,8 +51,12 @@ from app.repos.user_subscription_repo import (
     update_flash_status_on_db,
     upsert_user_subscription_on_db,
 )
-from app.services import entitlement
-from app.services.entitlement import EntitlementDecision, EntitlementReason
+from app.services import entitlement_service
+from app.services.entitlement_service import (
+    EntitlementDecision,
+    EntitlementReason,
+    UserLock,
+)
 from app.utils.datetimes import utc_now
 
 logger = loggr.get_logger(__name__)
@@ -201,7 +205,10 @@ async def apply_entitlement(
     # read *earlier* writes last, so the older view of the subscription wins.
     # Holding the lock across the HTTP call costs a row lock for one round trip,
     # which at this volume is nothing against getting the ordering wrong.
-    if not await entitlement.hold(db, external_ref, yield_if_busy=yield_if_busy):
+    held = await entitlement_service.lock_user(
+        db, external_ref, yield_if_busy=yield_if_busy
+    )
+    if held is not UserLock.HELD:
         # Only background work asks to yield. A live webhook waits, because it
         # has ten seconds to answer and nothing else to do meanwhile.
         logger.info("%s is being reconciled elsewhere; leaving it", external_ref)
@@ -328,7 +335,7 @@ async def _grant_and_record(
     *,
     existing,
 ) -> EntitlementOutcome:
-    resolution = await entitlement.settle(
+    resolution = await entitlement_service.apply_decision(
         db,
         pubkey,
         decide_entitlement(
@@ -512,7 +519,7 @@ async def set_billing_block(
     if not await brainstorm_nsec_exists_by_pubkey_on_db(db, pubkey):
         return BlockOutcome(found=False, blocked=False, revoked=False)
 
-    revoked = await entitlement.set_blocked(db, pubkey, blocked)
+    revoked = await entitlement_service.set_blocked(db, pubkey, blocked)
     await db.commit()
     logger.info("%s billing_blocked set to %s (revoked=%s)", pubkey, blocked, revoked)
     return BlockOutcome(found=True, blocked=blocked, revoked=revoked)
@@ -856,14 +863,15 @@ async def apply_payload_fallback(
     status = _FALLBACK_STATUS.get(event)
     if status is None or not external_ref:
         return False
-    if not await entitlement.hold(db, external_ref, yield_if_busy=True):
+    held = await entitlement_service.lock_user(db, external_ref, yield_if_busy=True)
+    if held is not UserLock.HELD:
         return False
     existing = await get_user_subscription_on_db(db, external_ref)
     if existing is None:
         return False
 
     if status == "expired":
-        await entitlement.revoke_billing_grant(db, external_ref)
+        await entitlement_service.revoke_billing_grant(db, external_ref)
 
     # A fallback `canceled` sets the date, per the PRD: with no effective date
     # of its own, the paid-through boundary is when the entitlement ends.

@@ -313,31 +313,53 @@ def test_bulk_assign_users_to_policy(admin_client, monkeypatch):
         "app.routers.admin.scheduling.router.scheduling_exists_on_db",
         AsyncMock(return_value=True),
     )
-    bulk = AsyncMock(return_value=2)
-    monkeypatch.setattr(
-        "app.routers.admin.scheduling.router.bulk_set_scheduling_for_pubkeys_on_db",
-        bulk,
-    )
+    bulk = _bulk_seams(monkeypatch, held={"a" * 64, "b" * 64})
 
     response = admin_client.put(
         "/admin/scheduling/3/users", json={"pubkeys": ["a" * 64, "b" * 64]}
     )
 
     assert response.status_code == 200
-    assert response.json()["assigned"] == 2
+    assert response.json() == {"assigned": 2, "skipped": []}
     _db, passed_pubkeys, passed_id = bulk.await_args.args
     assert passed_pubkeys == ["a" * 64, "b" * 64]
     assert passed_id == 3
+    assert bulk.await_args.kwargs == {"source": "admin"}
+
+
+def test_bulk_assign_leaves_a_user_someone_else_holds_and_names_them(
+    admin_client, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.admin.scheduling.router.scheduling_exists_on_db",
+        AsyncMock(return_value=True),
+    )
+    bulk = _bulk_seams(monkeypatch, held={"a" * 64})
+
+    response = admin_client.put(
+        "/admin/scheduling/3/users",
+        json={"pubkeys": ["a" * 64, "b" * 64, "c" * 64]},
+    )
+
+    assert response.json() == {"assigned": 1, "skipped": ["b" * 64]}
+    assert bulk.await_args.args[1] == ["a" * 64]
+
+
+def _bulk_seams(monkeypatch, *, held: set[str], existing=("a" * 64, "b" * 64)):
+    bulk = AsyncMock(side_effect=lambda _db, pubkeys, _id, source: len(pubkeys))
+    for name, mock in (
+        ("lock_users_for_update_on_db", AsyncMock(return_value=held)),
+        ("bulk_set_scheduling_for_pubkeys_on_db", bulk),
+        ("select_existing_pubkeys_on_db", AsyncMock(return_value=set(existing))),
+    ):
+        monkeypatch.setattr(f"app.services.entitlement_service.{name}", mock)
+    return bulk
 
 
 def test_bulk_assign_unknown_policy_404(admin_client, monkeypatch):
     monkeypatch.setattr(
         "app.routers.admin.scheduling.router.scheduling_exists_on_db",
         AsyncMock(return_value=False),
-    )
-    monkeypatch.setattr(
-        "app.routers.admin.scheduling.router.bulk_set_scheduling_for_pubkeys_on_db",
-        AsyncMock(),
     )
     response = admin_client.put("/admin/scheduling/9/users", json={"pubkeys": ["a" * 64]})
     assert response.status_code == 404

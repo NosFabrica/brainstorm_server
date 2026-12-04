@@ -38,7 +38,6 @@ from app.schemas.schemas import (
     UpdateBillingPlanBody,
 )
 from app.services.billing_service import (
-    BlockOutcome,
     apply_entitlement,
     attribute_unresolved_subscription,
     cancel_subscriber_subscription,
@@ -50,7 +49,6 @@ from app.services.billing_service import (
     update_billing_plan,
 )
 from app.services.billing_visibility_service import build_divergence_response
-from app.services.entitlement import EntitlementBusy
 from app.services.flash_catalog_service import (
     list_flash_service_plans,
     list_flash_services,
@@ -119,16 +117,6 @@ async def resync_subscription_endpoint(
     return {"applied": outcome.applied, "reason": outcome.reason.value}
 
 
-async def _set_block(db: AsyncDBSession, pubkey: str, *, blocked: bool) -> BlockOutcome:
-    try:
-        return await set_billing_block(db, pubkey, blocked=blocked)
-    except EntitlementBusy:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Billing is updating this user right now. Nothing was changed; try again.",
-        )
-
-
 @router.post(
     path="/subscriptions/{pubkey}/block",
     response_model=BillingBlockOutcome,
@@ -138,7 +126,7 @@ async def block_subscription_endpoint(
     pubkey: str,
     db: AsyncDBSession = Depends(dependency=get_db),
 ):
-    outcome = await _set_block(db, pubkey, blocked=True)
+    outcome = await set_billing_block(db, pubkey, blocked=True)
     if not outcome.found:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="No such user"
@@ -155,7 +143,7 @@ async def unblock_subscription_endpoint(
     pubkey: str,
     db: AsyncDBSession = Depends(dependency=get_db),
 ):
-    outcome = await _set_block(db, pubkey, blocked=False)
+    outcome = await set_billing_block(db, pubkey, blocked=False)
     if not outcome.found:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="No such user"

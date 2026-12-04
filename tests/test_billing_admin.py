@@ -111,18 +111,22 @@ def test_billing_access_does_not_confer_general_administration(
 def test_a_block_while_billing_reconciles_the_user_is_refused_409(
     billing_client, monkeypatch, method
 ):
-    from app.services.entitlement import EntitlementBusy
-
-    monkeypatch.setattr(
-        "app.routers.admin.billing.router.set_billing_block",
-        AsyncMock(side_effect=EntitlementBusy(PUBKEY)),
-    )
+    exists = AsyncMock(return_value=True)
+    flag = AsyncMock()
+    for target, mock in (
+        ("billing_service.brainstorm_nsec_exists_by_pubkey_on_db", exists),
+        ("entitlement_service.brainstorm_nsec_exists_by_pubkey_on_db", exists),
+        ("entitlement_service.lock_user_for_update_on_db", AsyncMock(return_value=False)),
+        ("entitlement_service.set_billing_blocked_on_db", flag),
+    ):
+        monkeypatch.setattr(f"app.services.{target}", mock)
 
     response = getattr(billing_client, method)(
         f"/admin/billing/subscriptions/{PUBKEY}/block"
     )
 
     assert response.status_code == 409
+    flag.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

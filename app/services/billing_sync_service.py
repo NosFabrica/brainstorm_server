@@ -32,7 +32,7 @@ from app.repos.user_subscription_repo import (
     select_reconcile_candidates_on_db,
     update_last_event_at_on_db,
 )
-from app.services import entitlement
+from app.services import entitlement_service
 from app.services.billing_service import (
     SETTLED_REASONS,
     EntitlementDecision,
@@ -41,6 +41,7 @@ from app.services.billing_service import (
     apply_payload_fallback,
     decide_entitlement,
 )
+from app.services.entitlement_service import UserLock
 from app.services.flash_webhook_service import RECOGNISED_EVENTS, delivery_target
 from app.utils.datetimes import utc_now
 
@@ -52,7 +53,7 @@ async def revoke_lapsed_entitlements(
 ) -> int:
     """Take back policies whose paid period ran out. Returns how many.
 
-    `decide_entitlement` judges and `entitlement` writes, exactly as they do on
+    `decide_entitlement` judges and `entitlement_service` writes, exactly as they do on
     the event path — so neither the status rule nor the admin-override rule can
     drift between the two. Flash does send `subscription.expired`,
     so this is the backstop for the delivery that never arrives: Flash stops
@@ -72,50 +73,48 @@ async def revoke_lapsed_entitlements(
     for row in await select_entitlement_candidates_on_db(db):
         if row.granted_scheduling_id is None:
             continue  # the query excludes these; belt and braces
-        decision = decide_entitlement(
-            row.flash_status,
-            cancel_effective_date=row.cancel_effective_date,
-            current_period_end=row.current_period_end,
-            now=at,
-            # The sweep reads the stored row, which records what Flash said
-            # about the subscription and nothing about the policy behind it.
-            # Unknown is the honest input, and unknown never revokes — so a
-            # subscriber mid-dunning is only ever revoked after asking Flash.
-            policy=UNKNOWN_LIFECYCLE_POLICY,
-        )
-        if decision is not EntitlementDecision.REVOKE:
+        if not _is_lapsed(row, at):
             continue
-        if await _revoke_if_still_lapsed(db, row, at):
-            revoked += 1
-            logger.info(
-                "%s lost their paid policy: the paid period ran out", row.pubkey
-            )
+        took_back = await _revoke_if_still_lapsed(db, row, at)
         # Committed per row: the sweep is idempotent, so partial progress
         # surviving a crash beats an all-or-nothing batch losing every revocation
         # it had already made. It is also what lets go of the row.
         await db.commit()
+        if took_back:
+            revoked += 1
+            logger.info(
+                "%s lost their paid policy: the paid period ran out", row.pubkey
+            )
 
     return revoked
 
 
-async def _revoke_if_still_lapsed(db: AsyncDBSession, row, at: datetime) -> bool:
-    """The row was judged before it was held, so judge it again once it is: a
-    renewal that landed in between must not be revoked on the older reading."""
-    if not await entitlement.hold(db, row.pubkey, yield_if_busy=True):
-        return False  # being reconciled right now; the next cycle sees the result
-    await db.refresh(row)
-    still_lapsed = row.granted_scheduling_id is not None and (
-        decide_entitlement(
-            row.flash_status,
-            cancel_effective_date=row.cancel_effective_date,
-            current_period_end=row.current_period_end,
-            now=at,
-            policy=UNKNOWN_LIFECYCLE_POLICY,
-        )
-        is EntitlementDecision.REVOKE
+def _is_lapsed(row, at: datetime) -> bool:
+    decision = decide_entitlement(
+        row.flash_status,
+        cancel_effective_date=row.cancel_effective_date,
+        current_period_end=row.current_period_end,
+        now=at,
+        # The sweep reads the stored row, which records what Flash said
+        # about the subscription and nothing about the policy behind it.
+        # Unknown is the honest input, and unknown never revokes — so a
+        # subscriber mid-dunning is only ever revoked after asking Flash.
+        policy=UNKNOWN_LIFECYCLE_POLICY,
     )
+    return decision is EntitlementDecision.REVOKE
+
+
+async def _revoke_if_still_lapsed(db: AsyncDBSession, row, at: datetime) -> bool:
+    """The row was judged before it was locked, so judge it again once it is: a
+    renewal that landed in between must not be revoked on the older reading."""
+    held = await entitlement_service.lock_user(db, row.pubkey, yield_if_busy=True)
+    if held is UserLock.BUSY:
+        return False  # the next cycle sees what the holder decided
+    await db.refresh(row)
+    if row.granted_scheduling_id is None or not _is_lapsed(row, at):
+        return False
     # False when an admin put them there: their period lapsing is not ours to act on.
-    return still_lapsed and await entitlement.revoke_billing_grant(db, row.pubkey)
+    return await entitlement_service.revoke_billing_grant(db, row.pubkey)
 
 
 # Outcomes where Flash answered but nothing was written — so nothing recorded

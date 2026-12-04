@@ -40,6 +40,7 @@ def seams(monkeypatch):
         svc,
     (
             ("lock_user_for_update_on_db", stubs.lock),
+            ("brainstorm_nsec_exists_by_pubkey_on_db", AsyncMock(return_value=True)),
             ("get_user_subscription_on_db", stubs.existing),
             ("get_scheduling_source_on_db", stubs.source),
             ("set_scheduling_for_pubkey_on_db", stubs.set_policy),

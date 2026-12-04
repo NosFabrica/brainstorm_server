@@ -78,6 +78,7 @@ def test_every_query_builds_against_the_real_models(monkeypatch):
     sample = {
         "db": AsyncMock(),
         "pubkey": PUBKEY,
+        "pubkeys": [PUBKEY],
         "event": "subscription.activated",
         "event_id": 1,
         "delivery_timestamp": 1700000000,

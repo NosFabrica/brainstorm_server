@@ -5,6 +5,7 @@ Rows scoped to a fresh user and policy."""
 import asyncio
 
 import pytest
+from fastapi import HTTPException
 from nostr_sdk import Keys
 from sqlalchemy import delete, select
 
@@ -13,8 +14,12 @@ from app.db_models import BrainstormNsec, Scheduling, SchedulingSource
 from app.repos.brainstorm_nsec import (
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
 )
-from app.services import entitlement
-from app.services.entitlement import EntitlementDecision, EntitlementReason
+from app.services import entitlement_service
+from app.services.entitlement_service import (
+    EntitlementDecision,
+    EntitlementReason,
+    UserLock,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -63,8 +68,8 @@ async def _state(pubkey):
 
 async def _grant(pubkey, paid):
     async with db_session() as db:
-        assert await entitlement.hold(db, pubkey)
-        return await entitlement.settle(
+        assert await entitlement_service.lock_user(db, pubkey) is UserLock.HELD
+        return await entitlement_service.apply_decision(
             db,
             pubkey,
             EntitlementDecision.GRANT,
@@ -76,16 +81,18 @@ async def _grant(pubkey, paid):
 def test_an_operator_write_is_refused_while_billing_holds_the_user():
     async def body(pubkey, comp, _paid):
         async with db_session() as billing:
-            assert await entitlement.hold(billing, pubkey)
+            assert await entitlement_service.lock_user(billing, pubkey) is UserLock.HELD
             async with db_session() as admin:
-                with pytest.raises(entitlement.EntitlementBusy):
-                    await entitlement.admin_assign(admin, pubkey, comp)
-                with pytest.raises(entitlement.EntitlementBusy):
-                    await entitlement.admin_release(admin, pubkey)
-                with pytest.raises(entitlement.EntitlementBusy):
-                    await entitlement.set_blocked(admin, pubkey, True)
+                for write in (
+                    entitlement_service.admin_assign(admin, pubkey, comp),
+                    entitlement_service.admin_release(admin, pubkey),
+                    entitlement_service.set_blocked(admin, pubkey, True),
+                ):
+                    with pytest.raises(HTTPException) as refused:
+                        await write
+                    assert refused.value.status_code == 409
         async with db_session() as admin:
-            await entitlement.admin_assign(admin, pubkey, comp)
+            await entitlement_service.admin_assign(admin, pubkey, comp)
         return await _state(pubkey)
 
     assert _run(body)[1] == ADMIN
@@ -94,21 +101,59 @@ def test_an_operator_write_is_refused_while_billing_holds_the_user():
 def test_background_work_yields_to_whoever_holds_the_user():
     async def body(pubkey, _comp, _paid):
         async with db_session() as webhook:
-            assert await entitlement.hold(webhook, pubkey)
+            assert await entitlement_service.lock_user(webhook, pubkey) is UserLock.HELD
             async with db_session() as sweep:
-                return await entitlement.hold(sweep, pubkey, yield_if_busy=True)
+                return await entitlement_service.lock_user(
+                    sweep, pubkey, yield_if_busy=True
+                )
 
-    assert _run(body) is False
+    assert _run(body) is UserLock.BUSY
+
+
+def test_nobody_to_lock_is_told_apart_from_somebody_holding_them():
+    async def body(_pubkey, _comp, _paid):
+        stranger = Keys.generate().public_key().to_hex()
+        async with db_session() as db:
+            return await entitlement_service.lock_user(db, stranger, yield_if_busy=True)
+
+    assert _run(body) is UserLock.MISSING
+
+
+def test_a_bulk_assign_skips_the_user_someone_else_holds():
+    async def body(pubkey, comp, _paid):
+        other = Keys.generate().public_key().to_hex()
+        stranger = Keys.generate().public_key().to_hex()
+        async with db_session() as db:
+            await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, other)
+        try:
+            async with db_session() as billing:
+                await entitlement_service.lock_user(billing, pubkey)
+                async with db_session() as admin:
+                    outcome = await entitlement_service.admin_assign_many(
+                        admin, [pubkey, other, stranger], comp
+                    )
+            return outcome, pubkey, await _state(pubkey), await _state(other), comp
+        finally:
+            async with db_session() as db:
+                await db.execute(
+                    delete(BrainstormNsec).where(BrainstormNsec.pubkey == other)
+                )
+
+    outcome, pubkey, held_state, other_state, comp = _run(body)
+
+    assert (outcome.assigned, outcome.skipped) == (1, [pubkey])
+    assert held_state[:2] == (None, DEFAULT)
+    assert other_state[:2] == (comp, ADMIN)
 
 
 def test_a_payment_after_a_comp_keeps_the_admin_as_the_source():
     async def body(pubkey, comp, paid):
         async with db_session() as db:
-            await entitlement.admin_assign(db, pubkey, comp)
+            await entitlement_service.admin_assign(db, pubkey, comp)
         resolution = await _grant(pubkey, paid)
         async with db_session() as db:
-            assert await entitlement.hold(db, pubkey)
-            revoked = await entitlement.revoke_billing_grant(db, pubkey)
+            assert await entitlement_service.lock_user(db, pubkey) is UserLock.HELD
+            revoked = await entitlement_service.revoke_billing_grant(db, pubkey)
         return resolution.reason, revoked, await _state(pubkey), paid
 
     reason, revoked, state, paid = _run(body)
@@ -123,8 +168,8 @@ def test_a_lapse_returns_a_billing_grant_to_the_default_policy():
         await _grant(pubkey, paid)
         granted = await _state(pubkey)
         async with db_session() as db:
-            assert await entitlement.hold(db, pubkey)
-            revoked = await entitlement.revoke_billing_grant(db, pubkey)
+            assert await entitlement_service.lock_user(db, pubkey) is UserLock.HELD
+            revoked = await entitlement_service.revoke_billing_grant(db, pubkey)
         return granted, revoked, await _state(pubkey), paid
 
     granted, revoked, state, paid = _run(body)
@@ -138,7 +183,7 @@ def test_blocking_takes_back_a_billing_grant_and_stops_the_next_one():
     async def body(pubkey, _comp, paid):
         await _grant(pubkey, paid)
         async with db_session() as db:
-            revoked = await entitlement.set_blocked(db, pubkey, True)
+            revoked = await entitlement_service.set_blocked(db, pubkey, True)
         regrant = await _grant(pubkey, paid)
         return revoked, regrant.reason, await _state(pubkey)
 
@@ -152,7 +197,7 @@ def test_blocking_takes_back_a_billing_grant_and_stops_the_next_one():
 def test_blocking_someone_on_the_default_policy_takes_nothing_back():
     async def body(pubkey, _comp, _paid):
         async with db_session() as db:
-            return await entitlement.set_blocked(db, pubkey, True)
+            return await entitlement_service.set_blocked(db, pubkey, True)
 
     assert _run(body) is False
 
@@ -160,9 +205,9 @@ def test_blocking_someone_on_the_default_policy_takes_nothing_back():
 def test_blocking_leaves_an_admin_assignment_alone():
     async def body(pubkey, comp, _paid):
         async with db_session() as db:
-            await entitlement.admin_assign(db, pubkey, comp)
+            await entitlement_service.admin_assign(db, pubkey, comp)
         async with db_session() as db:
-            revoked = await entitlement.set_blocked(db, pubkey, True)
+            revoked = await entitlement_service.set_blocked(db, pubkey, True)
         return revoked, await _state(pubkey), comp
 
     revoked, state, comp = _run(body)
