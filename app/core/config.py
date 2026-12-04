@@ -212,6 +212,54 @@ class Settings(BaseSettings):
     open_ranking_require_auth: bool = Field(default=False)
     # Longest NWT lifetime (exp minus iat/created_at) accepted, in seconds.
     open_ranking_nwt_max_lifetime_seconds: int = Field(default=3600)
+    # --- Brainstorm MCP and its OAuth 2.1 authorization server ----------------
+    # (ADR public-mcp/0001). Off by default: mounts /mcp, /oauth/* and
+    # /.well-known/oauth-* only where an operator turned it on.
+    mcp_enabled: bool = Field(default=False)
+    # The MCP's public URL: the protected resource, every access token's `aud`,
+    # and the OAuth issuer. An origin: https, or http on localhost/127.0.0.1.
+    mcp_public_url: str = Field(default="https://mcp.brainstorm.world")
+    # PEM of an EC P-256 private key (PKCS#8 or SEC1) that signs access tokens.
+    # A secret; required when MCP_ENABLED. `\n` escapes are read as newlines.
+    mcp_signing_key: str = Field(default="", repr=False)
+    # The key MCP_SIGNING_KEY replaced, for verifying only: rotate by moving
+    # the old key here and a new one into MCP_SIGNING_KEY; tokens signed by the
+    # old key keep working until they expire. Remove it after
+    # MCP_ACCESS_TOKEN_MINUTES. Optional; a secret.
+    mcp_signing_key_previous: str = Field(default="", repr=False)
+    # The Relay MCP, named in this MCP's instructions with the person's npub.
+    mcp_relay_url: str = Field(default="https://search.brainstorm.world/mcp")
+    mcp_access_token_minutes: int = Field(default=60, gt=0)
+    # A refresh token unused this long ends its grant (sliding: each refresh renews it).
+    mcp_refresh_token_days: int = Field(default=30, gt=0)
+    # A refresh token replaced less than this long ago, presented again by its
+    # own client, is a retry of a refresh whose answer was lost: it rotates
+    # again instead of ending the grant. 0 turns the grace off.
+    mcp_refresh_reuse_grace_seconds: int = Field(default=30, ge=0, le=300)
+    # MCP requests one signed-in person may make in a minute, every app together.
+    mcp_rate_limit_per_minute: int = Field(default=60, gt=0)
+    # Per-IP limit on each /oauth/* endpoint, per minute. Generous: hosted apps
+    # (Claude.ai, ChatGPT) reach /oauth/token for all their users from a few
+    # shared addresses. Refreshes are also limited per grant (rate_limiting.py).
+    oauth_rate_limit_per_minute: int = Field(default=300, gt=0)
+    # Per-IP limit on /oauth/register, per hour: each registration is a row
+    # anyone can make. Raise it for an app that registers (DCR) for all its
+    # users from a few shared addresses.
+    oauth_register_rate_limit_per_hour: int = Field(default=600, gt=0)
+    # Per-IP limit, per minute, on client metadata documents fetched (cache
+    # misses at /oauth/authorize): each is an outbound fetch and a Redis entry.
+    oauth_client_document_fetches_per_minute: int = Field(default=30, gt=0)
+    # Registrations no grant uses yet (forgotten after a day). Past this many,
+    # /oauth/register answers 503 with Retry-After until the sweep catches up.
+    mcp_max_unused_clients: int = Field(default=50000, gt=0)
+    # Private-use callback schemes taken from apps without a reverse-DNS
+    # scheme (RFC 8252 § 7.1). Comma-separated; the blocklist wins over it.
+    mcp_app_schemes: str = Field(default="cursor,vscode,vscode-insiders,windsurf,zed")
+    # Browser origins allowed to call POST /mcp besides this deployment's own and
+    # loopback ones (ADR public-mcp/0001 D24): comma-separated exact origins
+    # (scheme://host[:port]); "*" allows any well-formed origin (the escape
+    # hatch). A request with no Origin is always allowed.
+    mcp_allowed_origins: str = Field(default="")
 
     @model_validator(mode="after")
     def _user_ids_need_a_scorecard_database(self) -> "Settings":
@@ -219,6 +267,28 @@ class Settings(BaseSettings):
             raise ValueError("USER_IDS_ENABLED needs SCORECARD_DB_URL")
         if self.scores_in_postgres and not self.user_ids_enabled:
             raise ValueError("SCORES_IN_POSTGRES needs USER_IDS_ENABLED")
+        return self
+
+    @model_validator(mode="after")
+    def _mcp_needs_a_signing_key_and_an_origin(self) -> "Settings":
+        # Checked only when on, so a deployment without the MCP needs neither.
+        if not self.mcp_enabled:
+            return self
+        from app.utils.auth.mcp_keys import check_public_origin, load_signing_key
+        from app.utils.auth.mcp_origins import parse_allowed_origins
+
+        self.mcp_public_url = check_public_origin(self.mcp_public_url)
+        parse_allowed_origins(self.mcp_allowed_origins)
+        if not self.mcp_signing_key.strip():
+            raise ValueError("MCP_ENABLED needs MCP_SIGNING_KEY (a P-256 key, PEM)")
+        load_signing_key(self.mcp_signing_key)
+        if self.mcp_signing_key_previous.strip():
+            try:
+                load_signing_key(self.mcp_signing_key_previous)
+            except ValueError as e:
+                raise ValueError(
+                    str(e).replace("MCP_SIGNING_KEY", "MCP_SIGNING_KEY_PREVIOUS", 1)
+                ) from None
         return self
 
     @property

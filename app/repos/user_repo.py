@@ -13,6 +13,7 @@ from app.core.tier_thresholds import (
     TIER_MEDIUM_HIGH,
     classify_tier,
 )
+from app.neo4j_db.query_timeout import timed
 from app.repos.scorecard_repo import (
     NO_SCORE,
     Members,
@@ -64,7 +65,7 @@ async def _get_pubkeys_with_influence(
     """
 
     influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
-    result = await session.run(query, pubkey=pubkey, influence_key=influence_key)
+    result = await session.run(timed(query), pubkey=pubkey, influence_key=influence_key)
 
     return [
         UserConnection(pubkey=record["pubkey"], influence=record["influence"])
@@ -79,11 +80,11 @@ async def _connections_from_scorecards(
     each one's pubkey and Influence. A node without an id keeps its pubkey and
     has no score."""
     result = await session.run(
-        f"""
+        timed(f"""
         MATCH {match_clause}
         RETURN other.user_id AS id,
             CASE WHEN other.user_id IS NULL THEN other.pubkey END AS pubkey
-        """,
+        """),
         pubkey=pubkey,
     )
     rows = [(record["id"], record["pubkey"]) async for record in result]
@@ -164,7 +165,7 @@ async def count_following_user(session: AsyncNeoSession, pubkey: str) -> int:
     RETURN COUNT(*) AS count
     """
 
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     return record["count"] if record else 0
 
@@ -178,7 +179,7 @@ async def count_user_follows(session: AsyncNeoSession, pubkey: str) -> int:
     RETURN COUNT(*) AS count
     """
 
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     return record["count"] if record else 0
 
@@ -194,7 +195,7 @@ async def pubkeys_following_someone(
     WHERE user.pubkey IN $pubkeys AND other <> user
     RETURN DISTINCT user.pubkey AS pubkey
     """
-    result = await session.run(query, pubkeys=pubkeys)
+    result = await session.run(timed(query), pubkeys=pubkeys)
     return {record["pubkey"] async for record in result}
 
 
@@ -208,7 +209,7 @@ async def count_muting_user(session: AsyncNeoSession, pubkey: str) -> int:
     RETURN COUNT(*) AS count
     """
 
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     return record["count"] if record else 0
 
@@ -220,7 +221,7 @@ async def count_user_mutes(session: AsyncNeoSession, pubkey: str) -> int:
     RETURN COUNT(*) AS count
     """
 
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     return record["count"] if record else 0
 
@@ -235,7 +236,7 @@ async def count_reporting_user(session: AsyncNeoSession, pubkey: str) -> int:
     RETURN COUNT(*) AS count
     """
 
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     return record["count"] if record else 0
 
@@ -247,7 +248,7 @@ async def count_user_reports(session: AsyncNeoSession, pubkey: str) -> int:
     RETURN COUNT(*) AS count
     """
 
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     return record["count"] if record else 0
 
@@ -269,7 +270,7 @@ async def get_influence_for_observer(
     RETURN user[$property_name] AS influence
     """
 
-    result = await session.run(query, pubkey=pubkey, property_name=property_name)
+    result = await session.run(timed(query), pubkey=pubkey, property_name=property_name)
     record = await result.single()
     return record["influence"] if record and record["influence"] is not None else None
 
@@ -317,7 +318,7 @@ async def get_qualifying_asserters_for_observer(
     RETURN pk, influence
     """
     result = await session.run(
-        query,
+        timed(query),
         pubkeys=pubkeys,
         property_name=property_name,
         min_influence=min_influence,
@@ -404,7 +405,7 @@ async def get_counts_and_influence(
     MATCH (user:NostrUser {{pubkey: $pubkey}}){_OUTBOUND_COUNT_BLOCKS}
     RETURN {influence} AS influence, following, muting, reporting
     """
-    result = await session.run(query, pubkey=pubkey, influence_key=influence_key)
+    result = await session.run(timed(query), pubkey=pubkey, influence_key=influence_key)
     record = await result.single()
     if not record:
         return OutboundCounts(None, 0, 0, 0)
@@ -465,7 +466,7 @@ async def get_outbound_counts_and_influence(
         {_expand(_TIER_PREDICATES[FLAGGED_TIER], "user")} AS flagged_by_observer
     """
     result = await session.run(
-        query,
+        timed(query),
         pubkey=pubkey,
         influence_key=influence_key,
         verified_line=verified_line,
@@ -538,7 +539,7 @@ async def _outbound_overview_from_scorecards(
     RETURN following, muting, reporting, candidates,
         {_reporter_ids("user")} AS own_reporters
     """
-    result = await session.run(query, pubkey=pubkey)
+    result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     if not record:
         return OutboundOverview(None, 0, 0, 0, False, 0, None)
@@ -610,7 +611,7 @@ async def get_trust_signals_for_pubkeys(
         coalesce({_expand(_TIER_PREDICATES[FLAGGED_TIER], "user")}, false) AS flagged
     """
     result = await session.run(
-        query,
+        timed(query),
         pubkeys=pubkeys,
         influence_key=influence_key,
         verified_line=verified_line,
@@ -637,11 +638,11 @@ async def _trust_signals_from_scorecards(
     """`get_trust_signals_for_pubkeys`, graph first: the graph gives each
     subject's reporters, the Scorecard database every score."""
     result = await session.run(
-        f"""
+        timed(f"""
         UNWIND $pubkeys AS pk
         MATCH (user:NostrUser {{pubkey: pk}})
         RETURN pk AS pubkey, {_reporter_ids("user")} AS reporters
-        """,
+        """),
         pubkeys=pubkeys,
     )
     reporters = {record["pubkey"]: record["reporters"] async for record in result}
@@ -891,10 +892,10 @@ async def _section_connections_from_scorecards(
     with_total: bool,
 ) -> tuple[list[UserConnectionItem], tuple[float, str] | None, int | None]:
     result = await session.run(
-        f"""
+        timed(f"""
         MATCH (user:NostrUser {{pubkey: $pubkey}}){_members_blocks(scan)}
         RETURN ids, no_id, reported
-        """,
+        """),
         pubkey=pubkey,
     )
     (members,) = await _members_from(
@@ -1073,7 +1074,7 @@ async def get_paginated_section_connections(
     RETURN {return_tail}
     """
 
-    result = await session.run(query, **params)
+    result = await session.run(timed(query), **params)
     record = await result.single()
     rows = record["rows"] if record else []
     total = (
@@ -1150,7 +1151,7 @@ async def get_paginated_flagged_connections(
         order=order,
     )
 
-    result = await session.run(query, **params)
+    result = await session.run(timed(query), **params)
     record = await result.single()
     rows = record["rows"] if record else []
     total = (int(record["total"]) if record else 0) if with_total else None
@@ -1232,7 +1233,7 @@ async def get_all_section_stats(
     blocks.append("RETURN " + ", ".join(return_fields))
     query = "\n".join(blocks)
 
-    result = await session.run(query, **params)
+    result = await session.run(timed(query), **params)
     record = await result.single()
 
     def _stats_for(name: str) -> ConnectionStats:
@@ -1274,7 +1275,7 @@ async def _members_of_every_section(
         f"{field}_{name}" for name in names for field in ("ids", "no_id", "reported")
     )
     result = await session.run(
-        f"MATCH (user:NostrUser {{pubkey: $pubkey}}){blocks}\nRETURN {fields}",
+        timed(f"MATCH (user:NostrUser {{pubkey: $pubkey}}){blocks}\nRETURN {fields}"),
         pubkey=pubkey,
     )
     record = await result.single()
@@ -1419,7 +1420,7 @@ async def get_user_graph_data(
         reporting
     """
     result = await session.run(
-        query,
+        timed(query),
         pubkey=pubkey,
         influence_key=influence_key,
         reporter_cutoff=reporter_cutoff,
@@ -1473,7 +1474,9 @@ async def batch_influence_for_pubkeys(
     OPTIONAL MATCH (user:NostrUser {pubkey: pk})
     RETURN pk AS pubkey, user[$influence_key] AS influence
     """
-    result = await session.run(query, pubkeys=pubkeys, influence_key=influence_key)
+    result = await session.run(
+        timed(query), pubkeys=pubkeys, influence_key=influence_key
+    )
     out: dict[str, float | None] = {pk: None for pk in pubkeys}
     async for record in result:
         out[record["pubkey"]] = record["influence"]
@@ -1502,7 +1505,7 @@ async def get_ta_observees_for_observer(
     RETURN user.pubkey AS pubkey, score AS influence
     """
     result = await session.run(
-        query, influence_key=f"influence_{observer_pubkey}", floor=cutoff - 0.01
+        timed(query), influence_key=f"influence_{observer_pubkey}", floor=cutoff - 0.01
     )
     return {
         record["pubkey"]
@@ -1529,10 +1532,10 @@ async def get_top_inbound_by_influence(
 
     if settings.scores_in_postgres:
         result = await session.run(
-            f"""
+            timed(f"""
             MATCH (other:NostrUser)-[:{relation}]->(user:NostrUser {{pubkey: $pubkey}})
             RETURN collect(other.user_id) AS ids, collect({_NO_ID_PUBKEY}) AS no_id
-            """,
+            """),
             pubkey=pubkey,
         )
         record = await result.single()
@@ -1559,7 +1562,7 @@ async def get_top_inbound_by_influence(
     LIMIT $limit
     """
     result = await session.run(
-        query, pubkey=pubkey, influence_key=influence_key, limit=int(limit)
+        timed(query), pubkey=pubkey, influence_key=influence_key, limit=int(limit)
     )
     return [
         UserConnection(pubkey=record["pubkey"], influence=record["influence"])
@@ -1763,7 +1766,7 @@ async def get_network_alert_candidates(
             max_candidates=int(max_candidates),
         )
     result = await session.run(
-        _ALERT_CANDIDATES_QUERY,
+        timed(_ALERT_CANDIDATES_QUERY),
         observer_pubkey=observer_pubkey,
         influence_key=influence_key,
         hops_key=hops_key,
@@ -1787,7 +1790,7 @@ async def _alert_candidates_from_scorecards(
     """`get_network_alert_candidates`, graph first. A live count can't exceed
     the number of reporters, so only users with enough reporters leave the graph."""
     result = await session.run(
-        f"""
+        timed(f"""
         MATCH (observer:NostrUser {{pubkey: $observer_pubkey}})
         CALL (observer) {{
             MATCH (:NostrUser)-[:REPORTS]->(bob:NostrUser)
@@ -1803,7 +1806,7 @@ async def _alert_candidates_from_scorecards(
             }}) AS candidates
         }}
         RETURN candidates
-        """,
+        """),
         observer_pubkey=observer,
         min_reporters=MIN_ALERT_REPORTERS,
     )
@@ -1847,11 +1850,11 @@ async def _live_counts_from_scorecards(
     `cutoff`: the graph returns the raters, the Scorecard database says which
     are above the line. A pubkey with no node is left out."""
     result = await session.run(
-        f"""
+        timed(f"""
         UNWIND $pubkeys AS pk
         MATCH (bob:NostrUser {{pubkey: pk}})
         RETURN pk AS pubkey, {_raters(rel_type, "bob")} AS raters
-        """,
+        """),
         pubkeys=pubkeys,
     )
     raters = {record["pubkey"]: record["raters"] async for record in result}
@@ -1920,7 +1923,7 @@ async def count_above_cutoff_followers_capped(
     RETURN pk AS pubkey, capped_followers
     """
     result = await session.run(
-        query,
+        timed(query),
         pubkeys=pubkeys,
         influence_key=influence_key,
         cutoff=cutoff,
@@ -1962,7 +1965,7 @@ async def count_verified_muters(
     RETURN pk AS pubkey, verified_muters
     """
     result = await session.run(
-        query,
+        timed(query),
         pubkeys=pubkeys,
         influence_key=influence_key,
         verified_threshold=verified_threshold,
@@ -1996,8 +1999,10 @@ async def get_pubkeys_scored_by_observer(
 ) -> list[str]:
     """Every node holding any of the observer's score properties. A label scan."""
     result = await session.run(
-        "MATCH (n:NostrUser) WHERE any(k IN $keys WHERE n[k] IS NOT NULL) "
-        "RETURN n.pubkey AS pubkey",
+        timed(
+            "MATCH (n:NostrUser) WHERE any(k IN $keys WHERE n[k] IS NOT NULL) "
+            "RETURN n.pubkey AS pubkey"
+        ),
         keys=keys,
     )
     return [r["pubkey"] async for r in result]
@@ -2011,7 +2016,8 @@ async def get_score_keys_on_node(session: AsyncNeoSession, pubkey: str) -> list[
     """Every observer's score property names one node holds. Read by keys, so
     no label scan."""
     result = await session.run(
-        "MATCH (n:NostrUser {pubkey: $pubkey}) RETURN keys(n) AS keys", pubkey=pubkey
+        timed("MATCH (n:NostrUser {pubkey: $pubkey}) RETURN keys(n) AS keys"),
+        pubkey=pubkey,
     )
     record = await result.single()
     if record is None:
@@ -2068,11 +2074,11 @@ async def count_nodes_without_user_id(session) -> tuple[int, int]:
     """(nodes that should have a `user_id` and do not, nodes that cannot have one
     because their pubkey is not 64-char lowercase hex). Reads `user_id` on every
     node, `pubkey` only on those without one."""
-    result = await session.run("""
+    result = await session.run(timed("""
         MATCH (u:NostrUser) WHERE u.user_id IS NULL
         WITH u.pubkey IS NOT NULL AND u.pubkey =~ '[0-9a-f]{64}' AS well_formed
         RETURN sum(CASE WHEN well_formed THEN 1 ELSE 0 END) AS missing,
                sum(CASE WHEN well_formed THEN 0 ELSE 1 END) AS malformed
-        """)
+        """))
     record = await result.single()
     return record["missing"], record["malformed"]

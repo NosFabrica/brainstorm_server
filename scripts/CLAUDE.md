@@ -275,6 +275,36 @@ Fallback if a rebuild is not possible: remove the properties in place in id-rang
 
 Held by `tests/test_rebuild_neo4j.py`; the whole procedure is rehearsed end to end outside this repo.
 
+### `mcp_sdk_check/` (Node, not Python)
+
+Signs in to the Brainstorm MCP with the **official MCP TypeScript SDK** (`@modelcontextprotocol/sdk`, pinned in its
+`package.json` and `package-lock.json`) the way an MCP client does — the 401, RFC 9728 and RFC 8414 discovery, dynamic registration, PKCE,
+the code exchange, the SDK's own refresh — and then lists and calls tools. The one browser step (Brainstorm-UI's
+`/connect`) is done as that page does it: a throwaway nostr key signs in through `/authChallenge` (kind 22242), then
+`GET /oauth/requests/{id}` and `POST /oauth/decide` with the session. It also checks both discovery documents field
+by field, a refresh retry within the grace, and Connected apps (list, disconnect, the next call refused). Story
+`public-mcp/1`'s Checks record its runs.
+
+It runs twice over, each with its own sign-in and grant: as a 2025 client (`@modelcontextprotocol/sdk` 1.x,
+`initialize`, 2025-11-25) and as a 2026-07-28 one (`@modelcontextprotocol/client` 2.x, `versionNegotiation` pinned to
+2026-07-28: no `initialize`, `server/discover`, per-request `_meta`, `Mcp-Method`/`Mcp-Name`; then `'auto'`, which
+must find the modern era by itself). The 2026-07-28 half also checks `serverInfo`'s description, website and
+icons (from `server.json`) and fetches the server card (`GET /mcp/server-card`, no token, then a 304 on its ETag). Both SDKs validate every `structuredContent` against the tool's `outputSchema`
+and fail the call when it doesn't conform. The 2026-07-28 half also sends a few malformed requests by hand (no
+`Mcp-Method`, a wrong `Mcp-Name`, an unknown version, `initialize`) and checks the 400/404 and error codes.
+
+```bash
+cd scripts/mcp_sdk_check && npm ci            # from package-lock.json; node_modules is git-ignored
+# a server with MCP_ENABLED=true MCP_PUBLIC_URL=http://localhost:8765 on port 8765, then:
+SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs
+```
+
+`SEED_LOCAL=1` marks the account's scores computed and seeds a three-node graph in the local test containers
+(`POSTGRES_CONTAINER` and `NEO4J_CONTAINER`, default `bsmcp-postgres` and `bsmcp-neo4j`), checks the numbers the graph tools return, and removes the graph after; without
+it the graph tools answer with a tool error (no scores yet), which still exercises the protocol. Each run signs in
+with a new key, so it creates a Brainstorm account: point `MCP_URL`/`API_URL` at staging only knowingly, never at
+production. Exit 0 only if every check passed. Dev tooling: never part of the server's image or the Python gate.
+
 ## When to add a new script
 
 Add one if:

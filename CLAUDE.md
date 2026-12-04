@@ -24,7 +24,7 @@ The map of the estate's repos and deployments is
 | **strfry / neofry** | Local Nostr relays. The server publishes signed TA (Trusted Assertions) events to them and consumes incoming events. |
 | **Nostr SDK** | `nostr_sdk` Python bindings, used for parsing pubkeys (npub ↔ hex), event signing, and relay clients. |
 
-## Two key flows worth knowing
+## Three key flows worth knowing
 
 ### 1. GrapeRank score publishing
 `Redis queue nostr_results_message_queue` → [`consume_nostr_upload_messages`](app/message_queue_tasks/message_queue_consumer.py) → [`process_nostr_upload_message`](app/message_queue_tasks/upload_nostr_events.py) → signs TA events and publishes them to the relays. The search relay picks the scores up from there; the server writes to no search index.
@@ -33,6 +33,22 @@ The map of the estate's repos and deployments is
 Profile search is served by the shared search relay (`wss://search.brainstorm.world`, vespa-relay), not this server. The only search endpoint left here is ORE-05 `POST /search/pubkeys` ([`open_ranking/search.py`](app/routers/open_ranking/search.py)), which forwards to the relay's public `/search/pubkeys` backend ([`app/core/search_relay.py`](app/core/search_relay.py), `SEARCH_RELAY_URL`) and returns its status, body, `X-Reason` and `Retry-After` unchanged. The relay validates, ranks and gates the pov; we name our House Observer (`default_observer_pubkey()`) as `observer` on every forwarded body (the relay keeps none), force the NWT signer as `pov` when auth is on, and answer 503 + `X-Reason` if the relay is unreachable or off-spec. A pov whose 10040 names a rank service gets 200, with empty results while its scores are still mirroring; no 10040 is a 422. We cache nothing, so an empty answer isn't held for its `ttl`. With auth on, a global `relevance` search still gets the House view: the relay ignores `pov` for global algorithms (ORE-01), deliberately. We are the only Open Ranking provider (the relay has no capability document).
 
 ORE-04 `POST /recommend/pubkeys` ([`open_ranking/recommend.py`](app/routers/open_ranking/recommend.py)) recommends **merchants**: every distinct author of the kind-30402 listings the relay returns for `sort:rank observer:<pov>`, ranked by the pov's GrapeRank influence — the number ORE-03 gives — and only then cut to `limit`, because the relay's order is by match tier and a coarse 0..100 rank. The relay's gate is the only trust filter: a seller our graph has no score for (a stale card, or a pov ranked by another provider) stays, last, in the relay's order. Algorithms `merchants` (House view), `merchants-pov`, and the `topic: true` pair `merchants-topic` / `merchants-topic-pov`; the first two ignore a topic, as a global algorithm ignores a pov. A topic loses its quotes (an unclosed one would swallow the lens tokens) and any extension-shaped word (`include:spam`). Reads go through two NIP-FE slots (the relay's per-client cap) and an answer is reused for 5 minutes in-process.
+
+### 3. The Brainstorm MCP (off unless `MCP_ENABLED`)
+Any AI agent signs in with any nostr key and reads people, trust and the person's own account, ranked through them
+([ADR public-mcp/0001](engineering-team/decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md)). This server is the
+MCP's OAuth 2.1 authorization server: `/oauth/authorize` → Brainstorm-UI's `/connect` (the person allows it with their
+session) → `/oauth/token` mints ES256 `at+jwt` access tokens (their own key, `MCP_SIGNING_KEY`) and rotating refresh
+tokens; `POST /mcp` checks the token, its grant and the session version on every call, and its tools call the same
+services the HTTP routes do ([`app/routers/mcp/`](app/routers/mcp/CLAUDE.md)). It speaks MCP 2026-07-28 (stateless:
+`server/discover`, no `initialize`) beside 2025-11-25, 2025-06-18 and 2025-03-26, chosen per request, and every tool
+answers `structuredContent` to its `outputSchema` (ADR public-mcp/0001 D21). `server.json` (root) is its MCP Registry entry
+and the one source of `serverInfo`'s and the server card's metadata; the card is `GET /mcp/server-card`, no sign-in
+(ADR D23). Signing out everywhere ends every grant,
+and the person ends one from Brainstorm-UI's Connected apps (`GET`/`DELETE /oauth/grants`). Native apps connect with
+their own scheme (`cursor://…`), PKCE mandatory. Key rotation: `MCP_SIGNING_KEY_PREVIOUS` verifies the old key's
+tokens until removed. `scripts/mcp_sdk_check/` signs in with the official MCP TypeScript SDK against a running server.
+Event search is not here: it is the Relay MCP in vespa-relay (`https://search.brainstorm.world/mcp`).
 
 ## Directory map
 

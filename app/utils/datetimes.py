@@ -31,3 +31,9 @@ def as_naive_utc(dt: datetime | None) -> datetime | None:
     if dt is not None and dt.tzinfo is not None:
         return dt.astimezone(timezone.utc).replace(tzinfo=None)
     return dt
+
+
+def iso_utc_z(dt: datetime) -> str:
+    """ISO-8601 in UTC with a Z, to the second: what an API answer carries, so
+    a reader never takes it for local time. Naive is UTC by convention."""
+    return as_naive_utc(dt).replace(microsecond=0).isoformat() + "Z"

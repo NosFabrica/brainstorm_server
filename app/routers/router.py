@@ -14,6 +14,7 @@ from app.routers.billing.router import router as billing_public_router
 from app.routers.compromised.router import router as compromised_router
 from app.routers.graperank.router import router as graperank_router
 from app.routers.graph.router import router as graph_router
+from app.routers.mcp import include_mcp_routers
 from app.routers.network_alerts.router import router as network_alerts_router
 from app.routers.nip05.router import router as nip05_router
 from app.routers.open_ranking.router import router as open_ranking_router
@@ -98,6 +99,11 @@ router.include_router(
     router=open_ranking_router,
     tags=["open-ranking"],
 )
+
+# The Brainstorm MCP and its OAuth server (ADR public-mcp/0001): /mcp, /oauth/*
+# and /.well-known/oauth-*, root-mounted because the specs fix the paths. Only
+# where MCP_ENABLED is on.
+include_mcp_routers(router)
 
 # NIP-05 verification. Root-mounted — the spec fixes the path.
 router.include_router(router=nip05_router, tags=["nip05"])

@@ -25,6 +25,7 @@ app/utils/
 │   └── rate_limiting.py     # Redis-backed rate limiter + trusted-proxy client IP
 ├── datetimes.py             # utc_now() for the naive timestamp columns
 ├── etags.py                 # etag_digest() + the 304 helpers
+├── log_redaction.py         # Secrets in a URL out of the request and access logs (MCP, ADR public-mcp/0001 D16)
 └── constants.py             # Truly app-wide constants
 ```
 
@@ -52,6 +53,8 @@ admin-specific). It chains after `verify_token` and checks
 
 - **`auth_util.py`** — `create_jwt_token(...)` mints session tokens with standard `sub`/`iat`/`exp` (+ `is_admin` for UI display, `session_version` for revocation); `decrypt_jwt_token(...)` is the one session-token decode path (library-enforced expiry, `None` on any invalid token). SQLAdmin panel: `sql_admin_create_jwt_token` / `sql_admin_verify_jwt_token`. Also `generate_secure_password()` (used as default for `BrainstormRequest.password`), and `warn_if_session_secret_short()` — the startup warning (never a refusal) for an `AUTH_SECRET_KEY` under 32 bytes.
 - **`auth_models.py`** — `JWTData` (pubkey, optional `is_admin`, `session_version`).
+- **`mcp_keys.py`** — pure (no settings import, so the settings validator can call it): `check_public_origin` and `load_signing_key` (a P-256 PEM, `\n` escapes read as newlines, cached by value).
+- **`mcp_tokens.py`** — the MCP's access tokens (RFC 9068): `mint_access_token` (ES256, `typ: at+jwt`, `kid`, `iss` = `aud` = `MCP_PUBLIC_URL`) and `decode_access_token` (pins ES256, demands the `typ`, `iss`, `aud` and claims; `None` for anything else, a session token included). `kid` is the key's RFC 7638 thumbprint; `verification_keys()` holds `MCP_SIGNING_KEY` and, while set, `MCP_SIGNING_KEY_PREVIOUS` (verify only), and a token whose `kid` names neither (or none) is refused before its signature is checked. `decrypt_jwt_token` in turn refuses any `at+jwt`. Whether the grant is live is the service's question, not this module's.
 - **`nip98.py`** — validates a NIP-98 signed event:
   - method/URL tags match the inbound request
   - id + signature verify (via `signed_event.py`)
@@ -106,6 +109,13 @@ check in `user_service.py`.
   (`PASSKEY_*_RATE_LIMIT_PER_MINUTE`). `rate_limit_nip05` caps
   `/.well-known/nostr.json` (`NIP05_RATE_LIMIT_PER_MINUTE`, generous: it only
   stops a loop).
+- The MCP (ADR public-mcp/0001 D10, D18): `rate_limit_oauth(endpoint)` per IP per `/oauth/*` endpoint
+  (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), except `/oauth/register`:
+  `rate_limit_oauth_register` per IP per hour (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 600);
+  `validate_client_document_fetch_allowed(ip)` (metadata-document fetches, `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`,
+  30); `validate_mcp_refresh_allowed(grant_id)`
+  (10 / 60s per grant, so one looping client can't spend its app's shared IP budget), and
+  `validate_mcp_call_allowed(pubkey)` (`MCP_RATE_LIMIT_PER_MINUTE` per person, every app together).
 - `validate_subscription_refresh_allowed(pubkey)` (12 / 60s) and
   `validate_flash_record_read_allowed(operator_pubkey)` (30 / 60s) — per-pubkey
   billing throttles. All limiters share `_enforce_window`.
@@ -160,6 +170,12 @@ host's local clock and skews against the columns the database fills with
 
 `as_naive_utc(dt)` — normalizes a DB value that may come back tz-aware (prod
 timestamptz drift) to naive UTC before comparing against `utc_now()`.
+
+`iso_utc_z(dt)` — a datetime as an answer carries it: ISO-8601 in UTC with `Z`,
+to the second, naive or aware alike (the MCP's answers and Connected apps).
+
+Never `utc_now().timestamp()` for epoch seconds: `.timestamp()` reads a naive
+datetime as the host's local time. Use `time.time()`.
 
 ## constants.py
 

@@ -78,6 +78,26 @@ _DUMMY_ENV = {
         "be7bf5de068c1d842ed34a7c270507ec940f5ea51671cfd062a95e9d09420d0a"
     ),
 }
+
+
+def _test_mcp_signing_key() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+
+
+# The MCP on, so /mcp, /oauth/* and /.well-known/oauth-* are mounted for the fast
+# suite (as FLASH_ENABLED above); a fresh key per run, never one from a file.
+_DUMMY_ENV["MCP_ENABLED"] = "true"
+_DUMMY_ENV["MCP_PUBLIC_URL"] = "https://mcp.test.example"
+_DUMMY_ENV["MCP_SIGNING_KEY"] = _test_mcp_signing_key()
+
 for _key, _value in _DUMMY_ENV.items():
     os.environ.setdefault(_key, _value)
 
@@ -187,9 +207,7 @@ def caller() -> _Caller:
 @pytest.fixture
 def client(caller: _Caller):
     async def _fake_verify_token(request: Request) -> None:
-        request.state.jwt_data = JWTData(
-            nostr_pubkey=caller.pubkey
-        )
+        request.state.jwt_data = JWTData(nostr_pubkey=caller.pubkey)
 
     app.dependency_overrides[verify_token] = _fake_verify_token
     test_client = TestClient(app)

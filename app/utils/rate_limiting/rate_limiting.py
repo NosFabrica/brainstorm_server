@@ -195,6 +195,57 @@ async def validate_support_message_allowed(pubkey: str) -> None:
     )
 
 
+# The MCP's OAuth endpoints (ADR public-mcp/0001 D10): unauthenticated, so per
+# IP and never per pubkey; one bucket per endpoint, one setting for all.
+def rate_limit_oauth(endpoint: str) -> Callable[[Request], Awaitable[None]]:
+    return rate_limit_per_ip(
+        f"oauth_{endpoint}", lambda: settings.oauth_rate_limit_per_minute, 60
+    )
+
+
+# A grant refreshes about once an hour; this many a minute is a client in a
+# loop, which shouldn't spend the shared per-IP budget of its app's users.
+MCP_REFRESH_PER_GRANT_LIMIT = 10
+MCP_WINDOW_SECONDS = 60
+
+
+async def validate_mcp_refresh_allowed(grant_id: str) -> None:
+    await _enforce_window(
+        f"rate_limit:oauth_refresh:{grant_id}",
+        MCP_REFRESH_PER_GRANT_LIMIT,
+        MCP_WINDOW_SECONDS,
+    )
+
+
+async def validate_mcp_call_allowed(pubkey: str) -> None:
+    """Per signed-in person, every app and grant together: borrowing someone's
+    token spends their budget, not everyone's."""
+    await _enforce_window(
+        f"rate_limit:mcp:{pubkey}",
+        settings.mcp_rate_limit_per_minute,
+        MCP_WINDOW_SECONDS,
+    )
+
+
+# Registration makes a stored row anyone can ask for: per IP, per hour.
+rate_limit_oauth_register = rate_limit_per_ip(
+    "oauth_register_hour", lambda: settings.oauth_register_rate_limit_per_hour, 3600
+)
+
+
+async def validate_client_document_fetch_allowed(ip_address: str) -> None:
+    """A client metadata document fetched (a cache miss at /oauth/authorize):
+    an outbound request and a cached entry, per IP, per minute."""
+    await validate_rate_limit(
+        ip_address,
+        RateLimitPolicy(
+            "oauth_document_fetch",
+            settings.oauth_client_document_fetches_per_minute,
+            60,
+        ),
+    )
+
+
 # The Assistant's AI keys: a person editing a list on one screen, not a poll.
 # Per pubkey, as the other authenticated per-account throttles; every call reads
 # the Assistant's outbox relays, and a POST also publishes to them.
