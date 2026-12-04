@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.services import billing_service as svc
+from tests.billing_seams import patch_seams
 
 PUBKEY = "a" * 64
 
@@ -34,15 +35,18 @@ def seams(monkeypatch):
         clear_grant=AsyncMock(),
         set_status=AsyncMock(),
     )
-    for name, mock in (
-        ("lock_user_for_update_on_db", stubs.lock),
-        ("get_user_subscription_on_db", stubs.existing),
-        ("get_scheduling_source_on_db", stubs.source),
-        ("set_scheduling_for_pubkey_on_db", stubs.set_policy),
-        ("clear_granted_scheduling_on_db", stubs.clear_grant),
-        ("update_flash_status_on_db", stubs.set_status),
-    ):
-        monkeypatch.setattr(svc, name, mock)
+    patch_seams(
+        monkeypatch,
+        svc,
+    (
+            ("lock_user_for_update_on_db", stubs.lock),
+            ("get_user_subscription_on_db", stubs.existing),
+            ("get_scheduling_source_on_db", stubs.source),
+            ("set_scheduling_for_pubkey_on_db", stubs.set_policy),
+            ("clear_granted_scheduling_on_db", stubs.clear_grant),
+            ("update_flash_status_on_db", stubs.set_status),
+        ),
+    )
     return stubs
 
 

@@ -21,8 +21,10 @@ from app.core.flash import (
     parse_flash_timestamp,
 )
 from app.db_models import SchedulingSource
+from app.services import billing_sync_service
 from app.services.billing_service import EntitlementDecision, decide_entitlement
 from app.services.billing_sync_service import revoke_lapsed_entitlements
+from tests.billing_seams import patch_seams
 
 NOW = datetime(2026, 8, 25, 12, 0, 0)
 LATER = NOW + timedelta(days=5)
@@ -228,13 +230,16 @@ def sweep(monkeypatch):
         set_scheduling=AsyncMock(),
         clear=AsyncMock(),
     )
-    for name, mock in (
-        ("select_entitlement_candidates_on_db", seams.candidates),
-        ("get_scheduling_source_on_db", seams.source),
-        ("set_scheduling_for_pubkey_on_db", seams.set_scheduling),
-        ("clear_granted_scheduling_on_db", seams.clear),
-    ):
-        monkeypatch.setattr(f"app.services.billing_sync_service.{name}", mock)
+    patch_seams(
+        monkeypatch,
+        billing_sync_service,
+    (
+            ("select_entitlement_candidates_on_db", seams.candidates),
+            ("get_scheduling_source_on_db", seams.source),
+            ("set_scheduling_for_pubkey_on_db", seams.set_scheduling),
+            ("clear_granted_scheduling_on_db", seams.clear),
+        ),
+    )
     return seams
 
 

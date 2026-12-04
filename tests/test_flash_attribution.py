@@ -21,6 +21,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.core.flash import FlashPricing, FlashSubscription, FlashUnavailable
+from app.services import billing_service
 from app.services.billing_service import (
     SETTLED_REASONS,
     EntitlementOutcome,
@@ -29,6 +30,7 @@ from app.services.billing_service import (
     dismiss_unresolved_subscription,
 )
 from app.services.billing_service import apply_entitlement as real_apply_entitlement
+from tests.billing_seams import patch_seams
 
 PUBKEY = "a" * 64
 OTHER = "b" * 64
@@ -81,13 +83,16 @@ def seams(monkeypatch):
             )
         ),
     )
-    for name, mock in (
-        ("get_user_subscription_by_flash_id_on_db", s.holder),
-        ("get_user_subscription_on_db", s.existing),
-        ("settle_unresolved_events_on_db", s.settle),
-        ("apply_entitlement", s.apply),
-    ):
-        monkeypatch.setattr(f"app.services.billing_service.{name}", mock)
+    patch_seams(
+        monkeypatch,
+        billing_service,
+    (
+            ("get_user_subscription_by_flash_id_on_db", s.holder),
+            ("get_user_subscription_on_db", s.existing),
+            ("settle_unresolved_events_on_db", s.settle),
+            ("apply_entitlement", s.apply),
+        ),
+    )
     return s
 
 
@@ -137,21 +142,24 @@ def test_the_grant_is_the_automatic_path_not_a_hand_built_row(monkeypatch, seams
     )
     set_scheduling = AsyncMock()
     upsert = AsyncMock()
-    for name, mock in (
-        ("brainstorm_nsec_exists_by_pubkey_on_db", AsyncMock(return_value=True)),
-        ("lock_user_for_update_on_db", AsyncMock(return_value=True)),
-        ("fetch_subscription", AsyncMock(return_value=_subscription())),
-        ("get_billing_plan_on_db", AsyncMock(return_value=_plan())),
-        ("is_billing_blocked_on_db", AsyncMock(return_value=False)),
-        ("get_scheduling_source_on_db", AsyncMock(return_value="default")),
-        (
-            "get_scheduling_on_db",
-            AsyncMock(return_value=SimpleNamespace(id=PAID_SCHEDULING_ID, enabled=True)),
+    patch_seams(
+        monkeypatch,
+        billing_service,
+    (
+            ("brainstorm_nsec_exists_by_pubkey_on_db", AsyncMock(return_value=True)),
+            ("lock_user_for_update_on_db", AsyncMock(return_value=True)),
+            ("fetch_subscription", AsyncMock(return_value=_subscription())),
+            ("get_billing_plan_on_db", AsyncMock(return_value=_plan())),
+            ("is_billing_blocked_on_db", AsyncMock(return_value=False)),
+            ("get_scheduling_source_on_db", AsyncMock(return_value="default")),
+            (
+                "get_scheduling_on_db",
+                AsyncMock(return_value=SimpleNamespace(id=PAID_SCHEDULING_ID, enabled=True)),
+            ),
+            ("set_scheduling_for_pubkey_on_db", set_scheduling),
+            ("upsert_user_subscription_on_db", upsert),
         ),
-        ("set_scheduling_for_pubkey_on_db", set_scheduling),
-        ("upsert_user_subscription_on_db", upsert),
-    ):
-        monkeypatch.setattr(f"app.services.billing_service.{name}", mock)
+    )
 
     outcome = _attribute(seams)
 

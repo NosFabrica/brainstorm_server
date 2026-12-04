@@ -10,11 +10,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.flash import FlashCredentialError, FlashUnavailable
 from app.core.loggr import loggr
-from app.db_models import SchedulingSource, TriggerSource
-from app.repos.brainstorm_nsec import (
-    get_scheduling_for_pubkey_on_db,
-    set_scheduling_for_pubkey_on_db,
-)
+from app.db_models import TriggerSource
+from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
 from app.repos.brainstorm_request_repo import (
     build_recent_active_pubkeys_stmt,
     build_recent_brainstorm_requests_stmt,
@@ -36,6 +33,7 @@ from app.schemas.schemas import (
     BrainstormRequestInstance,
     RelayAudit,
 )
+from app.services import entitlement
 from app.services.billing_service import apply_entitlement
 from app.services.brainstorm_request_service import (
     brainstorm_request_db_obj_to_schema_converter,
@@ -116,9 +114,7 @@ async def set_user_scheduling_endpoint(
             status_code=422,
             detail=f"Unknown scheduling policy id {body.scheduling_id}",
         )
-    await set_scheduling_for_pubkey_on_db(
-        db, pubkey, body.scheduling_id, source=SchedulingSource.ADMIN.value
-    )
+    await entitlement.admin_assign(db, pubkey, body.scheduling_id)
     scheduling = await get_scheduling_on_db(db, body.scheduling_id)
     return AdminUserDetail(
         pubkey=pubkey,
@@ -151,9 +147,7 @@ async def clear_user_scheduling_override_endpoint(
     Returns the policy in effect afterwards, which is the paid one again if they
     are paying and the default if they are not.
     """
-    await set_scheduling_for_pubkey_on_db(
-        db, pubkey, None, source=SchedulingSource.DEFAULT.value
-    )
+    await entitlement.admin_release(db, pubkey)
     if settings.flash_enabled:
         try:
             await apply_entitlement(db, external_ref=pubkey, subscription_id=None)

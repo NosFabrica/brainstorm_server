@@ -94,7 +94,7 @@ def test_admin_assign_scheduling_persists_and_echoes(admin_client, monkeypatch):
     )
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_on_db",
@@ -122,7 +122,7 @@ def test_admin_assign_unknown_scheduling_is_rejected_422(admin_client, monkeypat
     )
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
 
     response = admin_client.put(
@@ -143,7 +143,7 @@ def test_non_admin_cannot_assign_scheduling_403(client, fake_session, monkeypatc
 
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
     app.dependency_overrides[get_db] = _fake_get_db
 
@@ -206,7 +206,7 @@ def test_dropping_the_override_returns_the_user_to_the_default(
 ):
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -236,7 +236,7 @@ def test_dropping_the_override_hands_the_user_back_to_billing(
     """`admin` is what billing refuses to overrule."""
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -248,7 +248,7 @@ def test_dropping_the_override_hands_the_user_back_to_billing(
 
     admin_client.delete(f"/admin/users/{PUBKEY}/scheduling/override")
 
-    from app.services.billing_service import is_admin_held
+    from app.services.entitlement import is_admin_held
 
     assert is_admin_held(setter.await_args.kwargs["source"]) is False
 
@@ -261,7 +261,7 @@ def test_non_admin_cannot_drop_an_override_403(client, fake_session, monkeypatch
 
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
     app.dependency_overrides[get_db] = _fake_get_db
 
@@ -277,7 +277,7 @@ def test_releasing_a_paying_user_hands_them_straight_back_to_billing(
     """Clearing alone would drop them to free until the next sweep, up to six
     hours later. The re-read is what closes that window."""
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", AsyncMock()
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", AsyncMock()
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -303,7 +303,7 @@ def test_an_unreachable_flash_still_releases_the_user(admin_client, monkeypatch)
 
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -323,7 +323,7 @@ def test_an_unreachable_flash_still_releases_the_user(admin_client, monkeypatch)
 
 def test_billing_off_releases_without_reaching_for_flash(admin_client, monkeypatch):
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", AsyncMock()
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", AsyncMock()
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",

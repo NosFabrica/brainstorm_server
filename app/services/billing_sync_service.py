@@ -19,10 +19,6 @@ from app.core.flash import (
     FlashUnavailable,
 )
 from app.core.loggr import loggr
-from app.repos.brainstorm_nsec import (
-    get_scheduling_source_on_db,
-    set_scheduling_for_pubkey_on_db,
-)
 from app.repos.flash_webhook_event_repo import (
     claim_webhook_event_on_db,
     mark_webhook_event_processed_on_db,
@@ -31,12 +27,12 @@ from app.repos.flash_webhook_event_repo import (
 )
 from app.repos.user_subscription_repo import (
     AbandonRule,
-    clear_granted_scheduling_on_db,
     record_sync_failure_on_db,
     select_entitlement_candidates_on_db,
     select_reconcile_candidates_on_db,
     update_last_event_at_on_db,
 )
+from app.services import entitlement
 from app.services.billing_service import (
     SETTLED_REASONS,
     EntitlementDecision,
@@ -44,8 +40,6 @@ from app.services.billing_service import (
     apply_entitlement,
     apply_payload_fallback,
     decide_entitlement,
-    is_admin_held,
-    resolve_entitlement,
 )
 from app.services.flash_webhook_service import RECOGNISED_EVENTS, delivery_target
 from app.utils.datetimes import utc_now
@@ -58,9 +52,9 @@ async def revoke_lapsed_entitlements(
 ) -> int:
     """Take back policies whose paid period ran out. Returns how many.
 
-    `decide_entitlement` and `resolve_entitlement` both judge, exactly as they do
-    on the event path — so neither the status rule nor the admin-override rule
-    can drift between the two. Flash does send `subscription.expired`,
+    `decide_entitlement` judges and `entitlement` writes, exactly as they do on
+    the event path — so neither the status rule nor the admin-override rule can
+    drift between the two. Flash does send `subscription.expired`,
     so this is the backstop for the delivery that never arrives: Flash stops
     retrying after a few attempts and never replays.
 
@@ -91,21 +85,9 @@ async def revoke_lapsed_entitlements(
         )
         if decision is not EntitlementDecision.REVOKE:
             continue
-        resolution = resolve_entitlement(
-            decision,
-            blocked=False,
-            admin_held=is_admin_held(await get_scheduling_source_on_db(db, row.pubkey)),
-            plan_scheduling_id=row.granted_scheduling_id,
-            existing_granted=row.granted_scheduling_id,
-        )
-        if not resolution.write_policy or resolution.source is None:
+        if not await entitlement.revoke_billing_grant(db, row.pubkey):
             # An admin put them there; their period lapsing is not ours to act on.
             continue
-
-        await set_scheduling_for_pubkey_on_db(
-            db, row.pubkey, resolution.scheduling_id, source=resolution.source
-        )
-        await clear_granted_scheduling_on_db(db, row.pubkey)
         # Committed per row: the sweep is idempotent, so partial progress
         # surviving a crash beats an all-or-nothing batch losing every revocation
         # it had already made.
