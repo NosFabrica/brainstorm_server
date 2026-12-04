@@ -830,6 +830,13 @@ Re-judged blind on `git diff 8e839b1..5026f6b` (fresh spawns, each given its own
   Context's cross-repo list and round 6's blast radius now list it all (tools and limits, versions, registry name,
   card URL and media type, sign-in, the Relay addresses) and both directions; round 5's names it; a Consequence
   records that nothing checks the two repos against each other.
+- **J1 (fourth run, on `7a8c782`) — APPROVE.** Every prior finding resolved; each value the ADR says Brainstorm-UI
+  repeats was checked against its checkout (`da672ee8`), and the non-consumer claim held under grep. One non-blocking
+  note: the MCP host (`server.json`'s remote, Brainstorm-UI's `DEFAULT_MCP_URL` and its entrypoint's fallback) is a
+  rounds 1–4 coupling the ADR now also names in Consequences.
+
+All three gates of rounds 5–7 stand at APPROVE: J1 (fourth run, `7a8c782`), J2 and J3 (second run, `5026f6b`; the
+commits since change the book and two docstrings only). Gate B is owed.
 
 ### Gate self-checks (no blinded judge available)
 

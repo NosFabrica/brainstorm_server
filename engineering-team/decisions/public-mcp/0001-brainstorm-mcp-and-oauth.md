@@ -803,7 +803,9 @@ token came, and an invalid one would spend Redis and a decode first.
 - Rounds 5–7: Brainstorm-UI's `/developers/mcp` and `/llms.txt` repeat this server's tools, limits, protocol
   versions, registry name, card URL and sign-in (Context, cross-repo contract), and `server.json` points at
   Brainstorm-UI's page and favicons. Nothing checks the two against each other: a change on either side is made on
-  both by hand (a follow-up could have the page read the live server card and `tools/list` instead).
+  both by hand (a follow-up could have the page read the live server card and `tools/list` instead). The same holds
+  for the MCP host (D1): `server.json`'s remote and Brainstorm-UI's `DEFAULT_MCP_URL` (`lib/mcpAddresses.ts`) and
+  `docker-entrypoint.sh`'s fallback are one value; a host change is made in both.
 - Round 5: a 2026-07-28 client may cache `server/discover` and `tools/list` an hour (`ttlMs`); a deploy that changes a
   tool reaches it when the hour is up, or sooner if a call fails as unknown.
 - Round 4, not done: `my_assistant`'s Treasure Map check (`self_map_service`, shared with its HTTP route) holds its
