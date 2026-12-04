@@ -99,7 +99,7 @@ async def lifespan(app: FastAPI):
         logger.warning(rotation)
     warn_if_session_secret_short(settings.auth_secret_key)
     if settings.mcp_enabled:
-        logger.info(f"Brainstorm MCP enabled at {settings.mcp_public_url}")
+        logger.info(f"Brainstorm MCP enabled at {settings.mcp_public_url}/mcp")
 
     await bootstrap_keys()
     await backfill_assistant_identities()

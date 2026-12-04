@@ -164,7 +164,7 @@ def test_the_card_needs_no_token_and_says_what_server_json_says(card):
     assert body["remotes"] == [
         {
             "type": "streamable-http",
-            "url": settings.mcp_public_url,
+            "url": f"{settings.mcp_public_url}/mcp",
             "supportedProtocolVersions": list(PROTOCOL_VERSIONS),
         }
     ]
@@ -174,11 +174,11 @@ def test_the_card_needs_no_token_and_says_what_server_json_says(card):
 
 def test_the_card_names_this_deployments_url(card, monkeypatch):
     monkeypatch.setattr(
-        settings, "mcp_public_url", "https://mcp-staging.brainstorm.world"
+        settings, "mcp_public_url", "https://brainstorm-staging.nosfabrica.com"
     )
     mcp_router._card.cache_clear()
     remote = card.get(CARD).json()["remotes"][0]
-    assert remote["url"] == "https://mcp-staging.brainstorm.world"
+    assert remote["url"] == "https://brainstorm-staging.nosfabrica.com/mcp"
 
 
 def test_the_card_is_valid_against_the_extensions_schema(card):
@@ -248,3 +248,17 @@ def test_the_card_is_built_once(card, monkeypatch):
     first = card.get(CARD)
     monkeypatch.setattr(mcp_router, "server_card", lambda *a: pytest.fail("rebuilt"))
     assert card.get(CARD).content == first.content
+
+
+def test_the_card_is_at_its_remotes_url_plus_server_card(card):
+    # ADR D25: the endpoint is <base>/mcp, so GET /mcp/server-card is exactly
+    # <endpoint>/server-card, the extension's reserved place, with no rewrite.
+    remote = card.get(CARD).json()["remotes"][0]["url"]
+    assert remote.removeprefix(settings.mcp_public_url) + "/server-card" == CARD
+
+
+def test_server_json_names_the_production_endpoint():
+    remotes = json.loads(SERVER_JSON_PATH.read_text("utf-8"))["remotes"]
+    assert remotes == [
+        {"type": "streamable-http", "url": "https://brainstorm.world/mcp"}
+    ]

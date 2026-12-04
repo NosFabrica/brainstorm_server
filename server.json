@@ -10,5 +10,5 @@
     { "src": "https://brainstorm.world/favicon-192.png", "mimeType": "image/png", "sizes": ["192x192"] },
     { "src": "https://brainstorm.world/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }
   ],
-  "remotes": [{ "type": "streamable-http", "url": "https://mcp.brainstorm.world" }]
+  "remotes": [{ "type": "streamable-http", "url": "https://brainstorm.world/mcp" }]
 }

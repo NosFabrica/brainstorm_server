@@ -238,8 +238,9 @@ def s256(verifier: str) -> str:
 
 
 def resources() -> tuple[str, str]:
-    """The resource indicators this server answers for: the MCP URL, and the
-    same with `/mcp` (the path the ingress maps to it)."""
+    """The resource indicators this server answers for: the MCP endpoint,
+    `<base>/mcp`, the one clients meet (ADR D25), and the bare origin, still
+    taken (D12). Both are one audience, the base."""
     base = settings.mcp_public_url
     return base, f"{base}/mcp"
 
@@ -535,7 +536,9 @@ async def start_authorization(
         )
     resource = _resource_of(fields["resource"])
     if resource is None:
-        raise refuse("invalid_target", f"resource must be {settings.mcp_public_url}.")
+        raise refuse(
+            "invalid_target", f"resource must be {settings.mcp_public_url}/mcp."
+        )
 
     request_id = _new_secret()
     # Epoch seconds from the clock itself: a naive UTC datetime's .timestamp()
@@ -834,7 +837,7 @@ async def refresh(
         raise OAuthError("invalid_request", "refresh_token and client_id are needed.")
     if "resource" in form and _resource_of(form.get("resource")) is None:
         raise OAuthError(
-            "invalid_target", f"resource must be {settings.mcp_public_url}."
+            "invalid_target", f"resource must be {settings.mcp_public_url}/mcp."
         )
     token_hash = _refresh_hash(token)
     unknown = OAuthError(

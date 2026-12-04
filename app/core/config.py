@@ -216,9 +216,11 @@ class Settings(BaseSettings):
     # (ADR public-mcp/0001). Off by default: mounts /mcp, /oauth/* and
     # /.well-known/oauth-* only where an operator turned it on.
     mcp_enabled: bool = Field(default=False)
-    # The MCP's public URL: the protected resource, every access token's `aud`,
-    # and the OAuth issuer. An origin: https, or http on localhost/127.0.0.1.
-    mcp_public_url: str = Field(default="https://mcp.brainstorm.world")
+    # The MCP's public origin: the OAuth issuer and every access token's `aud`;
+    # the MCP endpoint is this + /mcp (ADR public-mcp/0001 D25: the site's own
+    # host, the ingress routes /mcp, /oauth/ and /.well-known/oauth- here). An
+    # origin: https, or http on localhost/127.0.0.1.
+    mcp_public_url: str = Field(default="https://brainstorm.world")
     # PEM of an EC P-256 private key (PKCS#8 or SEC1) that signs access tokens.
     # A secret; required when MCP_ENABLED. `\n` escapes are read as newlines.
     mcp_signing_key: str = Field(default="", repr=False)
