@@ -42,10 +42,12 @@ from app.services.billing_service import (
     attribute_unresolved_subscription,
     cancel_subscriber_subscription,
     create_billing_plan,
+    dismiss_unmapped_deliveries,
     dismiss_unresolved_subscription,
     list_billing_plans_admin,
     set_billing_block,
     set_subscriber_subscription_status,
+    stored_flash_subscription_id,
     update_billing_plan,
 )
 from app.services.billing_visibility_service import build_divergence_response
@@ -249,7 +251,11 @@ async def set_subscription_status_endpoint(
 
 
 async def _read_flash_record(
-    request: Request, *, subscription_id: str | None = None, ref: str | None = None
+    request: Request,
+    *,
+    subscription_id: str | None = None,
+    ref: str | None = None,
+    db: AsyncDBSession | None = None,
 ) -> dict:
     """Flash's own body, verbatim, for whichever handle the caller has.
 
@@ -264,6 +270,14 @@ async def _read_flash_record(
 
     with _flash_failure_as_http():
         record = await fetch_subscription_raw(subscription_id=subscription_id, ref=ref)
+        if record is None and ref and db is not None:
+            # A plain-link signup attributed by hand has no ref at Flash; the
+            # id we stored is the only handle. Same order as apply_entitlement.
+            stored_id = await stored_flash_subscription_id(db, ref)
+            if stored_id:
+                record = await fetch_subscription_raw(
+                    subscription_id=stored_id, ref=None
+                )
 
     if record is None:
         raise HTTPException(
@@ -277,8 +291,12 @@ async def _read_flash_record(
     path="/subscriptions/{pubkey}/flash",
     summary="Billing: what Flash says about one subscriber, unmodified",
 )
-async def read_subscriber_flash_record_endpoint(request: Request, pubkey: str):
-    return await _read_flash_record(request, ref=pubkey)
+async def read_subscriber_flash_record_endpoint(
+    request: Request,
+    pubkey: str,
+    db: AsyncDBSession = Depends(dependency=get_db),
+):
+    return await _read_flash_record(request, ref=pubkey, db=db)
 
 
 @router.get(
@@ -339,6 +357,23 @@ async def dismiss_unresolved_endpoint(
 ):
     jwt_data: JWTData = request.state.jwt_data
     outcome = await dismiss_unresolved_subscription(
+        db, subscription_id=subscription_id, acting_pubkey=jwt_data.nostr_pubkey
+    )
+    return _resolution_response(outcome)
+
+
+@router.post(
+    path="/unmapped/{subscription_id}/dismiss",
+    response_model=UnresolvedResolutionOutcome,
+    summary="Billing: write off deliveries that will never apply here",
+)
+async def dismiss_unmapped_endpoint(
+    request: Request,
+    subscription_id: str,
+    db: AsyncDBSession = Depends(dependency=get_db),
+):
+    jwt_data: JWTData = request.state.jwt_data
+    outcome = await dismiss_unmapped_deliveries(
         db, subscription_id=subscription_id, acting_pubkey=jwt_data.nostr_pubkey
     )
     return _resolution_response(outcome)

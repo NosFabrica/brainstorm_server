@@ -27,6 +27,7 @@ from app.services.billing_service import (
     EntitlementOutcome,
     EntitlementReason,
     attribute_unresolved_subscription,
+    dismiss_unmapped_deliveries,
     dismiss_unresolved_subscription,
 )
 from app.services.billing_service import apply_entitlement as real_apply_entitlement
@@ -77,6 +78,7 @@ def seams(monkeypatch):
         holder=AsyncMock(return_value=None),
         existing=AsyncMock(return_value=None),
         settle=AsyncMock(return_value=1),
+        settle_named=AsyncMock(return_value=3),
         apply=AsyncMock(
             return_value=EntitlementOutcome(
                 applied=True, reason=EntitlementReason.GRANTED
@@ -90,6 +92,7 @@ def seams(monkeypatch):
             ("get_user_subscription_by_flash_id_on_db", s.holder),
             ("get_user_subscription_on_db", s.existing),
             ("settle_unresolved_events_on_db", s.settle),
+            ("settle_unapplied_named_events_on_db", s.settle_named),
             ("apply_entitlement", s.apply),
         ),
     )
@@ -111,6 +114,14 @@ def _attribute(seams, pubkey: str = PUBKEY):
 def _dismiss(seams):
     return asyncio.run(
         dismiss_unresolved_subscription(
+            seams.db, subscription_id=SUBSCRIPTION_ID, acting_pubkey=ADMIN
+        )
+    )
+
+
+def _dismiss_unmapped(seams):
+    return asyncio.run(
+        dismiss_unmapped_deliveries(
             seams.db, subscription_id=SUBSCRIPTION_ID, acting_pubkey=ADMIN
         )
     )
@@ -377,6 +388,40 @@ def test_dismissing_something_with_nothing_open_is_refused(seams):
 
     with pytest.raises(HTTPException) as refused:
         _dismiss(seams)
+
+    assert refused.value.status_code == 404
+    seams.db.commit.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Dismissing deliveries that named a subscriber
+# ---------------------------------------------------------------------------
+def test_writing_off_named_deliveries_grants_nothing(seams):
+    outcome = _dismiss_unmapped(seams)
+
+    seams.apply.assert_not_awaited()
+    assert outcome.applied is False
+    assert outcome.pubkey is None
+    assert outcome.resolution is EntitlementReason.DISMISSED
+    assert outcome.events_settled == 3
+
+
+def test_writing_off_named_deliveries_says_who_did_it(seams):
+    _dismiss_unmapped(seams)
+
+    settled = seams.settle_named.await_args.kwargs
+    assert settled["subscription_id"] == SUBSCRIPTION_ID
+    assert settled["resolution"] == "dismissed"
+    assert settled["resolved_by"] == ADMIN
+    seams.settle.assert_not_awaited()
+    seams.db.commit.assert_awaited_once()
+
+
+def test_writing_off_named_deliveries_with_nothing_open_is_refused(seams):
+    seams.settle_named.return_value = 0
+
+    with pytest.raises(HTTPException) as refused:
+        _dismiss_unmapped(seams)
 
     assert refused.value.status_code == 404
     seams.db.commit.assert_not_awaited()
