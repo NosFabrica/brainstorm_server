@@ -1,5 +1,6 @@
 import secrets
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
@@ -11,6 +12,10 @@ from app.core.redis_db import redis_client
 from app.repos.brainstorm_nsec import (
     brainstorm_nsec_exists_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
+)
+from app.repos.login_client_repo import (
+    record_login_client_on_db,
+    set_signup_client_on_db,
 )
 from app.repos.user_id_repo import ids_for
 from app.schemas.schemas import AuthSuccessfulToken
@@ -62,6 +67,17 @@ async def _ensure_user_id(pubkey: str) -> None:
         logger.exception("Could not give %s a user id at login", pubkey)
 
 
+def _origin_host(request: Request) -> str | None:
+    origin = request.headers.get("origin")
+    if not origin:
+        return None
+    try:
+        host = urlsplit(origin).hostname
+    except ValueError:
+        return None
+    return host[:255] if host else None
+
+
 async def verify_nostr_auth_challenge(
     db: AsyncDBSession, request: Request, pubkey: str, raw_event: dict
 ) -> AuthSuccessfulToken:
@@ -86,7 +102,15 @@ async def verify_nostr_auth_challenge(
     if not await brainstorm_nsec_exists_by_pubkey_on_db(db, pubkey):
         await rate_limit_login_new_observer(request)
 
-    await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, pubkey)
+    _, created = await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(
+        db, pubkey
+    )
+    client_tag = (first_tag_value(tags, "client") or "")[:64] or None
+    origin_host = _origin_host(request)
+    await record_login_client_on_db(db, pubkey, client_tag, origin_host)
+    if created:
+        await set_signup_client_on_db(db, pubkey, client_tag or origin_host)
+    await db.commit()
     await _ensure_user_id(pubkey)
     return generate_authentication_token(
         pubkey, session_version=await current_session_version(db, pubkey)
