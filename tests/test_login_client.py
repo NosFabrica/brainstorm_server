@@ -19,6 +19,7 @@ def recorded(monkeypatch) -> list[tuple[str, str | None, str | None]]:
 
     async def _record(_db, pubkey, client_tag, origin_host):
         rows.append((pubkey, client_tag, origin_host))
+        return client_tag or origin_host
 
     monkeypatch.setattr(auth_service, "record_login_client_on_db", _record)
     return rows
@@ -108,13 +109,13 @@ def test_an_existing_account_keeps_its_signup_client(client, observers, signups)
 
 
 @pytest.mark.usefixtures("redis", "recorded")
-def test_a_long_origin_host_fits_the_signup_client(client, observers, signups):
+def test_the_signup_client_is_the_recorded_client(client, observers, signups):
     keys = Keys.generate()
     host = "a" * 70 + ".example"
 
     _login(client, keys, headers={"Origin": f"https://{host}"})
 
-    assert signups[keys.public_key().to_hex()] == host[:64]
+    assert signups[keys.public_key().to_hex()] == host
 
 
 @pytest.mark.usefixtures("redis", "observers")

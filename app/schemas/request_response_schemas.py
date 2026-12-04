@@ -9,6 +9,7 @@ from app.schemas.graperank_schemas import (
     GrapeRankPresetTemplate,
 )
 from app.schemas.schemas import (
+    AdminLoginClient,
     AdminStats,
     AssistantAgentKeys,
     AssistantDictionaryResult,
@@ -356,6 +357,10 @@ class ResolveSupportTicketResponse(SuccessfulResponseDataSchema):
 
 class GetRelayAuditResponse(SuccessfulResponseDataSchema):
     data: RelayAudit
+
+
+class GetAdminLoginClientsResponse(SuccessfulResponseDataSchema):
+    data: list[AdminLoginClient]
 
 
 class PasskeyVaultChallengeResponse(SuccessfulResponseDataSchema):

@@ -26,6 +26,7 @@ from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.request_body_schemas import SetUserSchedulingBody
 from app.schemas.request_response_schemas import (
     BrainstormRequestResponse,
+    GetAdminLoginClientsResponse,
     GetRelayAuditResponse,
 )
 from app.schemas.schemas import (
@@ -181,14 +182,17 @@ async def revoke_user_sessions_endpoint(
 
 @router.get(
     path="/{pubkey}/clients",
-    response_model=list[AdminLoginClient],
+    response_model=GetAdminLoginClientsResponse,
     summary="Admin: the clients a user logged in from, most recent first",
 )
 async def get_user_login_clients_endpoint(
     pubkey: str,
     db: AsyncDBSession = Depends(dependency=get_db),
-):
-    return await list_login_clients_on_db(db, pubkey)
+) -> GetAdminLoginClientsResponse:
+    rows = await list_login_clients_on_db(db, pubkey)
+    return GetAdminLoginClientsResponse(
+        data=[AdminLoginClient.model_validate(r) for r in rows]
+    )
 
 
 @router.get(

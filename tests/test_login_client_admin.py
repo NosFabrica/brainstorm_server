@@ -54,7 +54,7 @@ def test_a_users_login_clients_are_listed(admin_client, monkeypatch):
 
     assert r.status_code == 200
     assert lister.await_args.args[1] == PUBKEY
-    assert r.json() == [
+    assert r.json()["data"] == [
         {
             "client": "Nostria",
             "client_tag": "Nostria",

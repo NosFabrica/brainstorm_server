@@ -9,6 +9,7 @@ from app.core.admin_whitelist import get_whitelisted_pubkeys
 from app.core.config import settings
 from app.core.loggr import loggr
 from app.core.redis_db import redis_client
+from app.db_models import LOGIN_CLIENT_LENGTH, LOGIN_CLIENT_TAG_LENGTH
 from app.repos.brainstorm_nsec import (
     brainstorm_nsec_exists_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -75,7 +76,7 @@ def _origin_host(request: Request) -> str | None:
         host = urlsplit(origin).hostname
     except ValueError:
         return None
-    return host[:255] if host else None
+    return host[:LOGIN_CLIENT_LENGTH] if host else None
 
 
 async def _record_login_client(
@@ -88,12 +89,11 @@ async def _record_login_client(
     # Attribution never blocks a login: a failed write rolls back to the savepoint.
     try:
         async with db.begin_nested():
-            await record_login_client_on_db(db, pubkey, client_tag, origin_host)
+            client = await record_login_client_on_db(
+                db, pubkey, client_tag, origin_host
+            )
             if created:
-                signup = client_tag or origin_host
-                await set_signup_client_on_db(
-                    db, pubkey, signup[:64] if signup else None
-                )
+                await set_signup_client_on_db(db, pubkey, client)
     except Exception:
         logger.exception("Could not record the login client for %s", pubkey)
 
@@ -125,7 +125,8 @@ async def verify_nostr_auth_challenge(
     _, created = await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(
         db, pubkey
     )
-    client_tag = (first_tag_value(tags, "client") or "")[:64] or None
+    tag = first_tag_value(tags, "client")
+    client_tag = tag[:LOGIN_CLIENT_TAG_LENGTH] if tag else None
     await _record_login_client(db, pubkey, created, client_tag, _origin_host(request))
     await db.commit()
     await _ensure_user_id(pubkey)

@@ -18,7 +18,7 @@ depends_on = None
 def upgrade() -> None:
     op.add_column(
         "brainstorm_nsec",
-        sa.Column("signup_client", sa.String(length=64), nullable=True),
+        sa.Column("signup_client", sa.String(length=255), nullable=True),
     )
     op.create_table(
         "login_client",

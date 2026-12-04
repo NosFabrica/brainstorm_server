@@ -26,6 +26,7 @@ from app.db_models import (
     Scheduling,
     TriggerSource,
 )
+from app.repos.login_client_repo import LOGIN_CLIENT_RECENT_FIRST
 from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.error_codes import ErrorCode
 from app.utils.datetimes import as_naive_utc, utc_now
@@ -182,7 +183,7 @@ def build_recent_active_pubkeys_stmt(
     last_client = (
         select(LoginClient.client)
         .where(LoginClient.pubkey == latest_subq.c.pubkey)
-        .order_by(desc(LoginClient.last_seen), desc(LoginClient.id))
+        .order_by(*LOGIN_CLIENT_RECENT_FIRST)
         .limit(1)
         .scalar_subquery()
     )

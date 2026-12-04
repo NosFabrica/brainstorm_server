@@ -125,6 +125,11 @@ a 200.
 every later run reads to hold the account at 0, so it is committed before the admin
 route zeroes it and answers, not left to `get_db`.
 
+**Also `auth_service.verify_nostr_auth_challenge`**: the JWT must not be minted before
+a new account and its `login_client` / `signup_client` rows are durable. Left to
+`get_db`, which commits only after the response, a failed commit would follow a token
+for an account that doesn't exist.
+
 **Also the MCP's OAuth server** (`mcp_oauth_service`): a token answer hands the client a refresh token whose hash
 must already be stored, and a refusal that ends a grant (a reused code or refresh token) must have ended it before
 the client hears no. Left to `get_db`, a failed commit would follow tokens that don't exist. `my_preset`'s set

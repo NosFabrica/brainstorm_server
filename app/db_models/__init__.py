@@ -157,6 +157,10 @@ class BrainstormNostrRelayTransfer(TimestampMixin, Base):
     )
 
 
+LOGIN_CLIENT_TAG_LENGTH = 64
+LOGIN_CLIENT_LENGTH = 255
+
+
 class BrainstormNsec(TimestampMixin, Base):
     __tablename__ = "brainstorm_nsec"
     nsec: Mapped[str] = mapped_column(String, nullable=False)
@@ -231,7 +235,9 @@ class BrainstormNsec(TimestampMixin, Base):
         default=SchedulingSource.DEFAULT.value,
     )
     # The login client that created the account; null when created another way.
-    signup_client: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    signup_client: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_LENGTH), nullable=True
+    )
 
 
 class LoginClient(Base):
@@ -244,10 +250,15 @@ class LoginClient(Base):
         ForeignKey("brainstorm_nsec.pubkey", ondelete="CASCADE"),
         nullable=False,
     )
-    client_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    origin_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    client_tag: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_TAG_LENGTH), nullable=True
+    )
+    origin_host: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_LENGTH), nullable=True
+    )
     client: Mapped[str | None] = mapped_column(
-        String(255), Computed("coalesce(client_tag, origin_host)", persisted=True)
+        String(LOGIN_CLIENT_LENGTH),
+        Computed("coalesce(client_tag, origin_host)", persisted=True),
     )
     login_count: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
