@@ -395,6 +395,16 @@ async function modernEra() {
   const discovered = client.getDiscoverResult();
   check('server/discover: supportedVersions has 2026-07-28 and the 2025 ones', JSON.stringify(discovered?.supportedVersions) === JSON.stringify([MODERN, '2025-11-25', '2025-06-18', '2025-03-26']), JSON.stringify(discovered?.supportedVersions));
   check('server/discover: serverInfo in _meta, name = brainstorm', client.getServerVersion()?.name === 'brainstorm', JSON.stringify(client.getServerVersion()));
+  const info = client.getServerVersion() ?? {};
+  check('server/discover: serverInfo has description, websiteUrl and icons (server.json\'s)', !!info.description && info.websiteUrl === 'https://brainstorm.world/developers/mcp' && info.icons?.length === 2, JSON.stringify(info));
+
+  // The server card: no token, the registry's identity, this endpoint and its versions.
+  const cardRes = await fetch(new URL('/mcp/server-card', MCP_URL.origin), { headers: { accept: 'application/mcp-server-card+json' } });
+  const card = await cardRes.json();
+  check('GET /mcp/server-card: 200 application/mcp-server-card+json, no token', cardRes.status === 200 && cardRes.headers.get('content-type') === 'application/mcp-server-card+json', `${cardRes.status} ${cardRes.headers.get('content-type')}`);
+  check('server card: name, description, remotes[0] = this server with the discover versions', card.name === 'world.brainstorm/brainstorm' && card.description === info.description && card.remotes?.[0]?.type === 'streamable-http' && JSON.stringify(card.remotes?.[0]?.supportedProtocolVersions) === JSON.stringify(discovered?.supportedVersions), JSON.stringify(card.remotes));
+  const again = await fetch(new URL('/mcp/server-card', MCP_URL.origin), { headers: { 'if-none-match': cardRes.headers.get('etag') } });
+  check('server card: If-None-Match with its ETag is 304', again.status === 304, `${again.status}`);
   const instructions = client.getInstructions() ?? '';
   const relayUrls = new Set(instructions.match(/\/mcp\/npub1[0-9a-z]+/g) ?? []);
   check('server/discover: instructions name the person', instructions.includes(nip19.npubEncode(pubkey)));
