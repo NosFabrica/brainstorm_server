@@ -85,17 +85,37 @@ async def revoke_lapsed_entitlements(
         )
         if decision is not EntitlementDecision.REVOKE:
             continue
-        if not await entitlement.revoke_billing_grant(db, row.pubkey):
-            # An admin put them there; their period lapsing is not ours to act on.
-            continue
+        if await _revoke_if_still_lapsed(db, row, at):
+            revoked += 1
+            logger.info(
+                "%s lost their paid policy: the paid period ran out", row.pubkey
+            )
         # Committed per row: the sweep is idempotent, so partial progress
         # surviving a crash beats an all-or-nothing batch losing every revocation
-        # it had already made.
+        # it had already made. It is also what lets go of the row.
         await db.commit()
-        revoked += 1
-        logger.info("%s lost their paid policy: the paid period ran out", row.pubkey)
 
     return revoked
+
+
+async def _revoke_if_still_lapsed(db: AsyncDBSession, row, at: datetime) -> bool:
+    """The row was judged before it was held, so judge it again once it is: a
+    renewal that landed in between must not be revoked on the older reading."""
+    if not await entitlement.hold(db, row.pubkey, yield_if_busy=True):
+        return False  # being reconciled right now; the next cycle sees the result
+    await db.refresh(row)
+    still_lapsed = row.granted_scheduling_id is not None and (
+        decide_entitlement(
+            row.flash_status,
+            cancel_effective_date=row.cancel_effective_date,
+            current_period_end=row.current_period_end,
+            now=at,
+            policy=UNKNOWN_LIFECYCLE_POLICY,
+        )
+        is EntitlementDecision.REVOKE
+    )
+    # False when an admin put them there: their period lapsing is not ours to act on.
+    return still_lapsed and await entitlement.revoke_billing_grant(db, row.pubkey)
 
 
 # Outcomes where Flash answered but nothing was written — so nothing recorded

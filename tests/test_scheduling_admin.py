@@ -40,6 +40,18 @@ def fake_session():
     return session
 
 
+@pytest.fixture(autouse=True)
+def user_lock(monkeypatch):
+    """The user's row lock, free unless a test says billing holds it."""
+    lock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.services.entitlement.lock_user_for_update_on_db", lock)
+    monkeypatch.setattr(
+        "app.services.entitlement.get_or_create_brainstorm_observer_nsec_by_pubkey_on_db",
+        AsyncMock(),
+    )
+    return lock
+
+
 @pytest.fixture
 def admin_client(client, fake_session):
     """``client`` (auth'd caller) + admin gate opened + DB faked."""
@@ -251,6 +263,46 @@ def test_dropping_the_override_hands_the_user_back_to_billing(
     from app.services.entitlement import is_admin_held
 
     assert is_admin_held(setter.await_args.kwargs["source"]) is False
+
+
+def test_assigning_while_billing_reconciles_the_user_is_refused_409(
+    admin_client, monkeypatch, user_lock
+):
+    user_lock.return_value = False
+    monkeypatch.setattr(
+        "app.routers.admin.users.router.scheduling_exists_on_db",
+        AsyncMock(return_value=True),
+    )
+    setter = AsyncMock()
+    monkeypatch.setattr(
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
+    )
+
+    response = admin_client.put(
+        f"/admin/users/{PUBKEY}/scheduling", json={"scheduling_id": 3}
+    )
+
+    assert response.status_code == 409
+    assert user_lock.await_args.kwargs == {"skip_locked": True}
+    setter.assert_not_awaited()
+
+
+def test_dropping_an_override_while_billing_reconciles_is_refused_409(
+    admin_client, monkeypatch, user_lock
+):
+    user_lock.return_value = False
+    setter = AsyncMock()
+    applied = AsyncMock()
+    monkeypatch.setattr(
+        "app.services.entitlement.set_scheduling_for_pubkey_on_db", setter
+    )
+    monkeypatch.setattr("app.routers.admin.users.router.apply_entitlement", applied)
+
+    response = admin_client.delete(f"/admin/users/{PUBKEY}/scheduling/override")
+
+    assert response.status_code == 409
+    setter.assert_not_awaited()
+    applied.assert_not_awaited()
 
 
 def test_non_admin_cannot_drop_an_override_403(client, fake_session, monkeypatch):

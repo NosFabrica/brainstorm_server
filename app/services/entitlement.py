@@ -6,9 +6,14 @@ there (`scheduling_source`), whether billing is barred from granting
 the subscription record). Callers name what they want done; the rule that
 billing never overrules an admin lives here and nowhere else.
 
+Every change is made under the user's row lock (`hold`), so two writers
+cannot each act on what the other is about to overwrite. Billing's writers take
+it themselves, before they read what they decide from; an operator's take it
+here, and are refused rather than queued while someone else holds it.
+
 Nothing here commits. The caller's transaction decides what lands together —
 the grant path commits the policy with the subscription record, the sweep
-commits per subscriber.
+commits per subscriber — and its end is what releases the lock.
 """
 
 import enum
@@ -18,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.db_models import SchedulingSource
 from app.repos.brainstorm_nsec import (
+    get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
     get_scheduling_source_on_db,
     is_billing_blocked_on_db,
     set_billing_blocked_on_db,
@@ -136,6 +142,10 @@ def resolve_entitlement(
     )
 
 
+class EntitlementBusy(Exception):
+    """Billing is reconciling this user right now; an admin's write would race it."""
+
+
 def is_admin_held(source: str) -> bool:
     return source == SchedulingSource.ADMIN.value
 
@@ -154,7 +164,8 @@ async def settle(
     plan_scheduling_id: int,
     existing_granted: int | None,
 ) -> Resolution:
-    """Apply what a subscription's status means to the user's policy.
+    """Apply what a subscription's status means to the user's policy. The
+    caller holds the lock, taken before it read the subscription.
 
     Returns what was decided; `granted_scheduling_id` on it is what the caller
     records on the subscription, in the same transaction.
@@ -175,7 +186,8 @@ async def settle(
 
 async def revoke_billing_grant(db: AsyncDBSession, pubkey: str) -> bool:
     """Return the user to the default policy and forget the grant. False, and
-    nothing written, when an admin put them where they are."""
+    nothing written, when an admin put them where they are. The caller holds
+    the lock, taken before it read what it judged lapsed."""
     if is_admin_held(await get_scheduling_source_on_db(db, pubkey)):
         return False
     await set_scheduling_for_pubkey_on_db(
@@ -190,9 +202,11 @@ async def set_blocked(db: AsyncDBSession, pubkey: str, blocked: bool) -> bool:
     billing had granted was taken back.
 
     Blocking takes the grant back too — the flag alone only stops future ones.
-    Unblocking grants nothing: the next read of Flash does.
+    Unblocking grants nothing: the next read of Flash does. For a user who
+    exists; raises `EntitlementBusy` while billing is reconciling them.
     """
-    await hold(db, pubkey)
+    if not await hold(db, pubkey, yield_if_busy=True):
+        raise EntitlementBusy(pubkey)
     await set_billing_blocked_on_db(db, pubkey, blocked)
     if not blocked:
         return False
@@ -204,15 +218,27 @@ async def set_blocked(db: AsyncDBSession, pubkey: str, blocked: bool) -> bool:
     )
 
 
+async def _hold_for_admin(db: AsyncDBSession, pubkey: str) -> None:
+    # Refused rather than queued: the holder is mid-read of Flash and about to
+    # write a source decided before this assignment existed.
+    await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, pubkey)
+    if not await hold(db, pubkey, yield_if_busy=True):
+        raise EntitlementBusy(pubkey)
+
+
 async def admin_assign(db: AsyncDBSession, pubkey: str, scheduling_id: int) -> None:
-    """Put the user on a policy by hand. Billing will not move them off it."""
+    """Put the user on a policy by hand. Billing will not move them off it.
+    Raises `EntitlementBusy` while billing is reconciling them."""
+    await _hold_for_admin(db, pubkey)
     await set_scheduling_for_pubkey_on_db(
         db, pubkey, scheduling_id, source=SchedulingSource.ADMIN.value
     )
 
 
 async def admin_release(db: AsyncDBSession, pubkey: str) -> None:
-    """Drop the admin's assignment: default policy, and billing may act again."""
+    """Drop the admin's assignment: default policy, and billing may act again.
+    Raises `EntitlementBusy` while billing is reconciling them."""
+    await _hold_for_admin(db, pubkey)
     await set_scheduling_for_pubkey_on_db(
         db, pubkey, None, source=SchedulingSource.DEFAULT.value
     )

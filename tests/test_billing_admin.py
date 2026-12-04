@@ -107,6 +107,24 @@ def test_billing_access_does_not_confer_general_administration(
     assert billing_client.get("/admin/stats").status_code == 403
 
 
+@pytest.mark.parametrize("method", ["post", "delete"])
+def test_a_block_while_billing_reconciles_the_user_is_refused_409(
+    billing_client, monkeypatch, method
+):
+    from app.services.entitlement import EntitlementBusy
+
+    monkeypatch.setattr(
+        "app.routers.admin.billing.router.set_billing_block",
+        AsyncMock(side_effect=EntitlementBusy(PUBKEY)),
+    )
+
+    response = getattr(billing_client, method)(
+        f"/admin/billing/subscriptions/{PUBKEY}/block"
+    )
+
+    assert response.status_code == 409
+
+
 # ---------------------------------------------------------------------------
 # The two questions, kept apart
 # ---------------------------------------------------------------------------

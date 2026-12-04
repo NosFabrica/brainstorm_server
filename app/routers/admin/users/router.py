@@ -99,6 +99,13 @@ async def get_user_detail_endpoint(
     )
 
 
+def _busy() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail="Billing is updating this user right now. Nothing was changed; try again.",
+    )
+
+
 @router.put(
     path="/{pubkey}/scheduling",
     response_model=AdminUserDetail,
@@ -114,7 +121,10 @@ async def set_user_scheduling_endpoint(
             status_code=422,
             detail=f"Unknown scheduling policy id {body.scheduling_id}",
         )
-    await entitlement.admin_assign(db, pubkey, body.scheduling_id)
+    try:
+        await entitlement.admin_assign(db, pubkey, body.scheduling_id)
+    except entitlement.EntitlementBusy:
+        raise _busy()
     scheduling = await get_scheduling_on_db(db, body.scheduling_id)
     return AdminUserDetail(
         pubkey=pubkey,
@@ -147,7 +157,10 @@ async def clear_user_scheduling_override_endpoint(
     Returns the policy in effect afterwards, which is the paid one again if they
     are paying and the default if they are not.
     """
-    await entitlement.admin_release(db, pubkey)
+    try:
+        await entitlement.admin_release(db, pubkey)
+    except entitlement.EntitlementBusy:
+        raise _busy()
     if settings.flash_enabled:
         try:
             await apply_entitlement(db, external_ref=pubkey, subscription_id=None)
