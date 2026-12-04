@@ -1,12 +1,15 @@
 """`POST /mcp`: the Brainstorm MCP, Streamable HTTP, stateless, JSON answers.
 
 Order of checks: the bearer token's signature, audience and expiry (401 with
-the resource metadata's URL before anything is parsed), the protocol-version
-header, the body, the per-person rate limit on the token's subject (a refused
-`tools/call` is a tool error saying how long to wait; anything else a 429),
-and only then the grant, in one PostgreSQL read (401 when it doesn't stand;
-503 with Retry-After while the database can't be reached). GET and DELETE are
-405: the server sends nothing unasked and keeps no session.
+the resource metadata's URL before anything is parsed), the body, its protocol
+version and era (`negotiate`: an unknown version, and for a 2026-07-28 request
+missing `_meta` or headers that don't match the body, are 400s), the
+per-person rate limit on the token's subject (a refused `tools/call` is a tool
+error saying how long to wait; anything else a 429), and only then the grant,
+in one PostgreSQL read (401 when it doesn't stand; 503 with Retry-After while
+the database can't be reached). Every era, `server/discover` included, passes
+all of them. GET and DELETE are 405: the server sends nothing unasked and
+keeps no session.
 """
 
 import json
@@ -23,12 +26,16 @@ from app.core.loggr import loggr
 from app.routers.mcp.protocol import (
     DEFAULT_PROTOCOL_VERSION,
     INVALID_REQUEST,
+    METHOD_NOT_FOUND,
     PARSE_ERROR,
     PROTOCOL_VERSIONS,
     ToolContext,
     check_message,
+    for_version,
     handle_request,
+    is_modern,
     needs_answer,
+    negotiate,
     rpc_error,
     rpc_result,
     text_result,
@@ -79,7 +86,7 @@ def _bearer(request: Request) -> str | None:
 
 def _answer(body: dict[str, Any], version: str, status: int = 200) -> JSONResponse:
     return JSONResponse(
-        body,
+        for_version(body, version),
         status_code=status,
         headers={**NO_STORE, "Mcp-Protocol-Version": version},
     )
@@ -93,19 +100,14 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
     if claims is None:
         return unauthorized(token is not None)
 
+    # The version a fault before `negotiate` is answered with.
     asked_version = request.headers.get("mcp-protocol-version")
-    if asked_version is not None and asked_version not in PROTOCOL_VERSIONS:
-        return _answer(
-            rpc_error(
-                None,
-                INVALID_REQUEST,
-                f"This server speaks MCP {', '.join(PROTOCOL_VERSIONS)}, "
-                f"not {asked_version}.",
-            ),
-            PROTOCOL_VERSIONS[0],
-            400,
-        )
-    version = asked_version or DEFAULT_PROTOCOL_VERSION
+    if asked_version is None:
+        version = DEFAULT_PROTOCOL_VERSION
+    elif asked_version in PROTOCOL_VERSIONS:
+        version = asked_version
+    else:
+        version = PROTOCOL_VERSIONS[0]
 
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
@@ -134,6 +136,10 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
     fault = check_message(message)
     if fault is not None:
         return _answer(fault, version, 400)
+    negotiated = negotiate(message, request.headers)
+    version = negotiated.version
+    if negotiated.refusal is not None:
+        return _answer(negotiated.refusal, version, 400)
 
     # The per-person limit, on the signed token's subject, before any database
     # read: a client in a loop costs a Redis INCR, not a PostgreSQL round trip.
@@ -168,12 +174,19 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
         version = answer.get("result", {}).get("protocolVersion", version)
     if message.get("method") == "tools/call":
         logger.info(
-            "mcp tools/call tool=%s grant_id=%s error=%s",
+            "mcp tools/call tool=%s grant_id=%s version=%s error=%s",
             (message.get("params") or {}).get("name"),
             caller.grant_id,
+            version,
             bool(answer.get("result", {}).get("isError")),
         )
-    return _answer(answer, version)
+    # 2026-07-28 answers a method it doesn't have with 404, so a client can tell
+    # it from a legacy server's 404 for the endpoint (transports § Protocol
+    # Version Header); a 2025 one keeps the 200 it always got.
+    status = 200
+    if is_modern(version) and answer.get("error", {}).get("code") == METHOD_NOT_FOUND:
+        status = 404
+    return _answer(answer, version, status)
 
 
 async def _over_the_limit(
