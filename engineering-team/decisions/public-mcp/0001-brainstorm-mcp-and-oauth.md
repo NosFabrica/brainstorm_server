@@ -31,7 +31,7 @@ richer `serverInfo`, the server card at `GET /mcp/server-card`) new. Triggers (a
 (a new public, unauthenticated route, `GET`/`OPTIONS /mcp/server-card`), response headers (the card's
 `application/mcp-server-card+json`, `Cache-Control`, `ETag` and CORS; `ETag` added to the app-wide CORS exposed
 headers), a cross-repo contract (`MCP_RELAY_URL`, which brainstorm-k8s sets; the ingress's `/server-card` →
-`/mcp/server-card`; `server.json` read by the MCP Registry) and a wire format (`serverInfo` from 2025-11-25).
+`/mcp/server-card`, gone with D25's move, since when the card is `<endpoint>/server-card` with no rewrite; `server.json` read by the MCP Registry) and a wire format (`serverInfo` from 2025-11-25).
 **Round 7** (2026-12-04, the user's ask): D24 new, closing round 5's two debts: the 401 names its `scope`, and the MCP
 endpoint validates `Origin` (a new setting, `MCP_ALLOWED_ORIGINS`, shared with brainstorm-k8s). Triggers (all already
 listed): an auth default (a browser origin not allowed is refused, token or not), response headers (the challenge's
@@ -76,7 +76,9 @@ owes this ADR and runs the Standard phases:
   the output-schema test. Neither is in the server's image (`.dockerignore`; the Dockerfile installs
   `--without dev`); the server itself takes no new runtime dependency (D9).
 - rounds 5–7 add to the **cross-repo contract**: `MCP_RELAY_URL` and `MCP_ALLOWED_ORIGINS` (brainstorm-k8s'
-  `server.env`), the ingress's `/server-card` route, `server.json` for the MCP Registry, and the values Brainstorm-UI repeats from this server (its `/developers/mcp`, `pages/DeveloperMcpPage.tsx`, pinned by
+  `server.env`), the ingress routes on the primary ui host (`/mcp`, `/oauth/`, `/.well-known/oauth-*`; D25, which
+  puts the card at `<endpoint>/server-card`, `/mcp/server-card`, with no route of its own), `server.json` for the
+  MCP Registry, and the values Brainstorm-UI repeats from this server (its `/developers/mcp`, `pages/DeveloperMcpPage.tsx`, pinned by
   `DeveloperMcpPage.test.tsx`; its `/llms.txt` and `/.well-known/ai-catalog.json`, written by `docker-entrypoint.sh`,
   pinned by `client/src/test/dockerEntrypoint.test.ts`): the 11 tool names with a one-line summary each and their
   limits (`brainstorm_trust` up to 200 pubkeys; `my_preset` the one tool that writes); the supported protocol versions
