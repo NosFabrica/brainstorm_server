@@ -8,7 +8,8 @@ story was run). Round 4: the fixes of a correctness/performance audit (S1–S8, 
 failing on round 3's code first; J2 and J3 judged blind (Checks, Round 4). Round 5: MCP 2026-07-28 beside the 2025
 versions, and an `outputSchema` and `structuredContent` for every tool (ADR D21; Checks, Round 5). Round 6: the
 Events MCP renamed the Relay MCP (`MCP_RELAY_URL`), `server.json`, a richer `serverInfo` and the server card (ADR D22,
-D23; Checks, Round 6). Gate B owed.
+D23; Checks, Round 6). Round 7: the 401 names its scope, and `/mcp` validates `Origin` (ADR D24; Checks, Round 7).
+Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -61,6 +62,9 @@ request routing, a wire format, a new dependency (dev-only: the SDK check's npm 
   already sets it; no alias); `server.json` (the MCP Registry entry) as the one source of the static metadata;
   `serverInfo` with description, website and icons where the version has them; the server card at
   `GET /mcp/server-card`. ADR D22, D23. AC25 new; AC23's wording and the round-5 handles follow the rename.
+- **Round 7** (2026-12-04, the user's ask): round 5's two debts closed (ADR D24): `scope="brainstorm"` in the 401's
+  challenge, and `Origin` validated on the MCP endpoint with a new setting, `MCP_ALLOWED_ORIGINS`. AC26 new; AC10's
+  401 extended.
 
 ## User-facing description
 
@@ -195,6 +199,13 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       `MCP_PUBLIC_URL` with `supportedProtocolVersions` = the four versions; `Cache-Control: public, max-age=3600`, an
       `ETag`, 304 on a matching `If-None-Match`; the extension's CORS headers, `ETag` exposed, the preflight
       answered; `POST` 405, `GET /mcp` unchanged.
+- [x] **AC26 — scope and Origin** (round 7, ADR D24). The 401's `WWW-Authenticate` is
+      `Bearer resource_metadata="…", scope="brainstorm"` (and `, error="invalid_token"` for a token refused). A request
+      to `POST /mcp` (or `GET`/`DELETE /mcp`) with an `Origin` that isn't this deployment's, a loopback one or one in
+      `MCP_ALLOWED_ORIGINS` (`*`: any well-formed one), or with `null`, a malformed one or two, is a 403 JSON-RPC error
+      with no `id` naming `MCP_ALLOWED_ORIGINS`, `Cache-Control: no-store`, `X-Reason: origin-not-allowed`, before the
+      token and the limit, in both eras; no `Origin` passes. A malformed `MCP_ALLOWED_ORIGINS` entry stops the server
+      at startup. The server card and the CORS preflight are unchanged.
 
 ## Design (ADR 0001, in brief)
 
@@ -422,7 +433,7 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
 `E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`; round 3: `H` =
 `tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`; round 4: `F` = `tests/test_mcp_audit_fixes.py`;
 round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas.py`; round 6: `K` =
-`tests/test_mcp_server_metadata.py`.
+`tests/test_mcp_server_metadata.py`; round 7: `G` = `tests/test_mcp_origins.py`.
 
 - AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_a_p256_key_and_an_origin_when_on`
 - AC2 → O `test_protected_resource_metadata_names_the_mcp_url_and_its_issuer`,
@@ -577,6 +588,14 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_the_card_is_get_only_and_get_mcp_is_unchanged`, `test_the_card_is_built_once`; S (the 2026-07-28 half)
 - Round 6, the rename (D22) → P `test_the_instructions_name_the_person_and_their_relay_url`,
   `test_an_events_tool_asked_here_points_to_the_relay_mcp`; M `test_server_discover_says_versions_capabilities_and_the_instructions`
+- AC26 → O `test_no_token_is_a_401_naming_the_resource_metadata`, `test_an_invalid_token_is_a_401_naming_the_scope_too`;
+  E `test_the_whole_mcp_over_http_against_postgres_redis_and_neo4j` (the challenge); G `test_normalize_origin` (18),
+  `test_origin_allowed` (18), `test_a_listed_entry_that_is_no_origin_is_refused`,
+  `test_settings_refuse_a_bad_allowed_origin_when_on`, `test_allowed_origins_reach_the_mcp_in_both_eras` (5),
+  `test_other_origins_are_403_with_a_token_or_without` (5), `test_two_origin_headers_are_refused`,
+  `test_a_listed_origin_and_the_wildcard`, `test_the_origin_is_checked_before_the_limit`,
+  `test_get_and_delete_on_mcp_check_the_origin_too`, `test_the_server_card_and_the_preflight_are_unaffected`,
+  `test_a_refusal_logs_the_origin_but_never_the_token`
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's
@@ -717,6 +736,17 @@ Same stores and server as round 5 (containers recreated after a container restar
 | Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 0 | 18 passed |
 | Official SDKs, both eras | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 107 checks passed: round 5's, the instructions' two Relay MCP URLs, `server/discover`'s `serverInfo` with `server.json`'s description, `websiteUrl` and two icons, `GET /mcp/server-card` without a token (`application/mcp-server-card+json`, `world.brainstorm/brainstorm`, the remote with the four versions) and 304 on its `ETag` |
 | The card by hand | `curl -D - http://localhost:8765/mcp/server-card` | 0 | 200, the four CORS headers as the extension writes them, `cache-control: public, max-age=3600`, an `etag`, 754 bytes |
+
+### Round 7 (2026-12-04, Python 3.12.3, Node 22.23.5): the 401's scope, `Origin`
+
+Same stores and server as round 6 (containers recreated; Docker restarted first).
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all` | 0 | black, isort, flake8 clean; mypy clean (245 files); 2897 passed, 281 deselected, none skipped |
+| Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 1, then 0 | the first run failed `E` on its pinned 401 challenge (no `scope`), which the fast suite doesn't reach; fixed (`f3f9dcf`): 18 passed |
+| Official SDKs, both eras | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 107 checks passed, unchanged: Node's fetch sends no `Origin` |
+| By hand | `curl -X POST /mcp -H 'Origin: https://evil.example'`; `curl -X POST /mcp` without a token | — | 403, `x-reason: origin-not-allowed`, `cache-control: no-store`, a JSON-RPC error with no `id`; 401 `Bearer resource_metadata="http://localhost:8765/.well-known/oauth-protected-resource", scope="brainstorm"` |
 
 ### Gate self-checks (no blinded judge available)
 

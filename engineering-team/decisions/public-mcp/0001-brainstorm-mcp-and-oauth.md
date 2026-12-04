@@ -27,6 +27,9 @@ server's name and title, the tools, the settings and the words "Events MCP" are 
 in round 6: D22).
 **Round 6** (2026-12-04): D22 (the Events MCP renamed the Relay MCP; `MCP_RELAY_URL`) and D23 (`server.json`, a
 richer `serverInfo`, the server card at `GET /mcp/server-card`) new.
+**Round 7** (2026-12-04, the user's ask): D24 new, closing round 5's two debts: the 401 names its `scope`, and the MCP
+endpoint validates `Origin` (a new setting, `MCP_ALLOWED_ORIGINS`). A response header and an auth default change:
+both listed triggers.
 
 ## Context
 
@@ -611,7 +614,7 @@ compatibility": `/oauth/register` stays, for the clients that still use it (SDK 
 clients MUST send it; non-OIDC servers "safely ignore the parameter"): ours ignores it, as it ignores every field it
 doesn't read. Credentials bound to the issuer (SEP-2352) is a client rule. `offline_access` SHOULD NOT be in the
 resource's `scopes_supported`: it isn't (`["brainstorm"]`). A `scope` in the 401's `WWW-Authenticate` (SHOULD, as in
-2025-11-25): not sent (Debt).
+2025-11-25): not sent in round 5 (Debt); sent since round 7 (D24).
 
 **Real client.** `@modelcontextprotocol/client` 2.4.0 (npm; the official SDK's 2.x client) speaks 2026-07-28
 (`versionNegotiation: { mode: { pin: '2026-07-28' } }` or `'auto'`), as does the Python SDK `mcp` 2.3.0;
@@ -672,6 +675,42 @@ Decided 2026-12-04 on the orchestrator's task (the user's).
   reverse-DNS name where `serverInfo.name` is `brainstorm`, as registry entries and their servers' `serverInfo`
   commonly differ.
 
+### D24 — The 401 names its scope; the MCP endpoint validates `Origin` (round 7)
+
+Decided 2026-12-04 by the user (via the orchestrator), closing round 5's two debts.
+
+**The scope.** `unauthorized()` sends `WWW-Authenticate: Bearer resource_metadata="…", scope="brainstorm"` (and
+`, error="invalid_token"` when a token was given): the 2026-07-28
+[authorization page](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/index.md) § Scope
+Selection Strategy, "MCP servers SHOULD include a `scope` parameter in the `WWW-Authenticate` header as defined in RFC
+6750 Section 3", its example putting `scope` after `resource_metadata`. RFC 6750 § 3 makes each attribute a
+comma-separated `name="value"` (quoted string), `scope` a space-delimited list, and fixes no order beyond `realm`
+first (we send none). The value is `SCOPE`, the one in `scopes_supported`. **No 403 `insufficient_scope` path:** the
+page's Runtime Insufficient Scope Errors apply to a token whose scope falls short of an operation, and every token
+this server mints carries the one scope every tool needs, so none can; nothing reads a token's `scope` claim.
+
+**The Origin.** The [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http.md)
+§ Security & Endpoint: servers MUST validate `Origin` on every connection; present and invalid is HTTP 403, whose body
+MAY be a JSON-RPC error with no `id`. Policy, decided by the user:
+- no `Origin` → allowed (desktop, CLI and server-side clients send none);
+- allowed: this deployment's own origin (`MCP_PUBLIC_URL`'s), a loopback origin (`http(s)://localhost`, `127.0.0.1`
+  or `[::1]`, any port: local tools such as the MCP Inspector), or one in **`MCP_ALLOWED_ORIGINS`** (comma-separated
+  exact origins, normalized: lowercase scheme and host, the default port dropped, no path; `*` allows any
+  well-formed origin, the escape hatch; a malformed entry stops the server at startup while the MCP is on);
+- anything else, `null`, a malformed value or two `Origin` headers → 403 `{"jsonrpc": "2.0", "error": {"code":
+  -32600, "message": "… MCP_ALLOWED_ORIGINS."}}` (no `id`, as the spec words it; `-32600` Invalid Request rather than
+  the TypeScript SDK's `-32000`, which 2026-07-28 reserves as legacy), `Cache-Control: no-store`, `X-Reason:
+  origin-not-allowed`, logged at info with the origin and never the token;
+- checked first, before the token, the body and the per-person limit, in both eras, so a refusal spends nobody's
+  budget; on `POST /mcp` (which the ingress also maps the bare host to) and its `GET`/`DELETE` answers. Not on
+  `/mcp/server-card` (public, `Access-Control-Allow-Origin: *`, D23); the app-wide CORS preflight is unchanged.
+
+**Options considered:** allowing every origin, since a bearer token already stands between a rebinding page and a
+call (the round-5 reading): rejected, the spec's MUST is unconditional and a browser tool on a stranger's page has no
+business here. An allowlist only (no loopback, no own origin): rejected, the Inspector and a same-origin console
+would need configuring everywhere. Checking after the token: rejected, a refusal would then differ by whether a
+token came, and an invalid one would spend Redis and a decode first.
+
 ## Consequences
 
 **Enables**
@@ -700,11 +739,7 @@ Decided 2026-12-04 on the orchestrator's task (the user's).
 - Claimed-https (universal link) callbacks are plain `web` callbacks; nothing checks that the app owns the domain.
 - Per-call grant lookup is one indexed read (round 4: joined with the account row, after the limit); if `/mcp`
   traffic grows, a short Redis cache of ended grants would do.
-- Round 5, not done: the 401's `WWW-Authenticate` names no `scope` (a SHOULD since 2025-11-25; clients fall back to
-  `scopes_supported`, which names the one scope). And the Streamable HTTP transport's `Origin` check (a MUST in every
-  version, for DNS rebinding) isn't made: every call needs a bearer token this server minted for its audience, and
-  CORS allows any origin without credentials, so a rebinding page holds nothing to call with; it is a localhost
-  server's risk. Both predate this round.
+- (Round 5's two debts, no `scope` in the 401's challenge and no `Origin` check, are closed by D24.)
 - Round 5: a 2026-07-28 client may cache `server/discover` and `tools/list` an hour (`ttlMs`); a deploy that changes a
   tool reaches it when the hour is up, or sooner if a call fails as unknown.
 - Round 4, not done: `my_assistant`'s Treasure Map check (`self_map_service`, shared with its HTTP route) holds its
@@ -734,6 +769,11 @@ Decided 2026-12-04 on the orchestrator's task (the user's).
   `output_schemas.py` reads are only read (`model_json_schema`). Consumers: MCP clients only; Brainstorm-UI reads no
   `/mcp` body. No new path; the new request headers (`Mcp-Method`, `Mcp-Name`) must reach the server through
   brainstorm-k8s' ingress, which nginx does for hyphenated headers by default (not checked in that repo's chart).
+- **Round 7 (D24):** `app/utils/auth/mcp_origins.py` (new, pure), `router.py` (`origin_refusal`, the challenge's
+  `scope`), `app/core/config.py` and `env.example` (`MCP_ALLOWED_ORIGINS`, checked at startup when the MCP is on),
+  `tests/test_mcp_origins.py`. Consumers: brainstorm-k8s (may set `MCP_ALLOWED_ORIGINS`), browser-based MCP clients
+  on other origins (403 until listed). Desktop, CLI and server-side clients send no `Origin` and are unaffected;
+  Brainstorm-UI never calls `/mcp`.
 - **Round 6 (D22, D23):** `server.json` (new, root), `app/routers/mcp/metadata.py` (new), `router.py`
   (`GET`/`OPTIONS /mcp/server-card`), `protocol.py` (`server_info(version)`), `app/api.py` (CORS exposes `ETag`, for
   every route: harmless where none is sent), `app/core/config.py` and `env.example` (`MCP_RELAY_URL`),
