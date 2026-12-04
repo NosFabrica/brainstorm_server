@@ -38,7 +38,7 @@ ORE-04 `POST /recommend/pubkeys` ([`open_ranking/recommend.py`](app/routers/open
 Any AI agent signs in with any nostr key and reads people, trust and the person's own account, ranked through them
 ([ADR public-mcp/0001](engineering-team/decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md)). This server is the
 MCP's OAuth 2.1 authorization server: `/oauth/authorize` → Brainstorm-UI's `/connect` (the person allows it with their
-session) → `/oauth/token` mints ES256 `at+jwt` access tokens (their own key, `MCP_SIGNING_KEY`) and rotating refresh
+session) → `/oauth/token` mints HS512 `at+jwt` access tokens (their own secret, `MCP_SIGNING_KEY`; ADR D26) and rotating refresh
 tokens; `POST /mcp` checks the token, its grant and the session version on every call, and its tools call the same
 services the HTTP routes do ([`app/routers/mcp/`](app/routers/mcp/CLAUDE.md)). It speaks MCP 2026-07-28 (stateless:
 `server/discover`, no `initialize`) beside 2025-11-25, 2025-06-18 and 2025-03-26, chosen per request, and every tool

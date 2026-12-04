@@ -81,15 +81,13 @@ _DUMMY_ENV = {
 
 
 def _test_mcp_signing_key() -> str:
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
+    """A fresh MCP signing secret in the deployed form (ADR public-mcp/0001 D26):
+    "hs512:" + base64url, no padding, of 64 random bytes."""
+    import base64
+    import secrets
 
-    key = ec.generate_private_key(ec.SECP256R1())
-    return key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ).decode()
+    raw = secrets.token_bytes(64)
+    return "hs512:" + base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 # The MCP on, so /mcp, /oauth/* and /.well-known/oauth-* are mounted for the fast

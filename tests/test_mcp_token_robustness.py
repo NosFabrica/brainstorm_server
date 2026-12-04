@@ -3,6 +3,7 @@ D4, D15; story public-mcp/1, handles R*)."""
 
 import base64
 import hashlib
+import secrets
 from datetime import timedelta
 
 import jwt
@@ -12,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from app.core.config import Settings, settings
 from app.services import mcp_oauth_service
+from app.utils.auth.mcp_keys import load_hs512_secret
 from app.utils.auth.mcp_tokens import decode_access_token, key_id
 from tests.mcp_harness import connect, install, mcp, refresh
 
@@ -192,17 +194,19 @@ def _pem(key) -> str:
     ).decode()
 
 
-def _b64(n: int) -> str:
-    return base64.urlsafe_b64encode(n.to_bytes(32, "big")).rstrip(b"=").decode()
+def _secret() -> bytes:
+    return secrets.token_bytes(64)
 
 
-def _rfc7638(key: ec.EllipticCurvePrivateKey) -> str:
-    """The thumbprint computed by hand from the spec's example layout."""
-    numbers = key.public_key().public_numbers()
-    canonical = (
-        f'{{"crv":"P-256","kty":"EC","x":"{_b64(numbers.x)}","y":"{_b64(numbers.y)}"}}'
-    )
-    digest = hashlib.sha256(canonical.encode()).digest()
+def _hs512(secret: bytes) -> str:
+    """The setting's form (ADR D26): "hs512:" + base64url, no padding."""
+    return "hs512:" + base64.urlsafe_b64encode(secret).rstrip(b"=").decode("ascii")
+
+
+def _oct_rfc7638(secret: bytes) -> str:
+    """The thumbprint computed by hand from RFC 7638's layout for an oct key."""
+    k = base64.urlsafe_b64encode(secret).rstrip(b"=").decode()
+    digest = hashlib.sha256(f'{{"k":"{k}","kty":"oct"}}'.encode()).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
@@ -212,20 +216,17 @@ def _header(token: str) -> dict:
 
 def test_every_token_names_its_key_by_rfc7638_thumbprint(client, h):
     tokens = connect(client)
-    ours = serialization.load_pem_private_key(
-        settings.mcp_signing_key.encode(), password=None
-    )
-    assert _header(tokens["access_token"])["kid"] == _rfc7638(ours) == key_id()
+    ours = load_hs512_secret(settings.mcp_signing_key)
+    assert _header(tokens["access_token"])["kid"] == _oct_rfc7638(ours) == key_id()
 
 
 def test_a_rotated_key_keeps_old_tokens_while_previous_is_set(client, h, monkeypatch):
-    old_pem = settings.mcp_signing_key
+    old = settings.mcp_signing_key
     tokens = connect(client)
     old_token = tokens["access_token"]
 
-    new_pem = _pem(ec.generate_private_key(ec.SECP256R1()))
-    monkeypatch.setattr(settings, "mcp_signing_key", new_pem)
-    monkeypatch.setattr(settings, "mcp_signing_key_previous", old_pem)
+    monkeypatch.setattr(settings, "mcp_signing_key", _hs512(_secret()))
+    monkeypatch.setattr(settings, "mcp_signing_key_previous", old)
     assert mcp(client, old_token, _ping()).status_code == 200
     fresh = refresh(client, tokens["_client_id"], tokens["refresh_token"]).json()
     assert _header(fresh["access_token"])["kid"] == key_id()
@@ -239,41 +240,39 @@ def test_a_rotated_key_keeps_old_tokens_while_previous_is_set(client, h, monkeyp
     assert mcp(client, fresh["access_token"], _ping()).status_code == 200
 
 
-def _resign(token: str, key, header: dict) -> str:
+def _resign(token: str, key: bytes, header: dict) -> str:
     payload = jwt.decode(token, options={"verify_signature": False})
-    return jwt.encode(payload, key, algorithm="ES256", headers=header)
+    return jwt.encode(payload, key, algorithm="HS512", headers=header)
 
 
 def test_an_unknown_missing_or_mismatched_kid_is_refused(client, h, monkeypatch):
     tokens = connect(client)
-    ours = serialization.load_pem_private_key(
-        settings.mcp_signing_key.encode(), password=None
-    )
-    previous_key = ec.generate_private_key(ec.SECP256R1())
-    monkeypatch.setattr(settings, "mcp_signing_key_previous", _pem(previous_key))
-    stranger = ec.generate_private_key(ec.SECP256R1())
+    ours = load_hs512_secret(settings.mcp_signing_key)
+    previous = _secret()
+    monkeypatch.setattr(settings, "mcp_signing_key_previous", _hs512(previous))
+    stranger = _secret()
     token = tokens["access_token"]
     for bad in (
         _resign(token, ours, {"typ": "at+jwt", "kid": "not-a-key-we-hold"}),
         _resign(token, ours, {"typ": "at+jwt"}),
         # Signed by one key, naming the other.
-        _resign(token, ours, {"typ": "at+jwt", "kid": _rfc7638(previous_key)}),
-        _resign(token, previous_key, {"typ": "at+jwt", "kid": key_id()}),
+        _resign(token, ours, {"typ": "at+jwt", "kid": _oct_rfc7638(previous)}),
+        _resign(token, previous, {"typ": "at+jwt", "kid": key_id()}),
         # A stranger's key naming itself, and naming ours.
-        _resign(token, stranger, {"typ": "at+jwt", "kid": _rfc7638(stranger)}),
+        _resign(token, stranger, {"typ": "at+jwt", "kid": _oct_rfc7638(stranger)}),
         _resign(token, stranger, {"typ": "at+jwt", "kid": key_id()}),
     ):
         assert decode_access_token(bad) is None
         assert mcp(client, bad, _ping()).status_code == 401
     # The previous key signing under its own kid verifies (rotation in flight).
     good_old = _resign(
-        token, previous_key, {"typ": "at+jwt", "kid": _rfc7638(previous_key)}
+        token, previous, {"typ": "at+jwt", "kid": _oct_rfc7638(previous)}
     )
     assert decode_access_token(good_old) is not None
 
 
 def test_settings_check_the_previous_key_when_on():
-    good = _pem(ec.generate_private_key(ec.SECP256R1()))
+    good = _hs512(_secret())
     with pytest.raises(ValueError, match="MCP_SIGNING_KEY_PREVIOUS"):
         Settings(
             mcp_enabled=True, mcp_signing_key=good, mcp_signing_key_previous="junk"
@@ -281,9 +280,20 @@ def test_settings_check_the_previous_key_when_on():
     p384 = _pem(ec.generate_private_key(ec.SECP384R1()))
     with pytest.raises(ValueError, match="MCP_SIGNING_KEY_PREVIOUS"):
         Settings(mcp_enabled=True, mcp_signing_key=good, mcp_signing_key_previous=p384)
-    assert Settings(
-        mcp_enabled=True, mcp_signing_key=good, mcp_signing_key_previous=good
-    ).mcp_enabled
+    with pytest.raises(ValueError, match="MCP_SIGNING_KEY_PREVIOUS"):
+        Settings(
+            mcp_enabled=True,
+            mcp_signing_key=good,
+            mcp_signing_key_previous=_hs512(secrets.token_bytes(32)),
+        )
+    for previous in (
+        good,
+        _hs512(_secret()),
+        _pem(ec.generate_private_key(ec.SECP256R1())),
+    ):
+        assert Settings(
+            mcp_enabled=True, mcp_signing_key=good, mcp_signing_key_previous=previous
+        ).mcp_enabled
 
 
 def test_the_previous_key_never_shows_in_the_settings_repr(monkeypatch):

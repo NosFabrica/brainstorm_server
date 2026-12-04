@@ -8,9 +8,10 @@ well-formed origin). Checked before the token and the limit, in both eras;
 the server card and the CORS preflight are untouched.
 """
 
+import base64
+import secrets
+
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from app.core.config import Settings, settings
 from app.utils.auth.mcp_origins import (
@@ -110,15 +111,9 @@ def test_a_listed_entry_that_is_no_origin_is_refused():
 
 
 def test_settings_refuse_a_bad_allowed_origin_when_on():
-    pem = (
-        ec.generate_private_key(ec.SECP256R1())
-        .private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-        .decode()
-    )
+    pem = "hs512:" + base64.urlsafe_b64encode(secrets.token_bytes(64)).rstrip(
+        b"="
+    ).decode("ascii")
     with pytest.raises(ValueError, match="MCP_ALLOWED_ORIGINS"):
         Settings(
             mcp_enabled=True,

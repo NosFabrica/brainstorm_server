@@ -5,7 +5,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     # extra="ignore": a .env still setting a removed key must not fail boot.
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # A refusal names the setting, never its value: the input holds secrets
+        # (MCP_SIGNING_KEY, AUTH_SECRET_KEY…), and pydantic would quote it.
+        hide_input_in_errors=True,
     )
 
     db_url: str = Field(...)
@@ -221,12 +226,15 @@ class Settings(BaseSettings):
     # host, the ingress routes /mcp, /oauth/ and /.well-known/oauth- here). An
     # origin: https, or http on localhost/127.0.0.1.
     mcp_public_url: str = Field(default="https://brainstorm.world")
-    # PEM of an EC P-256 private key (PKCS#8 or SEC1) that signs access tokens.
-    # A secret; required when MCP_ENABLED. `\n` escapes are read as newlines.
+    # The secret access tokens are signed with, HS512 (ADR public-mcp/0001 D26):
+    # "hs512:" + base64url (no padding) of at least 64 random bytes. Deprecated
+    # until the rotation: the legacy P-256 PEM (signs ES256, a startup warning).
+    # A secret; required when MCP_ENABLED.
     mcp_signing_key: str = Field(default="", repr=False)
-    # The key MCP_SIGNING_KEY replaced, for verifying only: rotate by moving
-    # the old key here and a new one into MCP_SIGNING_KEY; tokens signed by the
-    # old key keep working until they expire. Remove it after
+    # The key MCP_SIGNING_KEY replaced, for verifying only: a previous "hs512:"
+    # secret, or the former P-256 PEM (ES256 tokens from before D26). Rotate by
+    # moving the old key here and a new one into MCP_SIGNING_KEY; tokens signed
+    # by the old key keep working until they expire. Remove it after
     # MCP_ACCESS_TOKEN_MINUTES. Optional; a secret.
     mcp_signing_key_previous: str = Field(default="", repr=False)
     # The Relay MCP, named in this MCP's instructions with the person's npub.
@@ -276,21 +284,25 @@ class Settings(BaseSettings):
         # Checked only when on, so a deployment without the MCP needs neither.
         if not self.mcp_enabled:
             return self
-        from app.utils.auth.mcp_keys import check_public_origin, load_signing_key
+        from app.utils.auth.mcp_keys import (
+            check_public_origin,
+            previous_key,
+            signing_key,
+        )
         from app.utils.auth.mcp_origins import parse_allowed_origins
 
         self.mcp_public_url = check_public_origin(self.mcp_public_url)
         parse_allowed_origins(self.mcp_allowed_origins)
         if not self.mcp_signing_key.strip():
-            raise ValueError("MCP_ENABLED needs MCP_SIGNING_KEY (a P-256 key, PEM)")
-        load_signing_key(self.mcp_signing_key)
+            raise ValueError(
+                "MCP_ENABLED needs MCP_SIGNING_KEY ('hs512:' + base64url of 64 bytes)"
+            )
+        signer = signing_key(self.mcp_signing_key)
+        if signer.sign_key == self.auth_secret_key.encode("utf-8"):
+            # D4: the MCP's key is never the sessions'.
+            raise ValueError("MCP_SIGNING_KEY must not be AUTH_SECRET_KEY")
         if self.mcp_signing_key_previous.strip():
-            try:
-                load_signing_key(self.mcp_signing_key_previous)
-            except ValueError as e:
-                raise ValueError(
-                    str(e).replace("MCP_SIGNING_KEY", "MCP_SIGNING_KEY_PREVIOUS", 1)
-                ) from None
+            previous_key(self.mcp_signing_key_previous)
         return self
 
     @property

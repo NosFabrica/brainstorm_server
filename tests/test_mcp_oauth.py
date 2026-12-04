@@ -3,6 +3,7 @@
 
 import base64
 import json
+import secrets
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,7 +19,8 @@ from app.core.config import Settings, settings
 from app.routers import mcp as mcp_routers
 from app.services import mcp_oauth_service, session_service
 from app.utils.auth.auth_util import create_jwt_token, decrypt_jwt_token
-from app.utils.auth.mcp_tokens import decode_access_token
+from app.utils.auth.mcp_keys import load_hs512_secret
+from app.utils.auth.mcp_tokens import decode_access_token, key_id
 from app.utils.datetimes import utc_now
 from tests.mcp_harness import (
     REDIRECT,
@@ -362,13 +364,13 @@ def test_denying_sends_access_denied_back_with_the_state(client, h):
 # --- token: authorization_code --------------------------------------------------------
 
 
-def test_the_code_becomes_an_es256_at_jwt_for_the_person(client, h, caller):
+def test_the_code_becomes_an_hs512_at_jwt_for_the_person(client, h, caller):
     tokens = connect(client)
     assert tokens["token_type"] == "Bearer"
     assert tokens["expires_in"] == 3600
     assert tokens["refresh_token"].startswith("bsr_")
     header = jwt.get_unverified_header(tokens["access_token"])
-    assert header["typ"] == "at+jwt" and header["alg"] == "ES256" and header["kid"]
+    assert header["typ"] == "at+jwt" and header["alg"] == "HS512" and header["kid"]
     claims = jwt.decode(tokens["access_token"], options={"verify_signature": False})
     assert claims["iss"] == BASE and claims["aud"] == BASE
     assert claims["sub"] == caller.pubkey
@@ -640,15 +642,16 @@ def test_an_hs256_token_shaped_like_an_access_token_is_refused(client, h, caller
 def _resigned(token: str, key, **claims) -> str:
     payload = jwt.decode(token, options={"verify_signature": False})
     payload.update(claims)
-    return jwt.encode(payload, key, algorithm="ES256", headers={"typ": "at+jwt"})
+    kid = jwt.get_unverified_header(token)["kid"]
+    return jwt.encode(
+        payload, key, algorithm="HS512", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def test_tokens_with_another_key_audience_or_an_expiry_are_refused(client, h):
     tokens = connect(client)
-    stranger = ec.generate_private_key(ec.SECP256R1())
-    ours = serialization.load_pem_private_key(
-        settings.mcp_signing_key.encode(), password=None
-    )
+    stranger = secrets.token_bytes(64)
+    ours = load_hs512_secret(settings.mcp_signing_key)
     now = int(utc_now().timestamp())
     for bad in (
         _resigned(tokens["access_token"], stranger),
@@ -660,7 +663,8 @@ def test_tokens_with_another_key_audience_or_an_expiry_are_refused(client, h):
     unsigned_typ = jwt.encode(
         jwt.decode(tokens["access_token"], options={"verify_signature": False}),
         ours,
-        algorithm="ES256",
+        algorithm="HS512",
+        headers={"kid": key_id()},
     )
     assert mcp(client, unsigned_typ, _ping()).status_code == 401
 
@@ -744,15 +748,21 @@ def _pem(key) -> str:
     ).decode()
 
 
-def test_settings_demand_a_p256_key_and_an_origin_when_on():
+def _hs512() -> str:
+    return "hs512:" + base64.urlsafe_b64encode(secrets.token_bytes(64)).rstrip(
+        b"="
+    ).decode("ascii")
+
+
+def test_settings_demand_an_hs512_secret_and_an_origin_when_on():
     with pytest.raises(ValueError, match="MCP_SIGNING_KEY"):
         Settings(mcp_enabled=True, mcp_signing_key="")
-    with pytest.raises(ValueError, match="PEM"):
+    with pytest.raises(ValueError, match="hs512"):
         Settings(mcp_enabled=True, mcp_signing_key="not a key")
     p384 = _pem(ec.generate_private_key(ec.SECP384R1()))
     with pytest.raises(ValueError, match="P-256"):
         Settings(mcp_enabled=True, mcp_signing_key=p384)
-    good = _pem(ec.generate_private_key(ec.SECP256R1()))
+    good = _hs512()
     with pytest.raises(ValueError, match="https"):
         Settings(
             mcp_enabled=True, mcp_signing_key=good, mcp_public_url="http://x.example"
@@ -763,17 +773,20 @@ def test_settings_demand_a_p256_key_and_an_origin_when_on():
             mcp_signing_key=good,
             mcp_public_url="https://x.example/mcp",
         )
-    escaped = good.replace("\n", "\\n")
     loaded = Settings(
-        mcp_enabled=True, mcp_signing_key=escaped, mcp_public_url="https://x.example/"
+        mcp_enabled=True, mcp_signing_key=good, mcp_public_url="https://x.example/"
     )
     assert loaded.mcp_public_url == "https://x.example"
+    # Deprecated until the rotation (D26): the legacy P-256 PEM, one line with \n.
+    legacy = _pem(ec.generate_private_key(ec.SECP256R1())).replace("\n", "\\n")
+    assert Settings(mcp_enabled=True, mcp_signing_key=legacy).mcp_enabled
     # Off, nothing is demanded.
     assert Settings(mcp_enabled=False, mcp_signing_key="").mcp_enabled is False
 
 
 def test_the_signing_key_never_shows_in_the_settings_repr():
-    assert settings.mcp_signing_key.strip().splitlines()[1] not in repr(settings)
+    secret = settings.mcp_signing_key.removeprefix("hs512:")
+    assert secret[:20] not in repr(settings)
 
 
 def test_the_sweep_deletes_stale_grants_before_unused_clients(monkeypatch):
