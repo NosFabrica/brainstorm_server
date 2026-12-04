@@ -40,6 +40,18 @@ def fake_session():
     return session
 
 
+@pytest.fixture(autouse=True)
+def user_lock(monkeypatch):
+    """The user's row lock, free unless a test says billing holds it."""
+    lock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.services.entitlement_service.lock_user_for_update_on_db", lock)
+    monkeypatch.setattr(
+        "app.services.entitlement_service.brainstorm_nsec_exists_by_pubkey_on_db",
+        AsyncMock(return_value=True),
+    )
+    return lock
+
+
 @pytest.fixture
 def admin_client(client, fake_session):
     """``client`` (auth'd caller) + admin gate opened + DB faked."""
@@ -94,7 +106,7 @@ def test_admin_assign_scheduling_persists_and_echoes(admin_client, monkeypatch):
     )
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_on_db",
@@ -122,7 +134,7 @@ def test_admin_assign_unknown_scheduling_is_rejected_422(admin_client, monkeypat
     )
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
 
     response = admin_client.put(
@@ -143,7 +155,7 @@ def test_non_admin_cannot_assign_scheduling_403(client, fake_session, monkeypatc
 
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
     app.dependency_overrides[get_db] = _fake_get_db
 
@@ -206,7 +218,7 @@ def test_dropping_the_override_returns_the_user_to_the_default(
 ):
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -236,7 +248,7 @@ def test_dropping_the_override_hands_the_user_back_to_billing(
     """`admin` is what billing refuses to overrule."""
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -248,9 +260,49 @@ def test_dropping_the_override_hands_the_user_back_to_billing(
 
     admin_client.delete(f"/admin/users/{PUBKEY}/scheduling/override")
 
-    from app.services.billing_service import is_admin_held
+    from app.services.entitlement_service import is_admin_held
 
     assert is_admin_held(setter.await_args.kwargs["source"]) is False
+
+
+def test_assigning_while_billing_reconciles_the_user_is_refused_409(
+    admin_client, monkeypatch, user_lock
+):
+    user_lock.return_value = False
+    monkeypatch.setattr(
+        "app.routers.admin.users.router.scheduling_exists_on_db",
+        AsyncMock(return_value=True),
+    )
+    setter = AsyncMock()
+    monkeypatch.setattr(
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
+    )
+
+    response = admin_client.put(
+        f"/admin/users/{PUBKEY}/scheduling", json={"scheduling_id": 3}
+    )
+
+    assert response.status_code == 409
+    assert user_lock.await_args.kwargs == {"skip_locked": True}
+    setter.assert_not_awaited()
+
+
+def test_dropping_an_override_while_billing_reconciles_is_refused_409(
+    admin_client, monkeypatch, user_lock
+):
+    user_lock.return_value = False
+    setter = AsyncMock()
+    applied = AsyncMock()
+    monkeypatch.setattr(
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
+    )
+    monkeypatch.setattr("app.routers.admin.users.router.apply_entitlement", applied)
+
+    response = admin_client.delete(f"/admin/users/{PUBKEY}/scheduling/override")
+
+    assert response.status_code == 409
+    setter.assert_not_awaited()
+    applied.assert_not_awaited()
 
 
 def test_non_admin_cannot_drop_an_override_403(client, fake_session, monkeypatch):
@@ -261,7 +313,7 @@ def test_non_admin_cannot_drop_an_override_403(client, fake_session, monkeypatch
 
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
     app.dependency_overrides[get_db] = _fake_get_db
 
@@ -277,7 +329,7 @@ def test_releasing_a_paying_user_hands_them_straight_back_to_billing(
     """Clearing alone would drop them to free until the next sweep, up to six
     hours later. The re-read is what closes that window."""
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", AsyncMock()
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", AsyncMock()
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -303,7 +355,7 @@ def test_an_unreachable_flash_still_releases_the_user(admin_client, monkeypatch)
 
     setter = AsyncMock()
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", setter
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", setter
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",
@@ -323,7 +375,7 @@ def test_an_unreachable_flash_still_releases_the_user(admin_client, monkeypatch)
 
 def test_billing_off_releases_without_reaching_for_flash(admin_client, monkeypatch):
     monkeypatch.setattr(
-        "app.routers.admin.users.router.set_scheduling_for_pubkey_on_db", AsyncMock()
+        "app.services.entitlement_service.set_scheduling_for_pubkey_on_db", AsyncMock()
     )
     monkeypatch.setattr(
         "app.routers.admin.users.router.get_scheduling_for_pubkey_on_db",

@@ -375,6 +375,21 @@ async def lock_user_for_update_on_db(
     return result.scalar_one_or_none() is not None
 
 
+async def lock_users_for_update_on_db(
+    db: AsyncDBSession, pubkeys: list[str]
+) -> set[str]:
+    """Lock every one of these users nobody else holds; returns who we got."""
+    if not pubkeys:
+        return set()
+    statement = (
+        select(BrainstormNsec.pubkey)
+        .where(BrainstormNsec.pubkey.in_(pubkeys))
+        .with_for_update(skip_locked=True)
+    )
+    result = await execute_db_statement(db, statement, __name__)
+    return set(result.scalars().all())
+
+
 def build_billing_subscriptions_stmt() -> Select:
     """Every subscriber, with what Flash says and what they actually receive.
 

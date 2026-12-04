@@ -450,6 +450,16 @@ async def brainstorm_nsec_exists_by_pubkey_on_db(
     return result.scalar_one_or_none() is not None
 
 
+async def select_existing_pubkeys_on_db(
+    db: AsyncDBSession, pubkeys: list[str]
+) -> set[str]:
+    if not pubkeys:
+        return set()
+    statement = select(BrainstormNsec.pubkey).where(BrainstormNsec.pubkey.in_(pubkeys))
+    result = await execute_db_statement(db, statement, __name__)
+    return set(result.scalars().all())
+
+
 async def get_pov_availability_fields_on_db(
     db: AsyncDBSession, pubkey: str
 ) -> tuple[bool, bool]:
