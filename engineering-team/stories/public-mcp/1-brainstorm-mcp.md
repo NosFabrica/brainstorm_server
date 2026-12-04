@@ -6,7 +6,9 @@ round 3, the fixes of an independent security review and of three blinded gate j
 round 2). J1–J3 re-walked after round 3 (no gate-judge spawn was available in the round-3 session either; see How this
 story was run). Round 4: the fixes of a correctness/performance audit (S1–S8, P1–P5, two minor notes), each test
 failing on round 3's code first; J2 and J3 judged blind (Checks, Round 4). Round 5: MCP 2026-07-28 beside the 2025
-versions, and an `outputSchema` and `structuredContent` for every tool (ADR D21; Checks, Round 5). Gate B owed.
+versions, and an `outputSchema` and `structuredContent` for every tool (ADR D21; Checks, Round 5). Round 6: the
+Events MCP renamed the Relay MCP (`MCP_RELAY_URL`), `server.json`, a richer `serverInfo` and the server card (ADR D22,
+D23; Checks, Round 6). Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -54,6 +56,11 @@ request routing, a wire format, a new dependency (dev-only: the SDK check's npm 
   without the header or at 2025-03-26 gets what it got; `initialize` never answers 2026-07-28; a 2025 `_meta` stays
   2025; `server/discover` without a token is a 401) and the per-tool test inventory. AC23–AC24 new; AC10, AC19
   extended. No blinded judge was spawned in this session.
+- **Round 6** (2026-12-04, the user's decisions via the orchestrator): the Events MCP is the **Relay MCP** everywhere
+  that describes the present (its tools keep their `events_` names), the setting `MCP_RELAY_URL` (brainstorm-k8s
+  already sets it; no alias); `server.json` (the MCP Registry entry) as the one source of the static metadata;
+  `serverInfo` with description, website and icons where the version has them; the server card at
+  `GET /mcp/server-card`. ADR D22, D23. AC25 new; AC23's wording and the round-5 handles follow the rename.
 
 ## User-facing description
 
@@ -180,6 +187,14 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       2025-11-25 and 2026-07-28; 2025-03-26 (or no version header) gets neither. A tool error has no
       `structuredContent`. Every tool's real answer, in every shape it has, validates against its schema (closed to
       unnamed keys for the test) as JSON Schema 2020-12 and draft-07.
+- [x] **AC25 — what the server says about itself** (round 6, ADR D23). `server.json` at the root validates against the
+      MCP Registry's 2025-12-11 schema, its description ≤ 100 characters, and ships in the image. `serverInfo`'s
+      title and version, and from 2025-11-25 its description, `websiteUrl` and icons, are `server.json`'s (2025-06-18
+      and 2025-03-26 unchanged). `GET /mcp/server-card` answers without a token: `application/mcp-server-card+json`,
+      valid against the extension's schema, `server.json`'s fields and one `streamable-http` remote at
+      `MCP_PUBLIC_URL` with `supportedProtocolVersions` = the four versions; `Cache-Control: public, max-age=3600`, an
+      `ETag`, 304 on a matching `If-None-Match`; the extension's CORS headers, `ETag` exposed, the preflight
+      answered; `POST` 405, `GET /mcp` unchanged.
 
 ## Design (ADR 0001, in brief)
 
@@ -406,7 +421,8 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
 `tests/test_mcp_native_apps.py`, `A` = `tests/test_mcp_connected_apps.py`, `R` = `tests/test_mcp_token_robustness.py`,
 `E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`; round 3: `H` =
 `tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`; round 4: `F` = `tests/test_mcp_audit_fixes.py`;
-round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas.py`.
+round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas.py`; round 6: `K` =
+`tests/test_mcp_server_metadata.py`.
 
 - AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_a_p256_key_and_an_origin_when_on`
 - AC2 → O `test_protected_resource_metadata_names_the_mcp_url_and_its_issuer`,
@@ -552,6 +568,15 @@ round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas
   `test_the_check_refuses_what_a_schema_doesnt_say`; M `test_a_2025_client_gets_what_it_always_got`; S (both SDKs
   validate every `structuredContent` against its `outputSchema`)
 
+- AC25 → K `test_server_json_is_a_valid_registry_entry`, `test_server_json_is_at_the_root_and_in_the_image`,
+  `test_server_info_reads_server_json`, `test_description_website_and_icons_only_where_the_schema_has_them` (4),
+  `test_initialize_gives_the_negotiated_versions_server_info` (3), `test_server_discover_gives_the_described_server_info`,
+  `test_the_card_needs_no_token_and_says_what_server_json_says`, `test_the_card_names_this_deployments_url`,
+  `test_the_card_is_valid_against_the_extensions_schema`, `test_the_card_carries_cors_and_caching`,
+  `test_a_matching_if_none_match_is_304` (4), `test_another_etag_gets_the_card`, `test_the_cors_preflight_is_answered`,
+  `test_the_card_is_get_only_and_get_mcp_is_unchanged`, `test_the_card_is_built_once`; S (the 2026-07-28 half)
+- Round 6, the rename (D22) → P `test_the_instructions_name_the_person_and_their_relay_url`,
+  `test_an_events_tool_asked_here_points_to_the_relay_mcp`; M `test_server_discover_says_versions_capabilities_and_the_instructions`
 ## Checks
 
 Run on 2026-12-03, Python 3.12.3 (CI's
@@ -680,6 +705,18 @@ Which SDKs speak 2026-07-28 (checked 2026-12-04): `@modelcontextprotocol/sdk` 1.
 2025-11-25); `@modelcontextprotocol/client` 2.4.0 (npm, the 2.x split) does, opt-in (`versionNegotiation`); the
 Python SDK `mcp` 2.3.0 (PyPI) ships a 2026-07-28 client and server too (not run here: one real client was enough).
 The SDK 2.x client warned once that our test provider kept no discovery state (SEP-2352); the provider now keeps it.
+
+### Round 6 (2026-12-04, Python 3.12.3, Node 22.23.5): the Relay MCP, `server.json`, the server card
+
+Same stores and server as round 5 (containers recreated after a container restart).
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Gate, after the rename (`673b2fb`) | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all` | 0 | mypy clean (243 files); 2819 passed, 281 deselected |
+| Gate | the same, after the metadata and the card | 0 | black, isort, flake8 clean; mypy clean (244 files); 2842 passed, 281 deselected, none skipped |
+| Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 0 | 18 passed |
+| Official SDKs, both eras | `SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 107 checks passed: round 5's, the instructions' two Relay MCP URLs, `server/discover`'s `serverInfo` with `server.json`'s description, `websiteUrl` and two icons, `GET /mcp/server-card` without a token (`application/mcp-server-card+json`, `world.brainstorm/brainstorm`, the remote with the four versions) and 304 on its `ETag` |
+| The card by hand | `curl -D - http://localhost:8765/mcp/server-card` | 0 | 200, the four CORS headers as the extension writes them, `cache-control: public, max-age=3600`, an `etag`, 754 bytes |
 
 ### Gate self-checks (no blinded judge available)
 

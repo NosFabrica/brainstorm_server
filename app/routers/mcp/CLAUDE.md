@@ -8,8 +8,9 @@ epic `engineering-team/epics/public-mcp.md`). Mounted by `include_mcp_routers` (
 | File | What |
 |---|---|
 | `oauth_router.py` | `/.well-known/oauth-protected-resource` (+ `/mcp`), `/.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `GET /oauth/requests/{id}`, `POST /oauth/decide` (`verify_token`), `GET /oauth/grants` and `DELETE /oauth/grants/{id}` (Connected apps, `verify_token`), `POST /oauth/token`, `POST /oauth/revoke`. HTTP only; the logic is `services/mcp_oauth_service.py` |
-| `router.py` | `POST /mcp` (GET/DELETE 405). The JWT first (401 + `WWW-Authenticate: Bearer resource_metadata=…`, no store asked), then the body (≤ 256 KB), its version and era (`negotiate`, 400s), the per-person limit on the token's subject (fails open if Redis is down), and only then the grant, one PostgreSQL read (401; 503 + `Retry-After` while PostgreSQL can't be reached, as `/oauth/token`, ADR D5, D17) |
+| `router.py` | `GET /mcp/server-card`, unauthenticated: the server card (SEP-2127; the public URL is `https://mcp.brainstorm.world/server-card`, which the ingress maps here), built once, ETag/304, `Cache-Control: public, max-age=3600`, the extension's CORS (ADR D23). `POST /mcp` (GET/DELETE 405). The JWT first (401 + `WWW-Authenticate: Bearer resource_metadata=…`, no store asked), then the body (≤ 256 KB), its version and era (`negotiate`, 400s), the per-person limit on the token's subject (fails open if Redis is down), and only then the grant, one PostgreSQL read (401; 503 + `Retry-After` while PostgreSQL can't be reached, as `/oauth/token`, ADR D5, D17) |
 | `protocol.py` | The hand-written JSON-RPC layer, dual-era (ADR D21): `negotiate` decides per request between MCP 2026-07-28 (the header or `_meta` names it: `_meta` version and capabilities, `Mcp-Method`/`Mcp-Name` checked against the body; `server/discover`, `tools/list`, `tools/call`; `resultType` and `serverInfo` on every result via `for_version`; `ttlMs`/`cacheScope: "private"` on the listings) and the 2025 versions, served as before: `initialize` (instructions with the person's npub, their Relay MCP URL and the House's: the Relay MCP has no default observer, ADR D19), `ping`, `tools/list`, `tools/call`, argument checking against each tool's schema (an optional argument sent as empty or blank text is not given), the one exception → tool-error mapper (`error_text`: a 500's detail is never shown), the 40 s tool deadline and the 35 s Neo4j transaction timeout under it (ADR D20), every datetime in an answer as UTC with Z (`_json`, `json_ready`) |
+| `metadata.py` | Reads `server.json` (the repo root's MCP Registry entry) once: `serverInfo` by version (`server_info`: description, `websiteUrl`, icons from 2025-11-25) and the server card (`server_card`). Change the title, description, version, website or icons in `server.json` only (ADR D23) |
 | `output_schemas.py` | Each tool's `outputSchema` (ADR D21): the tools' objects by hand, model dumps as pydantic's serialization schema inlined (`model_schema`). Open for clients; `tests/test_mcp_output_schemas.py` closes them and validates every tool's every shape. `structuredContent` (`answer_result`) only from 2025-06-18 |
 | `tools.py` | The eleven v1 tools over existing services. Graph tools rank through the signed-in person (`ctx.caller.pubkey` as observer, their preset's cutoffs) after `_require_scores`, both from what the grant read brought (`ctx.caller.account`); `_cutoffs` ends the session's transaction before any Neo4j call; `my_preset` is the only writer (built-in presets only, committed before answering) |
 
@@ -40,12 +41,13 @@ epic `engineering-team/epics/public-mcp.md`). Mounted by `include_mcp_routers` (
 - **Both eras, every check.** A 2026-07-28 request, `server/discover` included, passes the JWT, the per-person limit
   and the grant like any other (the spec wants authorization on every request); a 2025 request is answered as before
   (round 5 changed only the unknown-version error code and added the structured output from 2025-06-18), so a
-  change for 2026-07-28 goes behind `is_modern`. Rename nothing for it: the server's name and
-  title, the tools and the settings are a contract (ADR D21).
+  change for 2026-07-28 goes behind `is_modern`. The server's name, the tools and the settings are a contract
+  (ADR D21); the sibling is the Relay MCP, at `MCP_RELAY_URL` (ADR D22).
 - Nothing here logs a code, a request id, a token or a verifier. The request logger and uvicorn's access log write
   `/oauth/requests/[redacted]` (`app/utils/log_redaction.py`, ADR D16).
 
-Tests: `tests/test_mcp_oauth.py`, `tests/test_mcp_protocol.py` (the 2025 era), `tests/test_mcp_modern.py` (2026-07-28
+Tests: `tests/test_mcp_server_metadata.py` (`server.json` against the vendored registry schema, `serverInfo`, the
+card), `tests/test_mcp_oauth.py`, `tests/test_mcp_protocol.py` (the 2025 era), `tests/test_mcp_modern.py` (2026-07-28
 and both eras together), `tests/test_mcp_tools.py`, `tests/test_mcp_output_schemas.py`,
 `tests/test_mcp_client_metadata.py`, `tests/test_mcp_native_apps.py`, `tests/test_mcp_connected_apps.py`,
 `tests/test_mcp_token_robustness.py`, `tests/test_mcp_hardening.py` (the security review's fixes),

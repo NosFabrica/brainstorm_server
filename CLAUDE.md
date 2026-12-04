@@ -42,7 +42,9 @@ session) → `/oauth/token` mints ES256 `at+jwt` access tokens (their own key, `
 tokens; `POST /mcp` checks the token, its grant and the session version on every call, and its tools call the same
 services the HTTP routes do ([`app/routers/mcp/`](app/routers/mcp/CLAUDE.md)). It speaks MCP 2026-07-28 (stateless:
 `server/discover`, no `initialize`) beside 2025-11-25, 2025-06-18 and 2025-03-26, chosen per request, and every tool
-answers `structuredContent` to its `outputSchema` (ADR public-mcp/0001 D21). Signing out everywhere ends every grant,
+answers `structuredContent` to its `outputSchema` (ADR public-mcp/0001 D21). `server.json` (root) is its MCP Registry entry
+and the one source of `serverInfo`'s and the server card's metadata; the card is `GET /mcp/server-card`, no sign-in
+(ADR D23). Signing out everywhere ends every grant,
 and the person ends one from Brainstorm-UI's Connected apps (`GET`/`DELETE /oauth/grants`). Native apps connect with
 their own scheme (`cursor://…`), PKCE mandatory. Key rotation: `MCP_SIGNING_KEY_PREVIOUS` verifies the old key's
 tokens until removed. `scripts/mcp_sdk_check/` signs in with the official MCP TypeScript SDK against a running server.

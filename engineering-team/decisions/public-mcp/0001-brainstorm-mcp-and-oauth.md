@@ -25,6 +25,8 @@ served as before, and every tool declares an `outputSchema` and answers `structu
 added (`jsonschema`, and the SDK check's `@modelcontextprotocol/client`): both triggers already listed. No rename: the
 server's name and title, the tools, the settings and the words "Events MCP" are as they were (the rename came after,
 in round 6: D22).
+**Round 6** (2026-12-04): D22 (the Events MCP renamed the Relay MCP; `MCP_RELAY_URL`) and D23 (`server.json`, a
+richer `serverInfo`, the server card at `GET /mcp/server-card`) new.
 
 ## Context
 
@@ -627,6 +629,49 @@ alias for the old one: nothing with it was merged or deployed; `ToolContext.even
 MCP at <url>" where they said "Brainstorm events at <url>". What reads as a record (round 5's note that nothing was
 renamed, D19's decision, the story's earlier Checks) keeps the old name.
 
+### D23 — `server.json`, `serverInfo` and the server card (round 6)
+
+Decided 2026-12-04 on the orchestrator's task (the user's).
+
+- **`server.json` at the repository root is the MCP Registry entry** (`world.brainstorm/brainstorm`; schema
+  [2025-12-11](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json), vendored in
+  `tests/fixtures/mcp/` and checked by `tests/test_mcp_server_metadata.py`, description ≤ 100 characters) and the
+  **one source of the static metadata**: `app/routers/mcp/metadata.py` reads it once at import, and `serverInfo` and
+  the card take their title, description, version, website and icons from it, so the three can't drift. The image
+  has it (`COPY . .`; `.dockerignore` doesn't name it; the test checks both). `serverInfo.name` stays `brainstorm`
+  (the registry `name` is the reverse-DNS identifier; the registry and the card hold that one). `serverInfo.version`
+  now follows `server.json` (1.0.0, as it was): one number to bump.
+- **`serverInfo` by the version's schema.** `Implementation` has `description`, `websiteUrl` and `icons` from
+  2025-11-25 (`schema.ts` of each version: 2025-06-18 adds only `title`, 2025-03-26 has `name` and `version`), so
+  `initialize` at 2025-11-25 and every 2026-07-28 result (`_meta` serverInfo, `server/discover`) carry them, and
+  2025-06-18 and 2025-03-26 get what they got (2025-03-26 has always also been sent `title`: left).
+- **The server card** (MCP server-card extension, SEP-2127,
+  [schema.ts](https://github.com/modelcontextprotocol/experimental-ext-server-card/blob/main/schema.ts),
+  [discovery](https://github.com/modelcontextprotocol/experimental-ext-server-card/blob/main/docs/discovery.md)) at
+  **`GET /mcp/server-card`**, unauthenticated; the extension reserves `<streamable-http-url>/server-card`, our endpoint
+  is the bare host, so the public URL is `https://mcp.brainstorm.world/server-card`, which brainstorm-k8s' ingress maps
+  here. `application/mcp-server-card+json`; `$schema` the extension's v1 URL (it doesn't resolve yet; it is the
+  pattern the schema demands); `name`, `version`, `description`, `title`, `websiteUrl`, `repository`, `icons` from
+  `server.json`; one remote, `streamable-http` at this deployment's `MCP_PUBLIC_URL` (staging's names staging) with
+  `supportedProtocolVersions` = `PROTOCOL_VERSIONS`, the same list `server/discover` gives. No tools or capabilities
+  (a card lists no primitives) and nothing about anyone. Built once per process (it can't change while it runs).
+  `Cache-Control: public, max-age=3600`, an `ETag` (a hash of the bytes), `If-None-Match` (a list, weak or `*`) →
+  304. CORS (the extension's MUST): the route sets `Access-Control-Allow-Origin: *`, `-Allow-Methods: GET`,
+  `-Allow-Headers: Content-Type, If-None-Match`, `-Expose-Headers: ETag`; the app's CORS middleware adds its own
+  Allow-Origin `*` and its exposed list, to which `ETag` is added (`app/api.py`), and answers a browser's preflight
+  itself (allowing GET and the asked headers among the rest); a plain `OPTIONS` reaches the route, 204 with exactly
+  the extension's headers. `POST`/`DELETE` are 405; `GET /mcp` stays 405. Mounted with the rest only when
+  `MCP_ENABLED`.
+- **Options considered.** A path-scoped CORS override so a browser's preflight lists exactly `GET`: rejected, the
+  app-wide answer already lets every browser read the card, and a second CORS layer for one path is one more thing to
+  keep in step. A per-IP rate limit on the card (the extension's SHOULD): not added; it is one cached, in-memory
+  document, the ingress limits per IP, and clients are told to cache it an hour. Building the card per request:
+  rejected, nothing in it varies.
+- **Runtime consistency** (the extension: a card SHOULD NOT contradict `serverInfo`/`supportedVersions`): the
+  version, title, description and icons are the same values by construction; the card's `name` is the registry's
+  reverse-DNS name where `serverInfo.name` is `brainstorm`, as registry entries and their servers' `serverInfo`
+  commonly differ.
+
 ## Consequences
 
 **Enables**
@@ -689,6 +734,11 @@ renamed, D19's decision, the story's earlier Checks) keeps the old name.
   `output_schemas.py` reads are only read (`model_json_schema`). Consumers: MCP clients only; Brainstorm-UI reads no
   `/mcp` body. No new path; the new request headers (`Mcp-Method`, `Mcp-Name`) must reach the server through
   brainstorm-k8s' ingress, which nginx does for hyphenated headers by default (not checked in that repo's chart).
+- **Round 6 (D22, D23):** `server.json` (new, root), `app/routers/mcp/metadata.py` (new), `router.py`
+  (`GET`/`OPTIONS /mcp/server-card`), `protocol.py` (`server_info(version)`), `app/api.py` (CORS exposes `ETag`, for
+  every route: harmless where none is sent), `app/core/config.py` and `env.example` (`MCP_RELAY_URL`),
+  `tests/test_mcp_server_metadata.py`, `tests/fixtures/mcp/` (the two vendored schemas). Consumers: brainstorm-k8s
+  (sets `MCP_RELAY_URL`; routes `/server-card`), the MCP Registry (publishes `server.json`), MCP clients.
 - **Changed in round 4, outside `routers/mcp` and the MCP services:** `app/repos/user_repo.py` (every `session.run`
   through `timed()`: unchanged where no timeout is set, i.e. every HTTP route); `app/services/graperank_preset_service.py`
   (`cached_builtin_preset_params`, used only by `verified_cutoffs.cutoffs_for_saved_preset`, used only by the MCP
