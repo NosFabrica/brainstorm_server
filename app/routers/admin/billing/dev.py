@@ -1,4 +1,4 @@
-"""LOCAL-only billing test surface: mock Flash state, and a webhook emitter
+"""LOCAL-only billing test surface: seeding the fake Flash, and a webhook emitter
 that signs a synthetic payload with the real secret and POSTs it at our own
 receiver — exercising the genuine verify → dedupe → entitlement path.
 
@@ -11,60 +11,50 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.core import flash_mock
+from app.core import flash_fake
 from app.core.config import settings
-from app.core.flash import FlashPricing, FlashSubscription
+from app.core.flash_plan_cache import fresh_key, last_good_key
+from app.core.redis_db import redis_client
 from app.services.flash_webhook_service import compute_signature
 
 router = APIRouter()
 
 
-class MockPricingBody(BaseModel):
-    """The price Flash snapshotted at signup — what the subscriber's card is
-    priced from. Omit it to drill a subscription Flash priced nowhere."""
+class FakeSubscriptionBody(BaseModel):
+    """One subscription as Flash sends it: its field names, dates as strings."""
 
-    amount_minor: int | None = None
-    currency: str | None = None
-    billing_interval: str | None = None
+    model_config = ConfigDict(extra="allow")
 
-
-class MockSubscriptionBody(BaseModel):
     id: str
     status: str
-    ref: str | None = None
-    subscriber_id: str | None = None
-    service_id: str
-    plan_id: str
-    current_period_start: datetime | None = None
-    current_period_end: datetime | None = None
-    next_billing_date: datetime | None = None
-    trial_end_date: datetime | None = None
-    cancel_effective_date: datetime | None = None
-    portal_url: str | None = None
-    pricing: MockPricingBody | None = None
+    service_id: str = Field(alias="serviceId")
+    plan_id: str = Field(alias="planId")
+
+    @model_validator(mode="after")
+    def _only_flash_fields(self) -> "FakeSubscriptionBody":
+        unknown = sorted(set(self.model_extra or {}) - flash_fake.SUBSCRIPTION_FIELDS)
+        if unknown:
+            raise ValueError(f"Not Flash subscription fields: {unknown}")
+        return self
 
 
-@router.put(path="/subscription", summary="Dev: set one mock Flash subscription")
-async def set_mock_subscription_endpoint(body: MockSubscriptionBody):
-    fields = body.model_dump()
-    fields["pricing"] = (
-        FlashPricing(**fields["pricing"]) if fields["pricing"] is not None else None
-    )
-    flash_mock.set_subscription(FlashSubscription(**fields))
+@router.put(path="/subscription", summary="Dev: set one fake Flash subscription")
+async def set_fake_subscription_endpoint(body: FakeSubscriptionBody):
+    flash_fake.set_subscription(body.model_dump(by_alias=True))
     return {"ok": True, "mock_enabled": settings.flash_mock_enabled}
 
 
 @router.delete(
     path="/subscription/{subscription_id}",
-    summary="Dev: remove one mock Flash subscription",
+    summary="Dev: remove one fake Flash subscription",
 )
-async def remove_mock_subscription_endpoint(subscription_id: str):
-    return {"removed": flash_mock.remove_subscription(subscription_id)}
+async def remove_fake_subscription_endpoint(subscription_id: str):
+    return {"removed": flash_fake.remove_subscription(subscription_id)}
 
 
-class MockPlanBody(BaseModel):
+class FakePlanBody(BaseModel):
     """One plan, taken and stored in Flash's own field names so the fake and the
     real read parse identically. Only what the pricing page uses."""
 
@@ -81,22 +71,29 @@ class MockPlanBody(BaseModel):
     not_included: list[str] | None = Field(default=None, alias="notIncluded")
     sort_order: int = Field(default=0, alias="sortOrder")
     status: str = "active"
-    # Nothing synthesizes a checkout URL any more, so a mock plan without one
+    # Nothing synthesizes a checkout URL any more, so a fake plan without one
     # rehearses a plan we cannot sell — and drops off the local pricing page.
     signup_url: str | None = Field(default=None, alias="signupUrl")
 
 
-@router.put(path="/plan", summary="Dev: set one mock Flash plan")
-async def set_mock_plan_endpoint(body: MockPlanBody):
-    flash_mock.set_plan(body.model_dump(by_alias=True))
+async def _forget_cached_plans(service_id: str) -> None:
+    await redis_client.delete(fresh_key(service_id), last_good_key(service_id))
+
+
+@router.put(path="/plan", summary="Dev: set one fake Flash plan")
+async def set_fake_plan_endpoint(body: FakePlanBody):
+    flash_fake.set_plan(body.model_dump(by_alias=True))
+    await _forget_cached_plans(body.service_id)
     return {"ok": True, "mock_enabled": settings.flash_mock_enabled}
 
 
 @router.delete(
-    path="/plan/{service_id}/{plan_id}", summary="Dev: remove one mock Flash plan"
+    path="/plan/{service_id}/{plan_id}", summary="Dev: remove one fake Flash plan"
 )
-async def remove_mock_plan_endpoint(service_id: str, plan_id: str):
-    return {"removed": flash_mock.remove_plan(service_id, plan_id)}
+async def remove_fake_plan_endpoint(service_id: str, plan_id: str):
+    removed = flash_fake.remove_plan(service_id, plan_id)
+    await _forget_cached_plans(service_id)
+    return {"removed": removed}
 
 
 class EmitWebhookBody(BaseModel):

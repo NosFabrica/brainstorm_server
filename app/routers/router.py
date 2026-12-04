@@ -58,7 +58,7 @@ def include_billing_routers(target: APIRouter) -> None:
         tags=["webhooks"],
     )
     if settings.deploy_environment == DEPLOY_ENVIRONMENT_LOCAL:
-        # The dev fake's control surface: set mock Flash state, emit signed
+        # The dev fake's control surface: seed the fake Flash, emit signed
         # synthetic webhooks at our own receiver. LOCAL only, by construction.
         target.include_router(
             router=billing_dev_router,

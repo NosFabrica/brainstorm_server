@@ -262,6 +262,19 @@ def snapshot_redis(monkeypatch) -> _SnapshotRedis:
 
 
 @pytest.fixture
+def fake_flash(monkeypatch):
+    """The fake Flash under the real client, empty."""
+    from app.core import flash, flash_fake
+    from app.core.config import settings
+
+    flash_fake.clear()
+    monkeypatch.setattr(settings, "flash_mock_enabled", True)
+    monkeypatch.setattr(flash, "_client", None)
+    yield flash_fake
+    flash_fake.clear()
+
+
+@pytest.fixture
 def mock_kind3_write(monkeypatch, snapshot_redis) -> AsyncMock:
     """Patch the reused kind-3 handler + Neo4j session opener.
 
