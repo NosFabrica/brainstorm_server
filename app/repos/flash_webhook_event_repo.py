@@ -206,6 +206,35 @@ _UNAPPLIED = (
 )
 
 
+async def settle_unapplied_named_events_on_db(
+    db: AsyncDBSession,
+    *,
+    subscription_id: str,
+    now: datetime,
+    resolution: str,
+    resolved_by: str,
+) -> int:
+    """Write off one subscription's deliveries that named a subscriber and did
+    not apply. Ones that named nobody belong to the signup's own dismiss; one
+    not yet tried is still the replay pass's."""
+    statement = (
+        update(FlashWebhookEvent)
+        .where(
+            FlashWebhookEvent.subscription_id == subscription_id,
+            *_UNAPPLIED,
+            not_(_unattributed()),
+        )
+        .values(
+            processed_at=now,
+            process_error=None,
+            resolution=resolution,
+            resolved_by=resolved_by,
+        )
+    )
+    result = await execute_db_statement(db, statement, __name__)
+    return result.rowcount
+
+
 async def select_unresolved_signups_on_db(db: AsyncDBSession, *, limit: int) -> list:
     """Payments that named nobody — to be attributed to a person, or dismissed.
 

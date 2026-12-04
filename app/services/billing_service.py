@@ -41,6 +41,7 @@ from app.repos.billing_plan_repo import (
 from app.repos.brainstorm_nsec import brainstorm_nsec_exists_by_pubkey_on_db
 from app.repos.flash_webhook_event_repo import (
     reset_events_awaiting_plan_on_db,
+    settle_unapplied_named_events_on_db,
     settle_unresolved_events_on_db,
 )
 from app.repos.scheduling_repo import get_scheduling_on_db, scheduling_exists_on_db
@@ -315,6 +316,12 @@ async def apply_entitlement(
     return await _grant_and_record(
         db, external_ref, subscription, plan, utc_now(), existing=existing
     )
+
+
+async def stored_flash_subscription_id(db: AsyncDBSession, pubkey: str) -> str | None:
+    """The Flash id on the subscriber's own row: the handle when Flash has no ref."""
+    stored = await get_user_subscription_on_db(db, pubkey)
+    return stored.flash_subscription_id if stored is not None else None
 
 
 def _names_another_subscription(existing, subscription: FlashSubscription) -> bool:
@@ -831,6 +838,46 @@ async def dismiss_unresolved_subscription(
         acting_pubkey,
         subscription_id,
         settled,
+    )
+    return ResolutionOutcome(
+        subscription_id=subscription_id,
+        resolution=EntitlementReason.DISMISSED,
+        pubkey=None,
+        applied=False,
+        events_settled=settled,
+    )
+
+
+async def dismiss_unmapped_deliveries(
+    db: AsyncDBSession, *, subscription_id: str, acting_pubkey: str
+) -> ResolutionOutcome:
+    """Write off a subscription's deliveries that named a subscriber and could
+    not be applied here. Grants nothing and asks Flash nothing.
+
+    For what will never be ours to apply: a plan this deployment must not map,
+    or a subscriber it does not have. A real customer on a plan that only lacks
+    its mapping needs the mapping, which this does not create. A later delivery
+    of the same subscription is judged afresh.
+    """
+    settled = await settle_unapplied_named_events_on_db(
+        db,
+        subscription_id=subscription_id,
+        now=utc_now(),
+        resolution=EntitlementReason.DISMISSED.value,
+        resolved_by=acting_pubkey,
+    )
+    if not settled:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No open delivery of this subscription names a subscriber.",
+        )
+    await db.commit()
+    logger.info(
+        "%s wrote off %s delivery(ies) of Flash subscription %s",
+        acting_pubkey,
+        settled,
+        subscription_id,
     )
     return ResolutionOutcome(
         subscription_id=subscription_id,

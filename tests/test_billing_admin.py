@@ -880,7 +880,16 @@ def flash_record_client(billing_client, monkeypatch):
     monkeypatch.setattr(
         "app.utils.rate_limiting.rate_limiting.get_redis_client", lambda: fake
     )
+    _stored_id_is(monkeypatch, None)
     return billing_client
+
+
+def _stored_id_is(monkeypatch, value):
+    mock = AsyncMock(return_value=value)
+    monkeypatch.setattr(
+        "app.routers.admin.billing.router.stored_flash_subscription_id", mock
+    )
+    return mock
 
 
 RAW_BODY = {
@@ -909,6 +918,37 @@ def test_a_subscriber_is_looked_up_by_our_own_reference(
 
     assert response.status_code == 200
     assert raw.await_args.kwargs == {"subscription_id": None, "ref": PUBKEY}
+
+
+def test_a_subscriber_flash_holds_under_no_reference_is_read_by_the_stored_id(
+    flash_record_client, monkeypatch
+):
+    """A plain-link signup attributed by hand: Flash has it, but not by our ref."""
+    one = {"subscriptions": [{"id": "7d3b", "status": "active", "ref": None}]}
+    raw = _raw_returns(monkeypatch)
+    raw.side_effect = [None, one]
+    _stored_id_is(monkeypatch, "7d3b")
+
+    response = flash_record_client.get(f"/admin/billing/subscriptions/{PUBKEY}/flash")
+
+    assert response.status_code == 200
+    assert response.json() == one
+    assert [c.kwargs for c in raw.await_args_list] == [
+        {"subscription_id": None, "ref": PUBKEY},
+        {"subscription_id": "7d3b", "ref": None},
+    ]
+
+
+def test_a_subscriber_found_by_reference_costs_one_flash_read(
+    flash_record_client, monkeypatch
+):
+    raw = _raw_returns(monkeypatch, RAW_BODY)
+    stored = _stored_id_is(monkeypatch, "7d3b")
+
+    flash_record_client.get(f"/admin/billing/subscriptions/{PUBKEY}/flash")
+
+    assert raw.await_count == 1
+    stored.assert_not_awaited()
 
 
 def test_an_unresolved_signup_is_looked_up_by_the_only_handle_it_has(
@@ -1086,6 +1126,23 @@ def test_dismissing_names_the_admin_who_did_it(billing_client, caller, monkeypat
     }
 
 
+def test_writing_off_named_deliveries_names_the_admin_who_did_it(
+    billing_client, caller, monkeypatch
+):
+    dismiss = AsyncMock(return_value=_resolution(resolution="dismissed"))
+    monkeypatch.setattr(
+        "app.routers.admin.billing.router.dismiss_unmapped_deliveries", dismiss
+    )
+
+    response = billing_client.post("/admin/billing/unmapped/7d3b/dismiss")
+
+    assert response.status_code == 200
+    assert dismiss.await_args.kwargs["subscription_id"] == "7d3b"
+    assert dismiss.await_args.kwargs["acting_pubkey"] == caller.pubkey
+    assert response.json()["resolution"] == "dismissed"
+    assert response.json()["applied"] is False
+
+
 def test_something_that_is_not_a_pubkey_never_reaches_the_grant(
     billing_client, monkeypatch
 ):
@@ -1135,3 +1192,4 @@ def test_a_signup_cannot_be_resolved_without_billing_access(client, monkeypatch)
         == 403
     )
     assert client.post("/admin/billing/unresolved/7d3b/dismiss").status_code == 403
+    assert client.post("/admin/billing/unmapped/7d3b/dismiss").status_code == 403
