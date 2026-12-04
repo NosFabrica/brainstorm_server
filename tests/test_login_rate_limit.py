@@ -114,7 +114,9 @@ def observers(monkeypatch) -> set[str]:
     )
 
     async def _no_db():
-        yield AsyncMock()
+        db = AsyncMock()
+        db.begin_nested = MagicMock()
+        yield db
 
     fastapi_app.dependency_overrides[get_db] = _no_db
     yield existing

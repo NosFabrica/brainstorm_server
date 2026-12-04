@@ -115,3 +115,16 @@ def test_a_long_origin_host_fits_the_signup_client(client, observers, signups):
     _login(client, keys, headers={"Origin": f"https://{host}"})
 
     assert signups[keys.public_key().to_hex()] == host[:64]
+
+
+@pytest.mark.usefixtures("redis", "observers")
+def test_a_failed_client_write_does_not_block_the_login(client, monkeypatch):
+    async def _fail(*_args):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(auth_service, "record_login_client_on_db", _fail)
+
+    response = _login(client, Keys.generate(), extra_tags=[["client", "Amethyst"]])
+
+    assert response.status_code == 200
+    assert response.json()["data"]["token"]

@@ -78,6 +78,26 @@ def _origin_host(request: Request) -> str | None:
     return host[:255] if host else None
 
 
+async def _record_login_client(
+    db: AsyncDBSession,
+    pubkey: str,
+    created: bool,
+    client_tag: str | None,
+    origin_host: str | None,
+) -> None:
+    # Attribution never blocks a login: a failed write rolls back to the savepoint.
+    try:
+        async with db.begin_nested():
+            await record_login_client_on_db(db, pubkey, client_tag, origin_host)
+            if created:
+                signup = client_tag or origin_host
+                await set_signup_client_on_db(
+                    db, pubkey, signup[:64] if signup else None
+                )
+    except Exception:
+        logger.exception("Could not record the login client for %s", pubkey)
+
+
 async def verify_nostr_auth_challenge(
     db: AsyncDBSession, request: Request, pubkey: str, raw_event: dict
 ) -> AuthSuccessfulToken:
@@ -106,11 +126,7 @@ async def verify_nostr_auth_challenge(
         db, pubkey
     )
     client_tag = (first_tag_value(tags, "client") or "")[:64] or None
-    origin_host = _origin_host(request)
-    await record_login_client_on_db(db, pubkey, client_tag, origin_host)
-    if created:
-        signup = client_tag or origin_host
-        await set_signup_client_on_db(db, pubkey, signup[:64] if signup else None)
+    await _record_login_client(db, pubkey, created, client_tag, _origin_host(request))
     await db.commit()
     await _ensure_user_id(pubkey)
     return generate_authentication_token(
