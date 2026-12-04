@@ -255,6 +255,11 @@ class Settings(BaseSettings):
     # Private-use callback schemes taken from apps without a reverse-DNS
     # scheme (RFC 8252 § 7.1). Comma-separated; the blocklist wins over it.
     mcp_app_schemes: str = Field(default="cursor,vscode,vscode-insiders,windsurf,zed")
+    # Browser origins allowed to call POST /mcp besides this deployment's own and
+    # loopback ones (ADR public-mcp/0001 D24): comma-separated exact origins
+    # (scheme://host[:port]); "*" allows any well-formed origin (the escape
+    # hatch). A request with no Origin is always allowed.
+    mcp_allowed_origins: str = Field(default="")
 
     @model_validator(mode="after")
     def _user_ids_need_a_scorecard_database(self) -> "Settings":
@@ -270,8 +275,10 @@ class Settings(BaseSettings):
         if not self.mcp_enabled:
             return self
         from app.utils.auth.mcp_keys import check_public_origin, load_signing_key
+        from app.utils.auth.mcp_origins import parse_allowed_origins
 
         self.mcp_public_url = check_public_origin(self.mcp_public_url)
+        parse_allowed_origins(self.mcp_allowed_origins)
         if not self.mcp_signing_key.strip():
             raise ValueError("MCP_ENABLED needs MCP_SIGNING_KEY (a P-256 key, PEM)")
         load_signing_key(self.mcp_signing_key)

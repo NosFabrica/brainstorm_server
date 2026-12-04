@@ -49,7 +49,8 @@ from app.services.mcp_oauth_service import (
     rollback_quietly,
     verify_mcp_grant,
 )
-from app.utils.auth.mcp_tokens import decode_access_token
+from app.utils.auth.mcp_origins import origin_allowed
+from app.utils.auth.mcp_tokens import SCOPE, decode_access_token
 from app.utils.rate_limiting.rate_limiting import validate_mcp_call_allowed
 
 logger = loggr.get_logger(__name__)
@@ -65,8 +66,10 @@ def resource_metadata_url() -> str:
 
 
 def unauthorized(token_given: bool) -> JSONResponse:
-    """RFC 6750 / 9728: point the client at the resource metadata to sign in."""
-    challenge = f'Bearer resource_metadata="{resource_metadata_url()}"'
+    """RFC 6750 / 9728: point the client at the resource metadata to sign in,
+    and name the scope a token needs (MCP authorization § Scope Selection
+    Strategy: SHOULD; our one scope, as in scopes_supported)."""
+    challenge = f'Bearer resource_metadata="{resource_metadata_url()}", scope="{SCOPE}"'
     if token_given:
         challenge += ', error="invalid_token"'
     return JSONResponse(
@@ -95,8 +98,40 @@ def _answer(body: dict[str, Any], version: str, status: int = 200) -> JSONRespon
     )
 
 
+def origin_refusal(request: Request) -> Response | None:
+    """The 403 for a browser origin that may not call the MCP endpoint, or None
+    (Streamable HTTP § Security: an Origin present and invalid MUST be a 403,
+    its body MAY be a JSON-RPC error with no id; ADR D24). Before the token
+    and the limit: a page on another origin gets nothing further, token or
+    not. No Origin (desktop and CLI clients) passes."""
+    origins = request.headers.getlist("origin")
+    if not origins:
+        return None
+    if len(origins) == 1 and origin_allowed(
+        origins[0], settings.mcp_public_url, settings.mcp_allowed_origins
+    ):
+        return None
+    shown = ", ".join(origins)[:200]
+    logger.info("mcp: refused a request from origin %r", shown)
+    return JSONResponse(
+        {
+            "jsonrpc": "2.0",
+            "error": {
+                "code": INVALID_REQUEST,
+                "message": f"Origin {shown} may not call this MCP server; its "
+                "operator can allow it in MCP_ALLOWED_ORIGINS.",
+            },
+        },
+        status_code=403,
+        headers={**NO_STORE, "X-Reason": "origin-not-allowed"},
+    )
+
+
 @router.post("/mcp", include_in_schema=False)
 async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Response:
+    refused = origin_refusal(request)
+    if refused is not None:
+        return refused
     token = _bearer(request)
     # The token's signature, audience and expiry first: no store is asked.
     claims = decode_access_token(token) if token else None
@@ -230,7 +265,10 @@ async def _over_the_limit(
 
 
 @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
-async def mcp_other() -> Response:
+async def mcp_other(request: Request) -> Response:
+    refused = origin_refusal(request)
+    if refused is not None:
+        return refused
     return JSONResponse(
         {"error": "This server takes POST only; it keeps no stream or session."},
         status_code=405,

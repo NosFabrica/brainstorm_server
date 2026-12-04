@@ -572,8 +572,19 @@ def _ping():
 def test_no_token_is_a_401_naming_the_resource_metadata(client, h):
     response = mcp(client, None, _ping())
     assert response.status_code == 401
+    # The scope too (MCP authorization § Scope Selection Strategy; ADR D24).
     assert response.headers["www-authenticate"] == (
-        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource"'
+        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", '
+        'scope="brainstorm"'
+    )
+
+
+def test_an_invalid_token_is_a_401_naming_the_scope_too(client, h):
+    response = mcp(client, "not.a.token", _ping())
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == (
+        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", '
+        'scope="brainstorm", error="invalid_token"'
     )
 
 
