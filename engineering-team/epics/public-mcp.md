@@ -39,7 +39,7 @@ The two MCPs never call each other, and no capability appears in both. The Relay
 
 | Setting | What it is | On mcp.brainstorm.world |
 |---|---|---|
-| `MCP_ENABLED` | Mounts `POST /mcp`, `POST /mcp/{npub}`, `GET /mcp/export`; off by default, like `ORE_ENABLED` | on |
+| `MCP_ENABLED` | Mounts `POST /mcp`, `POST /mcp/{npub}`, `GET /mcp/search`; off by default, like `ORE_ENABLED` | on |
 | `MCP_DEFAULT_OBSERVER` | Whose trust ranks a search that names no npub. The relay has no house observer of its own. Unset, an anonymous search must name one. | Brainstorm's House observer |
 | `MAX_LIMIT`, `DEFAULT_LIMIT` | The relay's own. A tool's `limit` means what a REQ's `limit` means; above `MAX_LIMIT` it is clamped and the answer says so. | `MAX_LIMIT=20000`, `DEFAULT_LIMIT=500` on the MCP instance only; the serving relay keeps 5,000 |
 | `MCP_CONCURRENCY` | Calls and exports in flight; above it, "busy, retry in N s" | 8 |
@@ -59,7 +59,7 @@ The two MCPs never call each other, and no capability appears in both. The Relay
   - a summary by kind, author and time span;
   - a link to the whole result as JSONL, sent as an MCP `resource_link` and also as a plain URL.
 
-  The link is a GET form of the same query (`/mcp/export?…`). It holds no state and needs no key, since making it is no different from making the call. Opening it streams the result from the store as NDJSON lines through a gzip flushed line by line, as NIP-FE does, so the server holds one page at a time.
+  The link is a GET form of the same query (`/mcp/search?…`, renamed from `/mcp/export` on 2026-12-04). It holds no state and needs no key, since making it is no different from making the call. Opening it streams the result from the store as NDJSON lines through a gzip flushed line by line, as NIP-FE does, so the server holds one page at a time.
 - **`events_count`** counts and groups with Vespa's own grouping. Examples: the reviews of one place with average stars, the most active authors on `#x` in a month, how many of a list's items fall in each category. Its guards are under Load.
 
 **Compiling the search language.** The language is parsed in JavaScript today: vespa-relay's `web/shared/query.js`, and Brainstorm-UI's grammar, which the team connector's search tool vendors. The server needs a Kotlin compiler. The build generates test cases from the JavaScript (node already runs for `:web:jsTest`) and fails when the Kotlin output differs.
