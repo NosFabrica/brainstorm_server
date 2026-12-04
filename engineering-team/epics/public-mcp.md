@@ -49,7 +49,7 @@ The two MCPs never call each other, and no capability appears in both. The Event
 - The HTTP routes go in `:relay`, beside `OpenRankingRoutes` and `HttpRelayRoutes`.
 - The transport is Streamable HTTP with stateless JSON, one message per request, as in NosFabrica/brainstorm-connector's `server/mcp.ts`.
 - `/mcp` ranks by an `observer:` in the query, else `MCP_DEFAULT_OBSERVER`. `/mcp/<npub>` ranks through that npub. There's no token anywhere: trust scores are public, so naming an npub proves nothing and needs nothing.
-- The JSON-RPC layer is hand-written (no SDK), in both repos: stateless, JSON answers, one message per POST, protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, batches refused, GET 405, tool failures as `isError` results.
+- The JSON-RPC layer is hand-written (no SDK), in both repos: stateless, JSON answers, one message per POST, protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` (this server adds `2026-07-28` beside them: ADR public-mcp/0001 D21), batches refused, GET 405, tool failures as `isError` results.
 
 **Tools.**
 - **`events_search`** takes a query in the search box's language, compiled on the server into NIP-01 filter fields and NIP-50 text. It's read through the same path as a REQ (`NostrRelayServer.query`), behind the same admission control. `limit` runs up to `MAX_LIMIT`. Results that fit in one answer come inline. Otherwise the answer gives:

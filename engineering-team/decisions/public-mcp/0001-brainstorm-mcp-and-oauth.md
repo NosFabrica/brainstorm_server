@@ -18,6 +18,12 @@ sibling) revised; D16–D18 new; the blast radius names the admin route that now
 D8, D9, D10, D15, D17 and D18 revised, D20 new, one migration (`d2c4f6a8b1e3`). No wire shape changes except that
 every datetime in a tool's answer is now ISO-8601 UTC with `Z` (D9) and an over-the-limit notification gets a bare 429
 (D10).
+**Round 5** (2026-12-04, the orchestrator's task): D21 new. `POST /mcp` also speaks MCP 2026-07-28 (stateless: no
+`initialize`, `server/discover`, per-request `_meta`, `Mcp-Method`/`Mcp-Name`) beside the 2025 versions, which are
+served as before, and every tool declares an `outputSchema` and answers `structuredContent`. A wire format changes
+(new methods, error codes and result fields; an unknown version header's error code), and a dev-only dependency is
+added (`jsonschema`, and the SDK check's `@modelcontextprotocol/client`): both triggers already listed. No rename: the
+server's name and title, the tools, the settings and the words "Events MCP" are as they were.
 
 ## Context
 
@@ -232,7 +238,8 @@ its SNI, to another name on the same address.
 
 **Options considered:**
 - **A (chosen): a small JSON-RPC handler** (`routers/mcp/protocol.py`): Streamable HTTP, stateless, JSON answers, one
-  message per POST, protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` (echo the client's, else newest), batches
+  message per POST, protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` (echo the client's, else newest; round 5
+  adds `2026-07-28` beside them, D21), batches
   refused, notifications 202, GET/DELETE 405. A tool's failure is `isError: true` with a sentence; JSON-RPC errors are
   for protocol faults only. Arguments are checked against the tool's own schema (`additionalProperties: false`), and an
   unknown name is refused with the accepted list.
@@ -508,6 +515,106 @@ their own `Query` and 5 s.
 - **C: Neo4j's server-wide `db.transaction.timeout`.** Rejected: it would also stop the GrapeRank writes and the
   admin's cleanups, which legitimately run long, and it lives in another repo's chart.
 
+### D21 — Dual-era: MCP 2026-07-28 beside the 2025 versions, and structured tool output (round 5)
+
+Decided 2026-12-04 on the orchestrator's task. The authority is the 2026-07-28 specification itself, read for this:
+[changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog),
+[basic](https://modelcontextprotocol.io/specification/2026-07-28/basic/index.md),
+[versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning.md),
+[Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http.md),
+[server/discover](https://modelcontextprotocol.io/specification/2026-07-28/server/discover.md),
+[tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools.md),
+[caching](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching.md),
+[authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/index.md) and its
+[client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration.md)
+page, and the [schema](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema/2026-07-28)
+(`schema.ts`), with the 2025-03-26 and 2025-06-18 schemas for the structured-output question.
+
+**What 2026-07-28 asks of this server, each checked in the spec:**
+- No `initialize` handshake and no sessions. Every request carries `_meta`
+  `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` (required: missing is
+  `-32602`, HTTP 400) and SHOULD carry `clientInfo`; every result MUST carry `resultType` and SHOULD carry `_meta`
+  `io.modelcontextprotocol/serverInfo` (basic § `_meta`, § ResultType).
+- `server/discover` MUST be implemented: `supportedVersions`, `capabilities`, `instructions`, `ttlMs`, `cacheScope`.
+  The `instructions` that `initialize` used to carry live here now (`DiscoverResult.instructions`), so this is where
+  the person's and the House's Events MCP URLs reach a 2026-07-28 client (D19).
+- `ping` is removed (and `initialize` doesn't exist for a modern request); a method the server doesn't have is HTTP
+  **404** with `-32601` (Streamable HTTP § Protocol Version Header), so a client can tell it from a legacy server's 404.
+- POSTs carry `MCP-Protocol-Version` (matching the `_meta` version), `Mcp-Method` and, for `tools/call`, `Mcp-Name`
+  (base64 sentinel `=?base64?…?=` decoded before comparing); missing, mismatched or malformed is `HeaderMismatch`
+  `-32020`, HTTP 400 (§ Server Validation). We declare no `x-mcp-header`, so no `Mcp-Param-*` header is ours.
+- An unsupported version is `UnsupportedProtocolVersion` `-32022`, HTTP 400, `data: {supported, requested}`
+  (versioning § Protocol Version Negotiation).
+- `tools/list` (and `server/discover`) carry `ttlMs` (≥ 0) and `cacheScope` (`public` | `private`) (caching); tools
+  come in a deterministic order (tools, SHOULD).
+- The GET stream is gone (405, as we already answered) and `Mcp-Session-Id` is ignored, never minted.
+- "Authorization MUST be included in every HTTP request from client to server" (authorization § Token Requirements):
+  nothing in 2026-07-28 makes discovery reachable unauthenticated, so `server/discover` passes the same checks as
+  every call (the JWT, the per-person limit, the grant and session version). No unauthenticated surface is added; an
+  unauthenticated client still gets the 401 with `resource_metadata`, as before.
+
+**Decisions:**
+- **Dual-era on the one endpoint** (versioning § Backward Compatibility: a dual-era server MAY serve both eras
+  concurrently). A request is modern when its `MCP-Protocol-Version` header names 2026-07-28 or its `_meta` names a
+  version that isn't a 2025 one; then `protocol.negotiate` demands what 2026-07-28 requires, in the order `_meta`
+  (-32602), version (-32022), headers (-32020). Anything else is legacy and served as before: the header's version,
+  or 2025-03-26 without one; a 2025 client's own `_meta` (a progress token) changes nothing. In a modern request
+  `initialize` and `ping` are 404s; in a legacy one `server/discover` is the `-32601` at 200 it always was.
+  Notifications in either era are 202 with no header checks (2026-07-28 defines no client notification over HTTP).
+- **The one change a 2025 client can see:** an unknown version header is now `-32022` with `data.supported`
+  (it was `-32600`), still a 400. The 2026-07-28 rule binds the server whatever the client speaks, and a dual-era
+  client reads that code as "a modern server: retry with a supported version".
+- `supportedVersions` and `-32022`'s `supported` list all four versions, newest first.
+- **`cacheScope: "private"`, `ttlMs` one hour, for both `server/discover` and `tools/list`.** The instructions name the
+  person's npub and Events URL, and the graph tools' descriptions their Events URL, so neither answer is the same for
+  everyone ("public" would let a shared cache hand one person's to another). Both change only with a deploy; a client
+  that meets a tool it doesn't know re-fetches early.
+- Capabilities stay `{"tools": {"listChanged": false}}` in both eras; nothing here is pushed, so no
+  `subscriptions/listen` (a 404 like any absent method), no MRTR (`input_required`), no SSE, no logging.
+- Every modern result gets `resultType: "complete"` and `serverInfo` in one place, the router's answer
+  (`protocol.for_version`), so a tool result, a listing, a rate-limit refusal as a tool error, all carry them.
+- **Structured output.** Every tool declares an `outputSchema` (`routers/mcp/output_schemas.py`) and returns that
+  object as `structuredContent`, keeping the JSON as text (tools § Structured Content: SHOULD). Both only from
+  2025-06-18: 2025-03-26's `schema.ts` has neither `outputSchema` nor `structuredContent`, so a 2025-03-26 request
+  (or one without the version header) gets what it got before. A tool error carries no `structuredContent`.
+  `structuredContent` is the text parsed back, so the two are the same JSON, datetimes and all. The schemas are the
+  tools' own objects by hand and, for the parts that are a model's dump, pydantic's serialization schema with `$defs`
+  inlined and titles, docstrings, defaults and formats dropped (the docstrings are internal, and a `$ref` or a `format`
+  is one more thing a client's validator must support); only keywords draft-07 (2025-06-18's SDKs) and 2020-12
+  (2026-07-28's default) read alike; a tool whose answer has two shapes says so with presence-only `anyOf` branches,
+  the form the tools page recommends. The spec's MUST ("structured results that conform to this schema") is held by
+  `tests/test_mcp_output_schemas.py`, which runs every tool in every shape over real models and validates with
+  `jsonschema` against a closed copy of each schema, as both drafts.
+
+**Options considered:**
+- **A (chosen): dual-era by hand in `protocol.py`.** One function decides the era per request; the 2025 path is
+  untouched; the new path is three methods.
+- **B: 2026-07-28 only.** Rejected: every client in use today (Claude, ChatGPT, Cursor, `@modelcontextprotocol/sdk`
+  1.x) is 2025-era and has no way forward to a modern-only server (versioning § Compatibility Matrix: Legacy client,
+  Modern server: fails).
+- **C: the official Python SDK (`mcp` 2.x, which speaks both eras).** Rejected for D9 B's reasons, and because its
+  server owns the transport, where our JWT, per-person limit and grant check run before any JSON-RPC.
+- For the schemas, **published closed** (`additionalProperties: false`): rejected, both SDKs fail the call when
+  `structuredContent` doesn't validate, so a key added later would break every validating client until it re-lists;
+  the test closes them instead, so such a key fails here first. **All by hand**: rejected for the model dumps, which
+  would drift from their models silently.
+
+**The 2026-07-28 authorization pages, against what we have:** RFC 9207 `iss` in authorization responses (SHOULD,
+error responses included) and `authorization_response_iss_parameter_supported`: already (D6, AC5, AC6). Client ID
+Metadata Documents (SHOULD) and `client_id_metadata_document_supported`: already (D2). Dynamic Client Registration is
+**deprecated** in 2026-07-28 (changelog, Deprecated 4; PR #2858) in favour of metadata documents, kept "for backwards
+compatibility": `/oauth/register` stays, for the clients that still use it (SDK 1.x and 2.x without a
+`clientMetadataUrl` both registered in the Checks); nothing is changed. `application_type` in a registration (SEP-837:
+clients MUST send it; non-OIDC servers "safely ignore the parameter"): ours ignores it, as it ignores every field it
+doesn't read. Credentials bound to the issuer (SEP-2352) is a client rule. `offline_access` SHOULD NOT be in the
+resource's `scopes_supported`: it isn't (`["brainstorm"]`). A `scope` in the 401's `WWW-Authenticate` (SHOULD, as in
+2025-11-25): not sent (Debt).
+
+**Real client.** `@modelcontextprotocol/client` 2.4.0 (npm; the official SDK's 2.x client) speaks 2026-07-28
+(`versionNegotiation: { mode: { pin: '2026-07-28' } }` or `'auto'`), as does the Python SDK `mcp` 2.3.0;
+`@modelcontextprotocol/sdk` 1.32.2 does not (its newest is 2025-11-25). `scripts/mcp_sdk_check/` now signs in with
+both TypeScript SDKs in turn (story, Checks, Round 5).
+
 ## Consequences
 
 **Enables**
@@ -536,6 +643,13 @@ their own `Query` and 5 s.
 - Claimed-https (universal link) callbacks are plain `web` callbacks; nothing checks that the app owns the domain.
 - Per-call grant lookup is one indexed read (round 4: joined with the account row, after the limit); if `/mcp`
   traffic grows, a short Redis cache of ended grants would do.
+- Round 5, not done: the 401's `WWW-Authenticate` names no `scope` (a SHOULD since 2025-11-25; clients fall back to
+  `scopes_supported`, which names the one scope). And the Streamable HTTP transport's `Origin` check (a MUST in every
+  version, for DNS rebinding) isn't made: every call needs a bearer token this server minted for its audience, and
+  CORS allows any origin without credentials, so a rebinding page holds nothing to call with; it is a localhost
+  server's risk. Both predate this round.
+- Round 5: a 2026-07-28 client may cache `server/discover` and `tools/list` an hour (`ttlMs`); a deploy that changes a
+  tool reaches it when the hour is up, or sooner if a call fails as unknown.
 - Round 4, not done: `my_assistant`'s Treasure Map check (`self_map_service`, shared with its HTTP route) holds its
   session's transaction through its relay reads; `brainstorm_trust` and `brainstorm_profile`'s compromised-key check
   opens a session of its own (`check_compromised`). Each is bounded by its relay or query time, and neither holds the
@@ -554,6 +668,15 @@ their own `Query` and 5 s.
   `OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`, `MCP_MAX_UNUSED_CLIENTS`,
   `MCP_APP_SCHEMES`. Round 4 (the audit): `app/neo4j_db/query_timeout.py` (D20), migration `d2c4f6a8b1e3`
   (`mcp_grant.retired_refresh_times`, `ix_mcp_client_created_at`), `tests/test_mcp_audit_fixes.py`.
+- **Round 5 (D21):** `app/routers/mcp/output_schemas.py` (new), `protocol.py` (`negotiate`, `for_version`,
+  `server/discover`, `answer_result`, `Tool.output_schema`, `ToolContext.protocol_version`), `router.py` (the version
+  checked after the body is read, the 404 for a modern unknown method), `tools.py` (each tool's `output_schema`);
+  `tests/test_mcp_modern.py`, `tests/test_mcp_output_schemas.py`; `pyproject.toml`/`poetry.lock` (`jsonschema` in the
+  dev group, never the image: the Dockerfile installs `--without dev`); `scripts/mcp_sdk_check/` (adds
+  `@modelcontextprotocol/client` 2.4.0, pinned in its lockfile). Nothing outside `routers/mcp` changes: the models
+  `output_schemas.py` reads are only read (`model_json_schema`). Consumers: MCP clients only; Brainstorm-UI reads no
+  `/mcp` body. No new path; the new request headers (`Mcp-Method`, `Mcp-Name`) must reach the server through
+  brainstorm-k8s' ingress, which nginx does for hyphenated headers by default (not checked in that repo's chart).
 - **Changed in round 4, outside `routers/mcp` and the MCP services:** `app/repos/user_repo.py` (every `session.run`
   through `timed()`: unchanged where no timeout is set, i.e. every HTTP route); `app/services/graperank_preset_service.py`
   (`cached_builtin_preset_params`, used only by `verified_cutoffs.cutoffs_for_saved_preset`, used only by the MCP

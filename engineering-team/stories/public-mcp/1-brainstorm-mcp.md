@@ -5,7 +5,8 @@ callbacks, Connected apps, refresh grace, key rotation, real-stack integration a
 round 3, the fixes of an independent security review and of three blinded gate judges, J1–J3, who each kicked back
 round 2). J1–J3 re-walked after round 3 (no gate-judge spawn was available in the round-3 session either; see How this
 story was run). Round 4: the fixes of a correctness/performance audit (S1–S8, P1–P5, two minor notes), each test
-failing on round 3's code first; J2 and J3 judged blind (Checks, Round 4). Gate B owed.
+failing on round 3's code first; J2 and J3 judged blind (Checks, Round 4). Round 5: MCP 2026-07-28 beside the 2025
+versions, and an `outputSchema` and `structuredContent` for every tool (ADR D21; Checks, Round 5). Gate B owed.
 **Created:** 2026-12-03
 **Type:** Feature
 **Epic:** [`epics/public-mcp.md`](../../epics/public-mcp.md), steps 4 and 6
@@ -44,6 +45,15 @@ request routing, a wire format, a new dependency (dev-only: the SDK check's npm 
   listed trigger. AC22 new. Outside the old blast radius, each named in the ADR's: `user_repo` (a no-op helper on
   every read), the preset service's cache, `verified_cutoffs`, `utils/datetimes`, `revoke_sessions`, the sweep's
   interval constant.
+- **Round 5** (2026-12-04, the orchestrator's task): speak MCP 2026-07-28 "dual-era" beside the three 2025 versions,
+  and give every tool an `outputSchema` and `structuredContent`; rename nothing (server name and title, tools,
+  settings, "Events MCP"). The 2026-07-28 spec was read for it, page by page (ADR D21 links each). Same
+  classification (ADR): the triggers it touches, a wire format and a dev-only dependency (`jsonschema`, the SDK
+  check's `@modelcontextprotocol/client`), were listed. The new tests were run on round 4's code first (`8e839b1`):
+  29 of 34 `M` tests and 30 of 31 `OS` tests failed; the ones that passed are the 2025-era controls (a 2025 client
+  without the header or at 2025-03-26 gets what it got; `initialize` never answers 2026-07-28; a 2025 `_meta` stays
+  2025; `server/discover` without a token is a 401) and the per-tool test inventory. AC23–AC24 new; AC10, AC19
+  extended. No blinded judge was spawned in this session.
 
 ## User-facing description
 
@@ -87,7 +97,8 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`.
       `initialize` negotiates among the three versions and names the person's npub and Events URL in the contract's
       words; `ping`, `tools/list`, `tools/call`; notifications 202; batches, bad JSON and bad messages are JSON-RPC
-      errors; GET/DELETE 405. CORS exposes `WWW-Authenticate` and `Mcp-Protocol-Version`.
+      errors; GET/DELETE 405. CORS exposes `WWW-Authenticate` and `Mcp-Protocol-Version`. (Round 5: an unknown
+      version header is `-32022` with the supported versions, still a 400; AC23.)
 - [x] **AC11 — the tools.** The eleven v1 tools exist, each annotated and closed (`additionalProperties: false`); an
       unknown argument is refused naming the accepted ones; a service failure is a tool error with a sentence (a 500's
       detail never shown). Graph tools rank through the signed-in person and their preset, and say how to get scores
@@ -152,6 +163,23 @@ Brainstorm account, without ever being able to publish, sign or act as me anywhe
       version from PostgreSQL, not the cache) and ends that transaction before the tool runs; graph tools read neither
       the scores nor the preset again (built-in preset rows cached in-process 60 s), and end their transaction before
       Neo4j. A tool's graph reads carry a 35 s Neo4j transaction timeout; the HTTP routes' don't change.
+- [x] **AC23 — MCP 2026-07-28, dual-era** (round 5, ADR D21). A request whose `MCP-Protocol-Version` header names
+      2026-07-28, or whose `_meta` names a non-2025 version, is served statelessly as 2026-07-28 with no
+      `initialize`: `server/discover` (all four `supportedVersions`, newest first; the capabilities; the instructions
+      naming the person's npub, their Events URL and the House's; `ttlMs`, `cacheScope: "private"`), `tools/list`
+      (the tools in a fixed order, `ttlMs`, `cacheScope: "private"`), `tools/call`; every result carries
+      `resultType: "complete"` and `_meta` `serverInfo`. Missing `_meta` version or `clientCapabilities` is 400
+      `-32602`; an unsupported version 400 `-32022` with `data.supported` and `data.requested`; a version header,
+      `Mcp-Method` or (for `tools/call`) `Mcp-Name` missing or not the body's is 400 `-32020` (a base64-sentinel
+      `Mcp-Name` decoded first); `initialize`, `ping` and any other method are 404 `-32601`; a notification 202;
+      `Mcp-Session-Id` ignored. The JWT, the per-person limit and the grant and session-version check run on every
+      modern request, `server/discover` included. Every other request is served exactly as before (2025-11-25,
+      2025-06-18, 2025-03-26, `initialize` and `ping`; `initialize` never answers 2026-07-28).
+- [x] **AC24 — structured tool output** (round 5, ADR D21). Each of the eleven tools declares an object
+      `outputSchema` and answers that object as `structuredContent`, the text staying its JSON, for 2025-06-18,
+      2025-11-25 and 2026-07-28; 2025-03-26 (or no version header) gets neither. A tool error has no
+      `structuredContent`. Every tool's real answer, in every shape it has, validates against its schema (closed to
+      unnamed keys for the test) as JSON Schema 2020-12 and draft-07.
 
 ## Design (ADR 0001, in brief)
 
@@ -161,7 +189,8 @@ The ADR is the design. In brief:
   tokens (D4) checked against a live grant and the session version on every call (D5), codes and requests in Redis
   spent by GETDEL (D6), strict callbacks (D7), an SSRF-safe document fetch (D8), and a hand-written JSON-RPC router
   over the existing services (D9). Round 2: native apps' private-use schemes with PKCE (D13), the person's
-  Connected apps (D14), a refresh retry grace and key rotation by `kid` (D15).
+  Connected apps (D14), a refresh retry grace and key rotation by `kid` (D15). Round 5: MCP 2026-07-28 beside the
+  2025 versions on the one endpoint, decided per request, and an `outputSchema`/`structuredContent` per tool (D21).
 - **Rejected alternative:** HS256 access tokens under `AUTH_SECRET_KEY` (D4 B): kept apart from sessions only by PyJWT's
   default refusal of an `aud` the verifier didn't ask for and by our `typ` check, both of which a refactor can drop;
   a separate ES256 key keeps them apart by construction (corrected in round 3: round 2 said the verifier "ignores
@@ -317,6 +346,23 @@ Checked items have a handle; the rest are not covered, with a reason.
       `test_one_private_address_still_refuses_the_name_before_any_connect`.
 - [x] **Round 4, minor:** `test_revoke_sessions_ends_grants_even_without_an_account_row`;
       `test_the_unused_grant_ender_is_gone` (dead code; `grep -rn end_grants_for_pubkey app/` finds nothing).
+- [x] **Round 5 — a 2025 client's own `_meta` (a progress token) doesn't make it modern:**
+      `test_a_2025_request_with_other_meta_stays_2025`. Not derivable from AC23's wording alone.
+- [x] **Round 5 — `initialize` asked for 2026-07-28** (a handshake for a version that has none) answers the newest
+      2025 one: `test_initialize_never_negotiates_the_stateless_version`.
+- [x] **Round 5 — an `Mcp-Name` that is base64 of another name, or a sentinel that doesn't decode:**
+      `test_a_tool_call_names_its_tool_in_mcp_name` (4), `test_mcp_name_may_come_base64_encoded`.
+- [x] **Round 5 — the header and the `_meta` disagree on the version, either way round:**
+      `test_headers_that_do_not_match_the_body_are_a_header_mismatch`,
+      `test_an_unsupported_version_lists_the_supported_ones` (`_meta` naming an unknown version without a header).
+- [x] **Round 5 — a rate-limited `tools/call` in 2026-07-28 is still a complete result:**
+      `test_the_per_person_limit_counts_modern_requests`.
+- [x] **Round 5 — every shape of every answer:** `my_graperank` (no account, no run, counts that aren't JSON, a failed
+      run), `my_preset` (read, custom, set), `my_support` (list, thread), `my_assistant` (none, map, map unreadable),
+      `brainstorm_path` (network, one hop, unreachable), `brainstorm_profile` (compromised, a successor):
+      `tests/test_mcp_output_schemas.py`; its teeth, `test_the_check_refuses_what_a_schema_doesnt_say`.
+- [ ] **Not covered (round 5): hosted clients (Claude, ChatGPT, Cursor) speaking 2026-07-28.** None was checked; the
+      official SDK's 2.4.0 client, pinned and `'auto'`, is the stand-in (Checks, Round 5).
 - [ ] **Not covered (round 4): `my_assistant` holding its session through relay reads.** Its Treasure Map check
       (`self_map_service.read_assistant_treasure_map`) is shared with the HTTP route and reads the database before and
       after its relay reads; releasing there is that service's change, not the MCP's (ADR Debt). Nor
@@ -348,6 +394,7 @@ Checked items have a handle; the rest are not covered, with a reason.
 | Search relay (merchants) | unavailable | tool error | `test_merchants_when_the_search_relay_is_down` |
 | Relays (Treasure Map) | unread (502) | the offer still answers, with the error beside it | `test_my_assistant_keeps_the_offer_when_the_treasure_map_cannot_be_read` |
 | Malformed input | JSON-RPC, args, forms | JSON-RPC error, tool error, OAuth error | `tests/test_mcp_protocol.py`, `test_the_token_endpoint_takes_a_form_once_per_field` |
+| Malformed input | a 2026-07-28 request without its `_meta`, with headers not the body's, or at an unknown version (round 5) | 400 `-32602` / `-32020` / `-32022` (with the supported versions); nothing reaches the limit or the grant | M `test_without_its_meta_a_modern_request_is_invalid_params` (4), `test_headers_that_do_not_match_the_body_are_a_header_mismatch` (4), `test_an_unsupported_version_lists_the_supported_ones` (3) |
 | Malformed input | a callback or grant id | `invalid_redirect_uri` / a page / 404 | N `test_a_callback_outside_the_rules_is_refused`, A `test_a_malformed_or_unknown_id_is_404` |
 | PostgreSQL | the disconnect's commit fails | 500, no 204: the grant isn't claimed ended | not covered: shared by every committing route |
 | Settings | `MCP_SIGNING_KEY_PREVIOUS` not a P-256 PEM | the server refuses to start, naming the setting | R `test_settings_check_the_previous_key_when_on` |
@@ -358,7 +405,8 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
 `T` = `tests/test_mcp_tools.py`, `I` = `tests/integration/test_mcp_oauth_integration.py`; round 2: `N` =
 `tests/test_mcp_native_apps.py`, `A` = `tests/test_mcp_connected_apps.py`, `R` = `tests/test_mcp_token_robustness.py`,
 `E` = `tests/integration/test_mcp_end_to_end_integration.py`, `S` = `scripts/mcp_sdk_check/check.mjs`; round 3: `H` =
-`tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`; round 4: `F` = `tests/test_mcp_audit_fixes.py`.
+`tests/test_mcp_hardening.py`, `V` = `tests/test_session_revocation.py`; round 4: `F` = `tests/test_mcp_audit_fixes.py`;
+round 5: `M` = `tests/test_mcp_modern.py`, `OS` = `tests/test_mcp_output_schemas.py`.
 
 - AC1 → O `test_nothing_is_mounted_while_the_mcp_is_off`, `test_settings_demand_a_p256_key_and_an_origin_when_on`
 - AC2 → O `test_protected_resource_metadata_names_the_mcp_url_and_its_issuer`,
@@ -485,6 +533,24 @@ Files: `O` = `tests/test_mcp_oauth.py`, `C` = `tests/test_mcp_client_metadata.py
   `test_the_unused_count_reads_only_registrations_the_sweep_has_not_reached`, `test_mcp_client_created_at_is_indexed`,
   `test_registration_counts_from_a_day_and_one_sweep_back`; I
   `test_registrations_older_than_the_sweeps_reach_are_not_counted`; minor → F `test_the_unused_grant_ender_is_gone`
+- AC23 → M `test_server_discover_says_versions_capabilities_and_the_instructions`, `test_tools_list_without_initialize`,
+  `test_tools_call_answers_structured_content`, `test_a_tool_error_is_still_a_result`,
+  `test_mcp_name_may_come_base64_encoded`, `test_a_method_2026_07_28_does_not_have_is_404` (3),
+  `test_a_notification_is_202`, `test_a_session_id_is_ignored_and_none_is_minted`,
+  `test_without_its_meta_a_modern_request_is_invalid_params` (4),
+  `test_headers_that_do_not_match_the_body_are_a_header_mismatch` (4), `test_a_tool_call_names_its_tool_in_mcp_name`
+  (4), `test_an_unsupported_version_lists_the_supported_ones` (3), `test_server_discover_needs_the_token`,
+  `test_signing_out_everywhere_ends_a_modern_client_too`, `test_the_per_person_limit_counts_modern_requests`,
+  `test_a_2025_client_gets_what_it_always_got` (4), `test_initialize_never_negotiates_the_stateless_version`,
+  `test_a_2025_request_with_other_meta_stays_2025`; P `test_an_unsupported_protocol_version_header_is_refused`; S
+  (the 2026-07-28 half)
+- AC24 → OS `test_brainstorm_trust`, `test_brainstorm_profile` (3), `test_brainstorm_connections` (2),
+  `test_brainstorm_path` (3), `test_brainstorm_alerts`, `test_brainstorm_merchants` (2), `test_my_graperank` (5),
+  `test_my_preset` (3), `test_my_subscription` (2), `test_my_support`, `test_my_assistant` (3),
+  `test_every_tool_declares_an_object_output_schema`, `test_every_tool_has_its_test_here`,
+  `test_2025_03_26_has_no_structured_output`, `test_a_tool_error_has_no_structured_content`,
+  `test_the_check_refuses_what_a_schema_doesnt_say`; M `test_a_2025_client_gets_what_it_always_got`; S (both SDKs
+  validate every `structuredContent` against its `outputSchema`)
 
 ## Checks
 
@@ -595,6 +661,25 @@ section, the repo and the two artifacts:
   story's own commits equal `git diff origin/staging HEAD` and stay inside the ADR's blast radius plus the three
   named files (the extra files in `git diff faeda3e2c1` come from #144 and #187, merged in from `staging`); all 210
   backticked handles exist; no skip or vacuous test hides a failure.
+
+### Round 5 (2026-12-04, Python 3.12.3, Node 22.23.5): MCP 2026-07-28 and structured output
+
+Stores as plain containers (`postgres:16` as `bsmcp-postgres`, `redis:7`, `neo4j:5` as `bsmcp-neo4j`), migrated with
+`alembic upgrade head`; the server run by hand with `MCP_ENABLED=true MCP_PUBLIC_URL=http://localhost:8765` and a fresh
+P-256 key, on port 8765.
+
+| Stage | Command | Exit | Result |
+|---|---|---|---|
+| Baseline (round 4's code, `8e839b1`) | the round-4 gate's figure | 0 | 2754 passed, 281 deselected |
+| Proof first (round 4's code + the new tests) | `pytest tests/test_mcp_modern.py tests/test_mcp_output_schemas.py` in a worktree of `8e839b1` | 1 | `M`: 29 failed, 5 passed (the 2025 controls: no header and 2025-03-26 unchanged, `initialize` at 2026-07-28, a 2025 `_meta`, discover without a token → 401); `OS`: 30 failed, 1 passed (`test_every_tool_has_its_test_here`, an inventory) |
+| Gate | `PYTEST_ADDOPTS="-m 'not integration'" poetry run poe check_all` | 0 | black, isort, flake8 clean; mypy clean (243 files); 2819 passed, 281 deselected, none skipped, 11 warnings (as the baseline); run without `.env`, as CI |
+| Integration, the MCP's | `pytest -m integration tests/integration/test_mcp_oauth_integration.py tests/integration/test_mcp_end_to_end_integration.py` | 0 | 18 passed, 0 skipped |
+| Official SDKs, both eras | `cd scripts/mcp_sdk_check && npm ci && SEED_LOCAL=1 MCP_URL=http://localhost:8765/mcp node check.mjs` | 0 | 103 checks passed. 2025: `@modelcontextprotocol/sdk` 1.32.2 as in round 2 (`initialize` at 2025-11-25; its `callTool` validates `structuredContent` against `outputSchema`). 2026-07-28: `@modelcontextprotocol/client` 2.4.0 pinned to 2026-07-28: its own DCR, PKCE and consent, `finishAuth` with the response's `iss`; era `modern`, no `initialize`; `server/discover` (the four versions, `serverInfo` `brainstorm`, instructions with the person's and the House's Events URLs); 11 tools each with an object `outputSchema`; ten `tools/call`s whose `structuredContent` the SDK validated and which equal their text; the seeded graph's numbers (90/40, 2 hops); raw: no `Mcp-Method` → 400 `-32020`, wrong `Mcp-Name` → 400 `-32020`, `2099-01-01` → 400 `-32022` listing the four, `initialize` → 404 `-32601`, `tools/list` with `resultType`, `ttlMs`, `cacheScope: "private"`; then `'auto'` negotiation found the modern era by itself |
+
+Which SDKs speak 2026-07-28 (checked 2026-12-04): `@modelcontextprotocol/sdk` 1.32.2 (npm `latest`) does not (newest
+2025-11-25); `@modelcontextprotocol/client` 2.4.0 (npm, the 2.x split) does, opt-in (`versionNegotiation`); the
+Python SDK `mcp` 2.3.0 (PyPI) ships a 2026-07-28 client and server too (not run here: one real client was enough).
+The SDK 2.x client warned once that our test provider kept no discovery state (SEP-2352); the provider now keeps it.
 
 ### Gate self-checks (no blinded judge available)
 

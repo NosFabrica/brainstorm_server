@@ -8,8 +8,9 @@ epic `engineering-team/epics/public-mcp.md`). Mounted by `include_mcp_routers` (
 | File | What |
 |---|---|
 | `oauth_router.py` | `/.well-known/oauth-protected-resource` (+ `/mcp`), `/.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `GET /oauth/requests/{id}`, `POST /oauth/decide` (`verify_token`), `GET /oauth/grants` and `DELETE /oauth/grants/{id}` (Connected apps, `verify_token`), `POST /oauth/token`, `POST /oauth/revoke`. HTTP only; the logic is `services/mcp_oauth_service.py` |
-| `router.py` | `POST /mcp` (GET/DELETE 405). The JWT first (401 + `WWW-Authenticate: Bearer resource_metadata=…`, no store asked), then the `Mcp-Protocol-Version` header, the body (≤ 256 KB), the per-person limit on the token's subject (fails open if Redis is down), and only then the grant, one PostgreSQL read (401; 503 + `Retry-After` while PostgreSQL can't be reached, as `/oauth/token`, ADR D5, D17) |
-| `protocol.py` | The hand-written JSON-RPC layer: version negotiation, `initialize` (instructions with the person's npub, their Events URL and the House's: the Events MCP has no default observer, ADR D19), `ping`, `tools/list`, `tools/call`, argument checking against each tool's schema (an optional argument sent as empty or blank text is not given), the one exception → tool-error mapper (`error_text`: a 500's detail is never shown), the 40 s tool deadline and the 35 s Neo4j transaction timeout under it (ADR D20), every datetime in an answer as UTC with Z (`_json`, `json_ready`) |
+| `router.py` | `POST /mcp` (GET/DELETE 405). The JWT first (401 + `WWW-Authenticate: Bearer resource_metadata=…`, no store asked), then the body (≤ 256 KB), its version and era (`negotiate`, 400s), the per-person limit on the token's subject (fails open if Redis is down), and only then the grant, one PostgreSQL read (401; 503 + `Retry-After` while PostgreSQL can't be reached, as `/oauth/token`, ADR D5, D17) |
+| `protocol.py` | The hand-written JSON-RPC layer, dual-era (ADR D21): `negotiate` decides per request between MCP 2026-07-28 (the header or `_meta` names it: `_meta` version and capabilities, `Mcp-Method`/`Mcp-Name` checked against the body; `server/discover`, `tools/list`, `tools/call`; `resultType` and `serverInfo` on every result via `for_version`; `ttlMs`/`cacheScope: "private"` on the listings) and the 2025 versions, served as before: `initialize` (instructions with the person's npub, their Events URL and the House's: the Events MCP has no default observer, ADR D19), `ping`, `tools/list`, `tools/call`, argument checking against each tool's schema (an optional argument sent as empty or blank text is not given), the one exception → tool-error mapper (`error_text`: a 500's detail is never shown), the 40 s tool deadline and the 35 s Neo4j transaction timeout under it (ADR D20), every datetime in an answer as UTC with Z (`_json`, `json_ready`) |
+| `output_schemas.py` | Each tool's `outputSchema` (ADR D21): the tools' objects by hand, model dumps as pydantic's serialization schema inlined (`model_schema`). Open for clients; `tests/test_mcp_output_schemas.py` closes them and validates every tool's every shape. `structuredContent` (`answer_result`) only from 2025-06-18 |
 | `tools.py` | The eleven v1 tools over existing services. Graph tools rank through the signed-in person (`ctx.caller.pubkey` as observer, their preset's cutoffs) after `_require_scores`, both from what the grant read brought (`ctx.caller.account`); `_cutoffs` ends the session's transaction before any Neo4j call; `my_preset` is the only writer (built-in presets only, committed before answering) |
 
 ## Rules
@@ -30,18 +31,27 @@ epic `engineering-team/epics/public-mcp.md`). Mounted by `include_mcp_routers` (
 - **Tool errors are results** (`isError: true`, a sentence saying what to do); JSON-RPC errors are for protocol faults.
   Never let a service's 500 detail (it can carry SQL) reach the agent.
 - **A new tool** must be read-only unless the contract says otherwise, rank through the caller, bound its answer,
-  declare `additionalProperties: false` (and a `maximum` on any integer a database column holds), end its
+  declare `additionalProperties: false` (and a `maximum` on any integer a database column holds), declare an
+  `outputSchema` (an object, in `output_schemas.py`) with a `test_<name>` in `tests/test_mcp_output_schemas.py` for
+  every shape it answers in, end its
   transaction (`ctx.db.commit()`) before waiting on Neo4j or a relay, pass model fields through `json_ready`, and
   get a line in the story's AC→handle list. Never: sessions, passkeys,
   login, admin, billing writes, webhooks, publishing, signing, starting runs, profile search (the Events MCP's).
+- **Both eras, every check.** A 2026-07-28 request, `server/discover` included, passes the JWT, the per-person limit
+  and the grant like any other (the spec wants authorization on every request); a 2025 request is answered as before
+  (round 5 changed only the unknown-version error code and added the structured output from 2025-06-18), so a
+  change for 2026-07-28 goes behind `is_modern`. Rename nothing for it: the server's name and
+  title, the tools and the settings are a contract (ADR D21).
 - Nothing here logs a code, a request id, a token or a verifier. The request logger and uvicorn's access log write
   `/oauth/requests/[redacted]` (`app/utils/log_redaction.py`, ADR D16).
 
-Tests: `tests/test_mcp_oauth.py`, `tests/test_mcp_protocol.py`, `tests/test_mcp_tools.py`,
+Tests: `tests/test_mcp_oauth.py`, `tests/test_mcp_protocol.py` (the 2025 era), `tests/test_mcp_modern.py` (2026-07-28
+and both eras together), `tests/test_mcp_tools.py`, `tests/test_mcp_output_schemas.py`,
 `tests/test_mcp_client_metadata.py`, `tests/test_mcp_native_apps.py`, `tests/test_mcp_connected_apps.py`,
 `tests/test_mcp_token_robustness.py`, `tests/test_mcp_hardening.py` (the security review's fixes),
 `tests/test_mcp_audit_fixes.py` (the correctness/performance audit's) (fakes in
 `tests/mcp_harness.py`), and
 `tests/integration/test_mcp_oauth_integration.py` (real Postgres and Redis) and
 `tests/integration/test_mcp_end_to_end_integration.py` (the whole flow over HTTP against Postgres, Redis and Neo4j).
-Against a running server, the official MCP TypeScript SDK: `scripts/mcp_sdk_check/` (see `scripts/CLAUDE.md`).
+Against a running server, the official MCP TypeScript SDK, 1.x as a 2025 client and 2.x as a 2026-07-28 one:
+`scripts/mcp_sdk_check/` (see `scripts/CLAUDE.md`).
