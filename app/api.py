@@ -219,6 +219,8 @@ app.add_middleware(
         "Retry-After",
         "WWW-Authenticate",
         "Mcp-Protocol-Version",
+        # The MCP server card's validator (ADR public-mcp/0001 D23).
+        "ETag",
     ],
 )
 

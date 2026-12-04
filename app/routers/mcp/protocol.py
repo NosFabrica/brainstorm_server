@@ -39,6 +39,7 @@ from app.core.config import settings
 from app.core.loggr import loggr
 from app.core.search_relay import SearchRelayUnavailable
 from app.neo4j_db.query_timeout import is_transaction_timeout, neo4j_query_timeout
+from app.routers.mcp.metadata import server_info
 from app.routers.open_ranking.availability import PovComputing
 from app.services.mcp_oauth_service import McpCaller
 from app.utils.datetimes import iso_utc_z
@@ -59,7 +60,6 @@ DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 # structuredContent (2025-03-26's has neither): versions are dates, so they
 # compare as text.
 STRUCTURED_OUTPUT_SINCE = "2025-06-18"
-SERVER_INFO = {"name": "brainstorm", "title": "Brainstorm", "version": "1.0.0"}
 CAPABILITIES = {"tools": {"listChanged": False}}
 TOOL_TIMEOUT_SECONDS = 40.0
 # Neo4j stops a tool's graph reads itself after this (ADR D20): under the tool
@@ -570,7 +570,10 @@ def for_version(answer: dict[str, Any], version: str) -> dict[str, Any]:
     result = answer.get("result")
     if is_modern(version) and isinstance(result, dict):
         result.setdefault("resultType", "complete")
-        result["_meta"] = {**result.get("_meta", {}), META_SERVER_INFO: SERVER_INFO}
+        result["_meta"] = {
+            **result.get("_meta", {}),
+            META_SERVER_INFO: server_info(version),
+        }
     return answer
 
 
@@ -605,7 +608,7 @@ async def handle_request(
             {
                 "protocolVersion": version,
                 "capabilities": CAPABILITIES,
-                "serverInfo": SERVER_INFO,
+                "serverInfo": server_info(version),
                 "instructions": instructions(ctx),
             },
         )

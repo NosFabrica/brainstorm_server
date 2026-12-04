@@ -12,7 +12,9 @@ all of them. GET and DELETE are 405: the server sends nothing unasked and
 keeps no session.
 """
 
+import hashlib
 import json
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.loggr import loggr
+from app.routers.mcp.metadata import SERVER_CARD_MEDIA_TYPE, server_card
 from app.routers.mcp.protocol import (
     DEFAULT_PROTOCOL_VERSION,
     INVALID_REQUEST,
@@ -233,3 +236,52 @@ async def mcp_other() -> Response:
         status_code=405,
         headers={"Allow": "POST"},
     )
+
+
+# --- GET /mcp/server-card: the server card, unauthenticated (ADR D23) ------------
+
+# The extension's CORS (a MUST, so a browser-based client can read the card).
+# The app-wide CORS middleware also answers a browser's preflight and adds its
+# own Allow-Origin and Expose-Headers (ETag among them) to the GET.
+CARD_CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET",
+    "Access-Control-Allow-Headers": "Content-Type, If-None-Match",
+    "Access-Control-Expose-Headers": "ETag",
+}
+
+
+@lru_cache(maxsize=1)
+def _card() -> tuple[bytes, str]:
+    """The card's bytes and ETag, built once: nothing in it changes while the
+    process runs (MCP_PUBLIC_URL, server.json and the versions are fixed)."""
+    body = json.dumps(
+        server_card(settings.mcp_public_url, list(PROTOCOL_VERSIONS)),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return body, f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+
+
+def _etag_matches(if_none_match: str, etag: str) -> bool:
+    for tag in if_none_match.split(","):
+        tag = tag.strip()
+        if tag == "*" or tag.removeprefix("W/") == etag:
+            return True
+    return False
+
+
+@router.get("/mcp/server-card", include_in_schema=False)
+async def mcp_server_card(request: Request) -> Response:
+    """Public metadata only (the registry entry and this endpoint's URL and
+    versions): no token, no store, nothing about anyone."""
+    body, etag = _card()
+    headers = {**CARD_CORS, "Cache-Control": "public, max-age=3600", "ETag": etag}
+    if _etag_matches(request.headers.get("if-none-match", ""), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type=SERVER_CARD_MEDIA_TYPE, headers=headers)
+
+
+@router.options("/mcp/server-card", include_in_schema=False)
+async def mcp_server_card_options() -> Response:
+    return Response(status_code=204, headers={**CARD_CORS, "Allow": "GET, OPTIONS"})

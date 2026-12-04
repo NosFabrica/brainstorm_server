@@ -14,7 +14,8 @@ import pytest
 
 from app.core.config import settings
 from app.routers.mcp import tools as t
-from app.routers.mcp.protocol import PROTOCOL_VERSIONS, SERVER_INFO, npub_of
+from app.routers.mcp.metadata import SERVER_INFO_DESCRIBED
+from app.routers.mcp.protocol import PROTOCOL_VERSIONS, npub_of
 from app.utils.observer import default_observer_pubkey
 from tests.mcp_harness import connect, install, mcp
 
@@ -70,7 +71,7 @@ def assert_modern_result(response) -> dict:
     assert response.headers["mcp-protocol-version"] == MODERN
     result = response.json()["result"]
     assert result["resultType"] == "complete"
-    assert result["_meta"]["io.modelcontextprotocol/serverInfo"] == SERVER_INFO
+    assert result["_meta"]["io.modelcontextprotocol/serverInfo"] == SERVER_INFO_DESCRIBED
     return result
 
 
