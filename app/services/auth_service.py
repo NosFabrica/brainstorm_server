@@ -109,7 +109,8 @@ async def verify_nostr_auth_challenge(
     origin_host = _origin_host(request)
     await record_login_client_on_db(db, pubkey, client_tag, origin_host)
     if created:
-        await set_signup_client_on_db(db, pubkey, client_tag or origin_host)
+        signup = client_tag or origin_host
+        await set_signup_client_on_db(db, pubkey, signup[:64] if signup else None)
     await db.commit()
     await _ensure_user_id(pubkey)
     return generate_authentication_token(

@@ -105,3 +105,13 @@ def test_an_existing_account_keeps_its_signup_client(client, observers, signups)
     _login(client, keys, extra_tags=[["client", "Amethyst"]])
 
     assert signups == {}
+
+
+@pytest.mark.usefixtures("redis", "recorded")
+def test_a_long_origin_host_fits_the_signup_client(client, observers, signups):
+    keys = Keys.generate()
+    host = "a" * 70 + ".example"
+
+    _login(client, keys, headers={"Origin": f"https://{host}"})
+
+    assert signups[keys.public_key().to_hex()] == host[:64]
