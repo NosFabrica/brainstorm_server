@@ -38,6 +38,10 @@ logger = loggr.get_logger(__name__)
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 # Assumed for a request without the header (the transport spec's rule).
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+# The first version whose schema has a tool's outputSchema and a result's
+# structuredContent (2025-03-26's has neither): versions are dates, so they
+# compare as text.
+STRUCTURED_OUTPUT_SINCE = "2025-06-18"
 SERVER_INFO = {"name": "brainstorm", "title": "Brainstorm", "version": "1.0.0"}
 TOOL_TIMEOUT_SECONDS = 40.0
 # Neo4j stops a tool's graph reads itself after this (ADR D20): under the tool
@@ -54,10 +58,16 @@ class ToolError(Exception):
     """A tool's refusal, said so the agent can fix the call or tell the person."""
 
 
+def has_structured_output(version: str) -> bool:
+    return version >= STRUCTURED_OUTPUT_SINCE
+
+
 @dataclass
 class ToolContext:
     caller: McpCaller
     db: AsyncDBSession
+    # The request's protocol version: what a tool's definition and result may carry.
+    protocol_version: str = PROTOCOL_VERSIONS[0]
 
     @property
     def npub(self) -> str:
@@ -89,25 +99,32 @@ class Tool:
     description: Callable[[ToolContext], str]
     input_schema: dict[str, Any]
     run: ToolRun
+    # The object the tool answers with (`structuredContent`), ADR D21.
+    output_schema: dict[str, Any] | None = None
     read_only: bool = True
     idempotent: bool = True
     open_world: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
     def definition(self, ctx: ToolContext) -> dict[str, Any]:
-        return {
+        definition: dict[str, Any] = {
             "name": self.name,
             "title": self.title,
             "description": self.description(ctx),
             "inputSchema": self.input_schema,
-            "annotations": {
-                "title": self.title,
-                "readOnlyHint": self.read_only,
-                "destructiveHint": False,
-                "idempotentHint": self.idempotent,
-                "openWorldHint": self.open_world,
-            },
         }
+        if self.output_schema is not None and has_structured_output(
+            ctx.protocol_version
+        ):
+            definition["outputSchema"] = self.output_schema
+        definition["annotations"] = {
+            "title": self.title,
+            "readOnlyHint": self.read_only,
+            "destructiveHint": False,
+            "idempotentHint": self.idempotent,
+            "openWorldHint": self.open_world,
+        }
+        return definition
 
 
 def npub_of(pubkey: str) -> str:
@@ -287,7 +304,22 @@ async def call_tool(
     except Exception:
         logger.exception("mcp tool %s failed", name)
         return text_result(error_text(Exception()), is_error=True)
-    return text_result(answer if isinstance(answer, str) else _json(answer))
+    if isinstance(answer, str):
+        return text_result(answer)
+    return answer_result(answer, ctx)
+
+
+def answer_result(answer: Any, ctx: ToolContext) -> dict[str, Any]:
+    """A tool's answer as its result: the JSON as text, as every version reads
+    it, and, where the version has it, the same object as `structuredContent`
+    (the spec: a tool returning structured content SHOULD also return it as
+    text). Parsed back from the text, so the two are the same JSON, datetimes
+    and all."""
+    text = _json(answer)
+    result = text_result(text)
+    if has_structured_output(ctx.protocol_version):
+        result["structuredContent"] = json.loads(text)
+    return result
 
 
 def _json(value: Any) -> str:

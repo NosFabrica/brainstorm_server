@@ -162,7 +162,7 @@ async def mcp_post(request: Request, db: AsyncDBSession = Depends(get_db)) -> Re
     if not needs_answer(message):
         return Response(status_code=202, headers=NO_STORE)
 
-    ctx = ToolContext(caller=caller, db=db)
+    ctx = ToolContext(caller=caller, db=db, protocol_version=version)
     answer = await handle_request(message, ctx, TOOLS_BY_NAME)
     if message.get("method") == "initialize":
         version = answer.get("result", {}).get("protocolVersion", version)

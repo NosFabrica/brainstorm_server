@@ -26,6 +26,7 @@ from app.repos.brainstorm_nsec import (
     set_graperank_preset_by_pubkey_on_db,
 )
 from app.repos.brainstorm_request_repo import any_request_in_pipeline_for_pubkey_on_db
+from app.routers.mcp import output_schemas as out
 from app.routers.mcp.protocol import Tool, ToolContext, ToolError, json_ready, npub_of
 from app.routers.open_ranking.recommend import _topic_terms, trusted_merchants
 from app.services import graph_service, network_alerts_service
@@ -567,6 +568,7 @@ TOOLS: list[Tool] = [
             "whether the key is marked compromised." + _events_hint(ctx)
         ),
         input_schema=_schema({"pubkeys": _pubkey_list_schema()}, ["pubkeys"]),
+        output_schema=out.TRUST,
         run=_trust,
     ),
     Tool(
@@ -579,6 +581,7 @@ TOOLS: list[Tool] = [
             "for the signed-in person." + _events_hint(ctx)
         ),
         input_schema=_schema({"pubkey": PUBKEY_SCHEMA}),
+        output_schema=out.PROFILE,
         run=_profile,
     ),
     Tool(
@@ -607,6 +610,7 @@ TOOLS: list[Tool] = [
             },
             ["kind"],
         ),
+        output_schema=out.connections(CONNECTION_KINDS),
         run=_connections,
     ),
     Tool(
@@ -633,6 +637,7 @@ TOOLS: list[Tool] = [
             },
             ["to"],
         ),
+        output_schema=out.PATH,
         run=_path,
     ),
     Tool(
@@ -653,6 +658,7 @@ TOOLS: list[Tool] = [
                 }
             }
         ),
+        output_schema=out.ALERTS,
         run=_alerts,
     ),
     Tool(
@@ -675,6 +681,7 @@ TOOLS: list[Tool] = [
                 },
             }
         ),
+        output_schema=out.MERCHANTS,
         run=_merchants,
         open_world=True,
     ),
@@ -687,6 +694,7 @@ TOOLS: list[Tool] = [
             "position and counts. Runs are started at Brainstorm, not here."
         ),
         input_schema=_schema({}),
+        output_schema=out.GRAPERANK,
         run=_my_graperank,
     ),
     Tool(
@@ -698,6 +706,7 @@ TOOLS: list[Tool] = [
             "when the person asks to change it; custom values can't be set here."
         ),
         input_schema=_schema({"set": {"type": "string", "enum": BUILTIN_PRESETS}}),
+        output_schema=out.PRESET,
         run=_my_preset,
         read_only=False,
     ),
@@ -709,6 +718,7 @@ TOOLS: list[Tool] = [
             "status, billing dates and where to manage it."
         ),
         input_schema=_schema({}),
+        output_schema=out.SUBSCRIPTION,
         run=_my_subscription,
     ),
     Tool(
@@ -723,6 +733,7 @@ TOOLS: list[Tool] = [
         input_schema=_schema(
             {"ticket": {"type": "integer", "minimum": 1, "maximum": MAX_TICKET_ID}}
         ),
+        output_schema=out.SUPPORT,
         run=_my_support,
     ),
     Tool(
@@ -733,6 +744,7 @@ TOOLS: list[Tool] = [
             "Menu offers, and what its Treasure Map should list now and why."
         ),
         input_schema=_schema({}),
+        output_schema=out.ASSISTANT,
         run=_my_assistant,
         open_world=True,
     ),
