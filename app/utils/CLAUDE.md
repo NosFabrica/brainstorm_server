@@ -15,6 +15,7 @@ app/utils/
 │   └── nip98.py             # NIP-98 signed-event validation
 ├── bip39_english.txt        # Vendored BIP-39 wordlist used by assistant_nip05
 ├── encryption.py            # Fernet symmetric encryption for nsec storage
+├── nip44.py                 # NIP-44 v2 encrypt/decrypt through nostr-sdk; errors carry no text (pure)
 ├── neo4j_values.py          # safe_float / safe_int — inf/nan coercion on graph reads
 ├── nostr.py                 # Tiny Nostr helpers (constants, format conversions)
 ├── signed_event.py          # The one parse + kind + id/sig + author check for outside events (pure)
@@ -24,6 +25,7 @@ app/utils/
 │   └── rate_limiting.py     # Redis-backed rate limiter + trusted-proxy client IP
 ├── datetimes.py             # utc_now() for the naive timestamp columns
 ├── etags.py                 # etag_digest() + the 304 helpers
+├── log_redaction.py         # Secrets in a URL out of the request and access logs (MCP, ADR public-mcp/0001 D16)
 └── constants.py             # Truly app-wide constants
 ```
 
@@ -51,6 +53,8 @@ admin-specific). It chains after `verify_token` and checks
 
 - **`auth_util.py`** — `create_jwt_token(...)` mints session tokens with standard `sub`/`iat`/`exp` (+ `is_admin` for UI display, `session_version` for revocation); `decrypt_jwt_token(...)` is the one session-token decode path (library-enforced expiry, `None` on any invalid token). SQLAdmin panel: `sql_admin_create_jwt_token` / `sql_admin_verify_jwt_token`. Also `generate_secure_password()` (used as default for `BrainstormRequest.password`), and `warn_if_session_secret_short()` — the startup warning (never a refusal) for an `AUTH_SECRET_KEY` under 32 bytes.
 - **`auth_models.py`** — `JWTData` (pubkey, optional `is_admin`, `session_version`).
+- **`mcp_keys.py`** — pure (no settings import, so the settings validator can call it): `check_public_origin`; `signing_key` (`MCP_SIGNING_KEY`: `hs512:` + base64url of ≥ 64 bytes, HS512; deprecated, the legacy P-256 PEM, ES256) and `previous_key` (`MCP_SIGNING_KEY_PREVIOUS`, verify only: a previous `hs512:` secret or the legacy PEM), each a `TokenKey` (`kid` = RFC 7638 thumbprint, one pinned algorithm; ADR public-mcp/0001 D26). Formerly `load_signing_key` (a P-256 PEM, `\n` escapes read as newlines, cached by value).
+- **`mcp_tokens.py`** — the MCP's access tokens (RFC 9068): `mint_access_token` (HS512 since D26, ES256 while the legacy PEM is current; `typ: at+jwt`, `kid`, `iss` = `aud` = `MCP_PUBLIC_URL`) and `decode_access_token` (pins the one algorithm the `kid`'s key takes, demands the `typ`, `iss`, `aud` and claims; `None` for anything else, a session token included). `kid` is the key's RFC 7638 thumbprint; `verification_keys()` holds `MCP_SIGNING_KEY` and, while set, `MCP_SIGNING_KEY_PREVIOUS` (verify only), and a token whose `kid` names neither (or none) is refused before its signature is checked. `decrypt_jwt_token` in turn refuses any `at+jwt`. Whether the grant is live is the service's question, not this module's.
 - **`nip98.py`** — validates a NIP-98 signed event:
   - method/URL tags match the inbound request
   - id + signature verify (via `signed_event.py`)
@@ -83,9 +87,14 @@ endpoints that need throttling beyond the per-user "frequent graperank request"
 check in `user_service.py`.
 
 - `RateLimitPolicy(key_prefix, limit, window_seconds)` — one named throttle.
-  `GRAPERANK_POLICY` (`"graperank"`, 3 / 1800s) is shared by `POST
-  /user/graperank` and `POST /user/followList`; `/shorturl` POST defines its own
-  (`"shorturl_create"`, 1 / 1s) in its router.
+  `GRAPERANK_POLICY` (`"graperank"`, 3 / 1800s) is `POST /user/graperank`'s,
+  counted in the handler only for a run it queues; every call first passes
+  `rate_limit_graperank_calls_per_ip` (`GRAPERANK_IP_RATE_LIMIT_PER_10_MINUTES`, 30 / 600s);
+  `/shorturl` POST defines its own (`"shorturl_create"`, 1 / 1s) in its router.
+  `POST /user/followList` has its own, apart from the calculation budget:
+  `validate_follow_list_allowed(pubkey)` per Observer
+  (`FOLLOW_LIST_OBSERVER_RATE_LIMIT_PER_10_MINUTES`, 20) and
+  `rate_limit_follow_list_per_ip` as a backstop (`..._IP_...`, 60), both / 600s.
 - `validate_rate_limit(ip, policy)` — the only per-IP limiter. Counter key is
   `rate_limit:<key_prefix>:<client_bucket(ip)>`; `client_bucket` folds IPv6 to
   its /64 (one host normally holds the whole prefix). Every 429 carries
@@ -100,6 +109,13 @@ check in `user_service.py`.
   (`PASSKEY_*_RATE_LIMIT_PER_MINUTE`). `rate_limit_nip05` caps
   `/.well-known/nostr.json` (`NIP05_RATE_LIMIT_PER_MINUTE`, generous: it only
   stops a loop).
+- The MCP (ADR public-mcp/0001 D10, D18): `rate_limit_oauth(endpoint)` per IP per `/oauth/*` endpoint
+  (`OAUTH_RATE_LIMIT_PER_MINUTE`, 300: hosted apps share egress addresses), except `/oauth/register`:
+  `rate_limit_oauth_register` per IP per hour (`OAUTH_REGISTER_RATE_LIMIT_PER_HOUR`, 600);
+  `validate_client_document_fetch_allowed(ip)` (metadata-document fetches, `OAUTH_CLIENT_DOCUMENT_FETCHES_PER_MINUTE`,
+  30); `validate_mcp_refresh_allowed(grant_id)`
+  (10 / 60s per grant, so one looping client can't spend its app's shared IP budget), and
+  `validate_mcp_call_allowed(pubkey)` (`MCP_RATE_LIMIT_PER_MINUTE` per person, every app together).
 - `validate_subscription_refresh_allowed(pubkey)` (12 / 60s) and
   `validate_flash_record_read_allowed(operator_pubkey)` (30 / 60s) — per-pubkey
   billing throttles. All limiters share `_enforce_window`.
@@ -126,7 +142,7 @@ not a per-IP limit. It is now `rate_limit:graperank:<real client ip>`.
 
 Two consequences, both intended: live counters were abandoned once on deploy, and
 the throttle changed from global to genuinely per-caller (a large capacity
-increase). `/user/graperank` and `/user/followList` still share the bucket.
+increase). `/user/followList` has had its own buckets since.
 
 Keyed by IP for the anonymous paths, by **pubkey** where the caller is
 authenticated and the cost is per-account: the billing refresh poll, the Flash
@@ -154,6 +170,12 @@ host's local clock and skews against the columns the database fills with
 
 `as_naive_utc(dt)` — normalizes a DB value that may come back tz-aware (prod
 timestamptz drift) to naive UTC before comparing against `utc_now()`.
+
+`iso_utc_z(dt)` — a datetime as an answer carries it: ISO-8601 in UTC with `Z`,
+to the second, naive or aware alike (the MCP's answers and Connected apps).
+
+Never `utc_now().timestamp()` for epoch seconds: `.timestamp()` reads a naive
+datetime as the host's local time. Use `time.time()`.
 
 ## constants.py
 

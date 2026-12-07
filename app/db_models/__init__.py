@@ -16,7 +16,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -759,3 +759,76 @@ class SupportEvent(Base):
         DateTime, nullable=False, server_default=func.now()
     )
     __table_args__ = (Index("ix_support_event_ticket_id_id", "ticket_id", "id"),)
+
+
+class McpClient(TimestampMixin, Base):
+    """An MCP client that registered itself (RFC 7591), public: no secret.
+
+    Clients known by a metadata document (CIMD: an https `client_id`) are never
+    stored; their document is fetched and cached in Redis. ADR public-mcp/0001.
+    """
+
+    __tablename__ = "mcp_client"
+    # The unused-registration cap counts only what the sweep hasn't reached
+    # (`count_unused_mcp_clients_on_db`): a range on this.
+    __table_args__ = (Index("ix_mcp_client_created_at", "created_at"),)
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    client_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    logo_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    # Exact strings, compared exactly (a loopback one on any port, RFC 8252).
+    redirect_uris: Mapped[list] = mapped_column(JSONB, nullable=False)
+
+
+class McpGrant(TimestampMixin, Base):
+    """One person's consent to one MCP client: the refresh-token chain behind
+    its access tokens. Only token hashes are stored. Ended, never deleted while
+    young, so a reused refresh token still finds the grant it ends."""
+
+    __tablename__ = "mcp_grant"
+    __table_args__ = (
+        Index(
+            "ix_mcp_grant_retired_refresh_hashes",
+            "retired_refresh_hashes",
+            postgresql_using="gin",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    pubkey: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # A registered client's id, or a metadata document's https URL.
+    client_id: Mapped[str] = mapped_column(String(2048), nullable=False, index=True)
+    client_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    client_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    # The callback the person approved: Connected apps shows its kind and host.
+    redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
+    # sha256 (hex) of the live refresh token, and of the one it replaced: a
+    # replaced token presented again ends the grant, unless it is the first
+    # retry within MCP_REFRESH_REUSE_GRACE_SECONDS of `refresh_rotated_at`.
+    refresh_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    prev_refresh_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    refresh_rotated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The second live token that one retry within the grace minted (ADR D15):
+    # the first of it and `refresh_hash` to be used wins, and the other is
+    # retired. At most one per rotation.
+    sibling_refresh_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    # Every token a sibling's race invalidated: presented, it ends the grant.
+    # Kept until it is older than the refresh-token lifetime (it could no
+    # longer refresh anything), then forgotten at the next rotation. At most
+    # MAX_RETIRED_REFRESH_TOKENS within one lifetime (ADR D15).
+    retired_refresh_hashes: Mapped[list[str]] = mapped_column(
+        ARRAY(String(64)), nullable=False, default=list, server_default="{}"
+    )
+    # When each of `retired_refresh_hashes` was retired, in the same order.
+    retired_refresh_times: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime), nullable=False, default=list, server_default="{}"
+    )
+    refresh_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # The person's session version when they allowed it; a bump ends the grant.
+    session_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ended_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

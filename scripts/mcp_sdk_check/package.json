@@ -1,0 +1,14 @@
+{
+  "name": "brainstorm-mcp-sdk-check",
+  "private": true,
+  "description": "Signs in to the Brainstorm MCP with the official MCP TypeScript SDK and calls its tools (story public-mcp/1, Checks). Dev tooling only: never part of the server's image.",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "nostr-tools": "2.26.1"
+  }
+}

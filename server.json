@@ -1,0 +1,14 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "world.brainstorm/brainstorm",
+  "title": "Brainstorm",
+  "description": "People, trust scores and your own account on nostr, ranked through your web of trust.",
+  "version": "1.0.0",
+  "websiteUrl": "https://brainstorm.world/developers/mcp",
+  "repository": { "url": "https://github.com/NosFabrica/brainstorm_server", "source": "github" },
+  "icons": [
+    { "src": "https://brainstorm.world/favicon-192.png", "mimeType": "image/png", "sizes": ["192x192"] },
+    { "src": "https://brainstorm.world/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }
+  ],
+  "remotes": [{ "type": "streamable-http", "url": "https://brainstorm.world/mcp" }]
+}

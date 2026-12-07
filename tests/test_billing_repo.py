@@ -78,6 +78,7 @@ def test_every_query_builds_against_the_real_models(monkeypatch):
     sample = {
         "db": AsyncMock(),
         "pubkey": PUBKEY,
+        "pubkeys": [PUBKEY],
         "event": "subscription.activated",
         "event_id": 1,
         "delivery_timestamp": 1700000000,
@@ -387,6 +388,29 @@ def test_attributing_reaches_every_open_delivery_of_the_subscription(monkeypatch
 
     assert "'externalRef'" not in where
     assert "processed_at IS NULL" in where
+
+
+def test_writing_off_named_deliveries_reaches_only_the_ones_that_failed(monkeypatch):
+    """The other door of a write-off: deliveries that named a subscriber and did
+    not apply. A sibling that named nobody belongs to the signup's own dismiss,
+    and one not yet tried is still the replay pass's to judge."""
+    from app.repos import flash_webhook_event_repo
+
+    statement = _built(
+        monkeypatch,
+        flash_webhook_event_repo,
+        flash_webhook_event_repo.settle_unapplied_named_events_on_db,
+        subscription_id="7d3b",
+        now=NOW,
+        resolution="dismissed",
+        resolved_by=PUBKEY,
+    )
+    where = _sql(statement).partition("WHERE")[2]
+
+    assert "subscription_id = '7d3b'" in where
+    assert "processed_at IS NULL" in where
+    assert "process_error IS NOT NULL" in where
+    assert "NOT (" in where and "'externalRef'" in where
 
 
 def test_only_the_events_that_were_waiting_on_this_plan_are_freed(monkeypatch):

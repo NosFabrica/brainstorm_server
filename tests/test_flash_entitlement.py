@@ -18,11 +18,13 @@ import pytest
 from fastapi import HTTPException
 
 from app.core.flash import FlashPricing, FlashSubscription, FlashUnavailable
+from app.services import billing_service
 from app.services.billing_service import (
     EntitlementOutcome,
     EntitlementReason,
     apply_entitlement,
 )
+from tests.billing_seams import patch_seams
 
 PUBKEY = "a" * 64
 PAID_SCHEDULING_ID = 7
@@ -89,19 +91,22 @@ def billing(monkeypatch):
         set_scheduling=AsyncMock(),
         upsert=AsyncMock(),
     )
-    for name, mock in (
-        ("brainstorm_nsec_exists_by_pubkey_on_db", seams.user_exists),
-        ("fetch_subscription", seams.fetch),
-        ("get_billing_plan_on_db", seams.plan),
-        ("is_billing_blocked_on_db", seams.blocked),
-        ("get_scheduling_source_on_db", seams.source),
-        ("get_scheduling_on_db", seams.policy),
-        ("get_user_subscription_on_db", seams.existing),
-        ("lock_user_for_update_on_db", seams.lock),
-        ("set_scheduling_for_pubkey_on_db", seams.set_scheduling),
-        ("upsert_user_subscription_on_db", seams.upsert),
-    ):
-        monkeypatch.setattr(f"app.services.billing_service.{name}", mock)
+    patch_seams(
+        monkeypatch,
+        billing_service,
+    (
+            ("brainstorm_nsec_exists_by_pubkey_on_db", seams.user_exists),
+            ("fetch_subscription", seams.fetch),
+            ("get_billing_plan_on_db", seams.plan),
+            ("is_billing_blocked_on_db", seams.blocked),
+            ("get_scheduling_source_on_db", seams.source),
+            ("get_scheduling_on_db", seams.policy),
+            ("get_user_subscription_on_db", seams.existing),
+            ("lock_user_for_update_on_db", seams.lock),
+            ("set_scheduling_for_pubkey_on_db", seams.set_scheduling),
+            ("upsert_user_subscription_on_db", seams.upsert),
+        ),
+    )
     return seams
 
 
@@ -549,13 +554,16 @@ def new_plan(monkeypatch):
     )
     seams.db.commit.side_effect = lambda: calls.append("commit")
     seams.reset.side_effect = lambda *a, **k: calls.append("reset") or 2
-    for name, mock in (
-        ("scheduling_exists_on_db", seams.exists),
-        ("insert_billing_plan_on_db", seams.insert),
-        ("reset_events_awaiting_plan_on_db", seams.reset),
-        ("get_billing_plan_on_db", seams.by_flash_ids),
-    ):
-        monkeypatch.setattr(f"app.services.billing_service.{name}", mock)
+    patch_seams(
+        monkeypatch,
+        billing_service,
+    (
+            ("scheduling_exists_on_db", seams.exists),
+            ("insert_billing_plan_on_db", seams.insert),
+            ("reset_events_awaiting_plan_on_db", seams.reset),
+            ("get_billing_plan_on_db", seams.by_flash_ids),
+        ),
+    )
     return seams
 
 
@@ -616,12 +624,15 @@ def edit_plan(new_plan, monkeypatch):
     new_plan.current = AsyncMock(return_value=_plan())
     new_plan.update = AsyncMock(return_value=_plan())
     new_plan.subscribers = AsyncMock(return_value=0)
-    for name, mock in (
-        ("get_billing_plan_by_id_on_db", new_plan.current),
-        ("update_billing_plan_on_db", new_plan.update),
-        ("count_subscriptions_for_plan_on_db", new_plan.subscribers),
-    ):
-        monkeypatch.setattr(f"app.services.billing_service.{name}", mock)
+    patch_seams(
+        monkeypatch,
+        billing_service,
+    (
+            ("get_billing_plan_by_id_on_db", new_plan.current),
+            ("update_billing_plan_on_db", new_plan.update),
+            ("count_subscriptions_for_plan_on_db", new_plan.subscribers),
+        ),
+    )
     return new_plan
 
 

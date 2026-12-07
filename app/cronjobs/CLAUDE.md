@@ -116,3 +116,11 @@ an error, incomplete, or read no relay, 10 minutes after it ran. Every minute.
   replicas running the same one would double the relay traffic for nothing.
 - A zeroing that keeps failing is re-run every 10 minutes, with its error on the row for the admin.
 
+
+### `mcp_oauth_sweep.py`
+
+Every 6 hours, deletes MCP grants that ended or whose refresh token lapsed over 30 days ago, then registrations
+(`mcp_client`) older than a day that no grant names, in that order, so a registration whose last grant goes is
+removed in the same sweep (`services/mcp_oauth_service.sweep`). Returns at once, logged, when `MCP_ENABLED` is off.
+
+- **Safe to run on N replicas** — two idempotent deletes; no lock.

@@ -109,6 +109,10 @@ file. Briefly:
 | `a7c2e9f1d4b3_add_force_full_neo4j.py` | `brainstorm_request.force_full_neo4j` — per-run forced Neo4j write + stale-score cleanup; `brainstorm_nsec.last_neo4j_cleanup_at` — time-based cleanup clock |
 | `d8f2a1c4e6b9_add_passkey_vault.py` | `passkey_vault` — passkey-sealed key copies, one row per credential (see `docs/adr/0005-passkey-vault.md`) |
 | `c5f1d7a9e2b4_add_treasure_map_on.py` | `brainstorm_nsec.treasure_map_on` — the Assistant's Treasure Map choice, default false |
+| `e4b7c2a9d1f6_add_mcp_oauth.py` | `mcp_client`, `mcp_grant` — the Brainstorm MCP's OAuth clients and grants (ADR public-mcp/0001); two new tables, nothing existing touched |
+| `b3f8d2e6a1c4_mcp_grant_connected_apps.py` | `mcp_grant.client_uri`, `redirect_uri` (not null; earlier grants get their registration's first callback, or their metadata document's URL), `refresh_rotated_at`, `superseded_refresh_hash` — Connected apps and the refresh grace (ADR public-mcp/0001 D14, D15) |
+| `c7a1e5f3b902_mcp_grant_refresh_siblings.py` | `mcp_grant.sibling_refresh_hash` (indexed) and `retired_refresh_hashes` (varchar(64)[], GIN); `superseded_refresh_hash` carried into the array and dropped — the revised refresh grace (ADR public-mcp/0001 D15, round 3) |
+| `d2c4f6a8b1e3_mcp_retired_token_times_and_client_age_index.py` | `mcp_grant.retired_refresh_times` (timestamp[]; existing retired tokens dated at `refresh_rotated_at`) and `ix_mcp_client_created_at` — retired tokens age out, the registration cap's range scan (ADR public-mcp/0001 D15, D18; the audit) |
 
 **Orphaned columns (intentional):** `brainstorm_request.force_full_vespa` and
 `brainstorm_nsec.is_observer_search_available` stay in the database but are no longer mapped or used

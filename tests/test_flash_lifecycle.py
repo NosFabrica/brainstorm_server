@@ -21,8 +21,10 @@ from app.core.flash import (
     parse_flash_timestamp,
 )
 from app.db_models import SchedulingSource
+from app.services import billing_sync_service
 from app.services.billing_service import EntitlementDecision, decide_entitlement
 from app.services.billing_sync_service import revoke_lapsed_entitlements
+from tests.billing_seams import patch_seams
 
 NOW = datetime(2026, 8, 25, 12, 0, 0)
 LATER = NOW + timedelta(days=5)
@@ -227,14 +229,21 @@ def sweep(monkeypatch):
         source=AsyncMock(return_value=SchedulingSource.BILLING.value),
         set_scheduling=AsyncMock(),
         clear=AsyncMock(),
+        lock=AsyncMock(return_value=True),
+        user_exists=AsyncMock(return_value=True),
     )
-    for name, mock in (
-        ("select_entitlement_candidates_on_db", seams.candidates),
-        ("get_scheduling_source_on_db", seams.source),
-        ("set_scheduling_for_pubkey_on_db", seams.set_scheduling),
-        ("clear_granted_scheduling_on_db", seams.clear),
-    ):
-        monkeypatch.setattr(f"app.services.billing_sync_service.{name}", mock)
+    patch_seams(
+        monkeypatch,
+        billing_sync_service,
+    (
+            ("select_entitlement_candidates_on_db", seams.candidates),
+            ("get_scheduling_source_on_db", seams.source),
+            ("set_scheduling_for_pubkey_on_db", seams.set_scheduling),
+            ("clear_granted_scheduling_on_db", seams.clear),
+            ("lock_user_for_update_on_db", seams.lock),
+            ("brainstorm_nsec_exists_by_pubkey_on_db", seams.user_exists),
+        ),
+    )
     return seams
 
 
@@ -274,6 +283,46 @@ def test_revocation_leaves_them_indistinguishable_from_a_user_who_never_paid(swe
 def test_an_admin_grant_survives_the_sweep(sweep):
     sweep.candidates.return_value = [_lapsed_row()]
     sweep.source.return_value = SchedulingSource.ADMIN.value
+
+    revoked = asyncio.run(revoke_lapsed_entitlements(sweep.db, now=NOW))
+
+    assert revoked == 0
+    sweep.set_scheduling.assert_not_awaited()
+
+
+def test_the_sweep_leaves_a_subscriber_being_reconciled_to_the_next_cycle(sweep):
+    sweep.candidates.return_value = [_lapsed_row()]
+    sweep.lock.return_value = False
+
+    revoked = asyncio.run(revoke_lapsed_entitlements(sweep.db, now=NOW))
+
+    assert revoked == 0
+    assert sweep.lock.await_args.kwargs == {"skip_locked": True}
+    sweep.set_scheduling.assert_not_awaited()
+
+
+def test_a_subscription_whose_user_is_gone_is_still_revoked(sweep):
+    """Nobody to lock is not the same as somebody else holding them."""
+    sweep.candidates.return_value = [_lapsed_row()]
+    sweep.lock.return_value = False
+    sweep.user_exists.return_value = False
+
+    revoked = asyncio.run(revoke_lapsed_entitlements(sweep.db, now=NOW))
+
+    assert revoked == 1
+    sweep.clear.assert_awaited_once()
+
+
+def test_a_renewal_that_lands_before_the_sweep_holds_the_row_is_kept(sweep):
+    row = _lapsed_row()
+    sweep.candidates.return_value = [row]
+
+    async def renewed_meanwhile(refreshed):
+        refreshed.flash_status = "active"
+        refreshed.cancel_effective_date = None
+        refreshed.current_period_end = LATER
+
+    sweep.db.refresh.side_effect = renewed_meanwhile
 
     revoked = asyncio.run(revoke_lapsed_entitlements(sweep.db, now=NOW))
 

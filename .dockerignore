@@ -5,3 +5,6 @@ __pycache__
 .venv/
 .venv/**
 test_*.py
+# The MCP SDK interop check is dev tooling (Node), never part of the image.
+scripts/mcp_sdk_check/
+node_modules/

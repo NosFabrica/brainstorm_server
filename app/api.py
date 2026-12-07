@@ -23,6 +23,7 @@ from app.cronjobs.fail_stale_ongoing_brainstorm_requests import (
     fail_stale_ongoing_brainstorm_requests_cronjob,
 )
 from app.cronjobs.graph_snapshot_refresh import graph_snapshot_refresh_cronjob
+from app.cronjobs.mcp_oauth_sweep import mcp_oauth_sweep_cronjob
 from app.cronjobs.periodic_graperank_trigger import periodic_graperank_trigger_cronjob
 from app.cronjobs.retry_compromised_zeroing import retry_compromised_zeroing_cronjob
 from app.cronjobs.scheduler import scheduler_cronjob
@@ -56,9 +57,14 @@ from app.services.nip05_service import backfill_assistant_identities
 from app.services.nsec_encryption_service import bootstrap_keys
 from app.services.support_notifier import drain_notifications
 from app.utils.auth.auth_util import warn_if_session_secret_short
+from app.utils.auth.mcp_keys import LEGACY_SIGNING_KEY_WARNING, is_legacy_pem
 from app.utils.constants import DEPLOY_ENVIRONMENT_LOCAL
+from app.utils.log_redaction import install_access_log_redaction, redact_path
 
 logger = loggr.get_logger(__name__)
+# The consent request id and OAuth secrets in a URL stay out of uvicorn's access
+# log as out of `log_requests` below (ADR public-mcp/0001 D16).
+install_access_log_redaction()
 
 # How long a stopping server waits for a result it has already taken. Keep it
 # below the deployment's termination grace period.
@@ -93,6 +99,10 @@ async def lifespan(app: FastAPI):
     if rotation:
         logger.warning(rotation)
     warn_if_session_secret_short(settings.auth_secret_key)
+    if settings.mcp_enabled:
+        logger.info(f"Brainstorm MCP enabled at {settings.mcp_public_url}/mcp")
+        if is_legacy_pem(settings.mcp_signing_key):
+            logger.warning(LEGACY_SIGNING_KEY_WARNING)
 
     await bootstrap_keys()
     await backfill_assistant_identities()
@@ -150,6 +160,7 @@ async def lifespan(app: FastAPI):
         "support diagnostics cronjob", expire_support_diagnostics_cronjob()
     )
     background.start("compromised retry cronjob", retry_compromised_zeroing_cronjob())
+    background.start("MCP OAuth sweep cronjob", mcp_oauth_sweep_cronjob())
     user_id_check_task = background.start(
         "user id check cronjob", user_id_check_cronjob()
     )
@@ -204,8 +215,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # ORE-00: browser clients must be able to read the Open Ranking error /
-    # retry headers cross-origin.
-    expose_headers=["X-Reason", "Retry-After"],
+    # retry headers cross-origin. The MCP's: a browser-based MCP client reads
+    # the sign-in challenge and the negotiated version (ADR public-mcp/0001).
+    expose_headers=[
+        "X-Reason",
+        "Retry-After",
+        "WWW-Authenticate",
+        "Mcp-Protocol-Version",
+        # The MCP server card's validator (ADR public-mcp/0001 D23).
+        "ETag",
+    ],
 )
 
 # Open Ranking error shape ({"error": ...} + X-Reason, PovComputing -> 202).
@@ -216,7 +235,7 @@ install_ore_error_handlers(app)
 @app.middleware(middleware_type="http")
 async def log_requests(request: Request, call_next):
     idem = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    logger.info(f"rid={idem} start request path={request.url.path}")
+    logger.info(f"rid={idem} start request path={redact_path(request.url.path)}")
     start_time = time.time()
 
     response = await call_next(request)

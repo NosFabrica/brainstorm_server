@@ -272,3 +272,50 @@ def test_nip98_forged_from_a_real_signature_is_rejected(api, monkeypatch):
     r = api.get("/whoami", headers={"Authorization": f"Nostr {encoded}"})
 
     assert r.status_code == 401
+
+
+# --- the Brainstorm MCP (ADR public-mcp/0001 D4, D5; story public-mcp/1, H) -------
+
+
+def test_an_admin_revocation_also_ends_the_users_mcp_grants(api, admins, monkeypatch):
+    """The admin route calls revoke_sessions, so it now signs the person's
+    connected apps out too (ADR public-mcp/0001 Blast radius)."""
+    ended = AsyncMock(return_value=1)
+    monkeypatch.setattr(session_service, "end_mcp_grants_for_pubkey_on_db", ended)
+
+    r = api.post(f"/admin/users/{USER}/sessions/revoke", headers=_auth(_token(ADMIN)))
+
+    assert r.status_code == 204
+    assert ended.await_args.args[1:3] == (USER, "sessions_revoked")
+
+
+def _at_jwt_session_lookalike(typ: str | None) -> str:
+    """A session token's own claims, HS256 under AUTH_SECRET_KEY, no `aud`, and
+    the RFC 9068 header: only the `typ` refusal stands between it and a session
+    (PyJWT's audience default refuses only tokens that carry `aud`)."""
+    claims = jwt.decode(
+        _token(), settings.auth_secret_key, algorithms=[settings.auth_algorithm]
+    )
+    assert "aud" not in claims
+    headers = {"typ": typ} if typ else None
+    return jwt.encode(
+        claims, settings.auth_secret_key, settings.auth_algorithm, headers=headers
+    )
+
+
+@pytest.mark.parametrize("typ", ["at+jwt", "AT+JWT", "application/at+jwt"])
+def test_an_hs256_at_jwt_without_aud_is_never_a_session(api, typ):
+    from app.utils.auth.auth_util import decrypt_jwt_token
+
+    token = _at_jwt_session_lookalike(typ)
+    assert decrypt_jwt_token(token) is None
+    assert _whoami(api, token) == 401
+
+
+def test_the_same_token_without_the_at_jwt_header_is_a_session(api):
+    """The control: what the test above refuses is the header, nothing else."""
+    from app.utils.auth.auth_util import decrypt_jwt_token
+
+    token = _at_jwt_session_lookalike(None)
+    assert decrypt_jwt_token(token) is not None
+    assert _whoami(api, token) == 200

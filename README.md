@@ -55,7 +55,7 @@ poetry run pytest -m "not integration"
 ```
 
 > Note: `tests/conftest.py` reads `.env` itself, and a value already in `.env`
-> or the environment wins over its dummies. Three things in `env.example` matter:
+> or the environment wins over its dummies. Four things in `env.example` matter:
 >
 > - The fast suite expects `PUBLIC_BASE_URL`'s host to be `localhost`: the Open
 >   Ranking tests that sign an NWT use that audience, and any other host fails
@@ -68,6 +68,10 @@ poetry run pytest -m "not integration"
 >   `.env`. `env.example`'s values (billing off, both keys empty) fail the
 >   billing and Flash tests. Left out, the tests get conftest's dummies, and a
 >   server started from the same `.env` keeps billing off, its default.
+>
+> - Leave `MCP_ENABLED` out of `.env` too (`env.example` has it commented). The
+>   fast suite turns the MCP on with a throwaway signing key; `MCP_ENABLED=false`
+>   in `.env` would win and unmount `/mcp` and `/oauth/*` under its tests.
 >
 > And don't source a deployment's `.env` into the shell that runs the tests.
 
@@ -112,6 +116,29 @@ The tests empty the tagging tables of the database that `DB_URL` names.
 user, `postgres`, not the stack server's `brainstorm-database`. A server run on
 the host from the same `.env` uses it too.
 
+87 tests (User ids and the Scorecard database) skip unless `SCORECARD_DB_URL`
+names a second, migrated database; the nine in
+`test_backfill_user_ids_integration.py` and
+`test_user_ids_at_ingest_integration.py` also need `USER_IDS_ENABLED=true`, and
+the five backfill ones skip unless the graph is empty. Counted on 2026-12-03
+(180 passed, 87 skipped without it; 267 passed with it): `pytest -m integration
+-rs` lists every skip and its reason.
+To run them too, without putting either in `.env`:
+
+```bash
+docker exec <postgres container> psql -U postgres -c 'CREATE DATABASE scorecard'
+export SCORECARD_DB_URL=postgresql+asyncpg://postgres:postgrespw@localhost:5432/scorecard
+poetry run alembic -n scorecard upgrade head
+USER_IDS_ENABLED=true poetry run pytest -m integration
+```
+
+Without the one-click checkout, plain containers do: `postgres:16` (user
+`postgres`, password `postgrespw`) on 5432, `redis:7` on 6379, `neo4j:5`
+(`NEO4J_AUTH=neo4j/password`) with bolt published on 7688, and
+`ghcr.io/hoytech/strfry` on 7778 with the one-click repo's `strfry.conf`. Where
+the container may not raise its open-files limit, strfry exits ("Unable to set
+NOFILES limit"): add `nofiles = 0` to that file's `relay` block.
+
 Everything together (the same `.env`, the stack up and the migration run):
 
 ```bash
@@ -154,6 +181,37 @@ Requests must include a valid auth token (JWT) and the token's pubkey must be in
 ### Available admin routes
 
 - `GET /admin/brainstormPubkey/{nostr_pubkey}` — trigger a GrapeRank calculation for any pubkey
+
+## The Assistant runner reads this database
+
+The Brainstorm Assistants' scheduled tasks (NIP-FB) run outside this server:
+[`NosFabrica/assistant-runner`](https://github.com/NosFabrica/assistant-runner) wakes a
+task's service (the Observer's is in `NosFabrica/the-nostr-observer`), and both decrypt
+and sign as the owner's Assistant themselves. This server is never called during a run.
+What they share with it:
+
+- **`brainstorm_nsec`**, read the way `app/repos/brainstorm_nsec.py` reads it: `pubkey`,
+  `assistant_pubkey`, `encrypted_nsec` (decrypted with the key file; a value already
+  starting `nsec1` is used as it is) and, only when that is null or empty, `nsec`
+  (`_plaintext_nsec`). Each has its own database role, granted those four columns and nothing
+  else of the table; the Observer service's role also owns its own `observer` schema:
+  ```sql
+  CREATE ROLE assistant_runner LOGIN PASSWORD '…';
+  GRANT SELECT (pubkey, assistant_pubkey, encrypted_nsec, nsec) ON brainstorm_nsec TO assistant_runner;
+
+  CREATE ROLE observer_service LOGIN PASSWORD '…';
+  GRANT SELECT (pubkey, assistant_pubkey, encrypted_nsec, nsec) ON brainstorm_nsec TO observer_service;
+  CREATE SCHEMA IF NOT EXISTS observer AUTHORIZATION observer_service;
+  ```
+  The roles and the grants are ops', not a migration's. The `observer` schema is the
+  Observer service's; this server never reads or writes it. The runner writes nothing.
+- **The Fernet key file** (`/run/secrets/nsec_encryption_keys`): this server writes and
+  rotates it; they mount it read-only and re-read it when it changes. It must be on a
+  volume all three can read.
+
+**Those four columns are a contract.** A migration that renames or drops one, or changes
+what they hold (for example moving keys elsewhere, or dropping `nsec` once every row is
+encrypted), breaks the runner and the Observer service: change them together.
 
 ## GrapeRank request rate limiting
 

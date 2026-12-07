@@ -163,3 +163,5 @@ cython_debug/
 
 
 settings.json
+# The MCP SDK interop check (scripts/mcp_sdk_check) installs its own packages.
+node_modules

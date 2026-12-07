@@ -66,3 +66,28 @@ I/O; rebased onto `main` once #110 merges.
 drafted. Gate-command deviation approved: `poe check_all` with integration tests deselected
 (no local Neo4j/Postgres/Redis/strfry on the building machine), with parity evidence for the
 143 integration tests.
+
+---
+
+## 2026-12-03 — The Brainstorm MCP and its OAuth 2.1 sign-in
+
+**Raw request (operator, in the session that planned the public MCPs):** "Let's develop it all the way. Let's make
+sure this is a first class feature."
+
+**Source spec:** [`epics/public-mcp.md`](../epics/public-mcp.md) and the cross-repo contract of 2026-12-03 (the
+Brainstorm MCP + OAuth section), agreed with the operator in that session; Brainstorm-UI's `/connect` and
+brainstorm-k8s' `mcp` host were built against it in parallel.
+
+**Classification:** Feature (new behavior). Light profile; Gate A found irreversibility triggers (an auth default, a
+schema and migration, a cross-repo contract, response headers, request routing, a wire format), so an ADR is owed
+and the story runs the **Standard** phases.
+
+**Story:** `stories/public-mcp/1-brainstorm-mcp.md`. **ADR:** `decisions/public-mcp/0001-brainstorm-mcp-and-oauth.md`.
+
+**Epic:** `public-mcp` (existing; this story is its steps 4 and 6).
+
+**Gate A (2026-12-03, operator):** scope (the contract's Brainstorm MCP + OAuth section), approach (an in-process
+OAuth 2.1 authorization server, consent at Brainstorm-UI, a hand-written JSON-RPC router over the existing services)
+and the ADR classification approved together. Gate-command deviation, as for the dictionary story: `poe check_all`
+with integration tests deselected; this story's own integration tests were run against a local PostgreSQL 16 and
+Redis.

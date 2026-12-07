@@ -7,7 +7,6 @@ converge), and uncertainty never costs a user their tier — an unreachable Flas
 an unrecognised status or an unmapped plan all leave the policy alone.
 """
 
-import enum
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Awaitable, Callable, cast
@@ -31,7 +30,7 @@ from app.core.flash import (
     set_subscription_status,
 )
 from app.core.loggr import loggr
-from app.db_models import BillingPlan, SchedulingSource
+from app.db_models import BillingPlan
 from app.repos.billing_plan_repo import (
     get_billing_plan_by_id_on_db,
     get_billing_plan_on_db,
@@ -39,26 +38,25 @@ from app.repos.billing_plan_repo import (
     select_billing_plans_on_db,
     update_billing_plan_on_db,
 )
-from app.repos.brainstorm_nsec import (
-    brainstorm_nsec_exists_by_pubkey_on_db,
-    get_scheduling_source_on_db,
-    is_billing_blocked_on_db,
-    set_billing_blocked_on_db,
-    set_scheduling_for_pubkey_on_db,
-)
+from app.repos.brainstorm_nsec import brainstorm_nsec_exists_by_pubkey_on_db
 from app.repos.flash_webhook_event_repo import (
     reset_events_awaiting_plan_on_db,
+    settle_unapplied_named_events_on_db,
     settle_unresolved_events_on_db,
 )
 from app.repos.scheduling_repo import get_scheduling_on_db, scheduling_exists_on_db
 from app.repos.user_subscription_repo import (
-    clear_granted_scheduling_on_db,
     count_subscriptions_for_plan_on_db,
     get_user_subscription_by_flash_id_on_db,
     get_user_subscription_on_db,
-    lock_user_for_update_on_db,
     update_flash_status_on_db,
     upsert_user_subscription_on_db,
+)
+from app.services import entitlement_service
+from app.services.entitlement_service import (
+    EntitlementDecision,
+    EntitlementReason,
+    UserLock,
 )
 from app.utils.datetimes import utc_now
 
@@ -66,33 +64,6 @@ logger = loggr.get_logger(__name__)
 
 # The status allow-lists live in `core/flash.py` and are imported above; the
 # decision table below is the only reader that turns them into an action.
-
-
-class EntitlementDecision(enum.Enum):
-    """What a status says to do with the user's policy."""
-
-    GRANT = "grant"
-    HOLD = "hold"
-    REVOKE = "revoke"
-
-
-class EntitlementReason(enum.Enum):
-    GRANTED = "granted"
-    REVOKED = "revoked"
-    HELD = "held"
-    BLOCKED = "blocked"
-    ADMIN_OVERRIDE = "admin_override"
-    NO_REFERENCE = "no_reference"
-    UNKNOWN_USER = "unknown_user"
-    UNKNOWN_PLAN = "unknown_plan"
-    UNKNOWN_SUBSCRIPTION = "unknown_subscription"
-    REFERENCE_MISMATCH = "reference_mismatch"
-    BUSY = "busy"
-    # Decided by an admin, never returned by `apply_entitlement`: a signup that
-    # named nobody, attached by hand to the person who made it, or written off
-    # as not a customer.
-    ATTRIBUTED = "attributed"
-    DISMISSED = "dismissed"
 
 
 # Outcomes that actually decided something. Anything else leaves the event
@@ -115,90 +86,6 @@ SETTLED_REASONS = frozenset(
 class EntitlementOutcome:
     applied: bool
     reason: EntitlementReason
-
-
-@dataclass(frozen=True)
-class Resolution:
-    """Everything decided, before anything is written.
-
-    Pulling the truth table out of the write path is the point: which of
-    (decision, blocked, admin_held) produces which effect is one readable
-    function rather than a sequence of interleaved conditionals.
-    """
-
-    write_policy: bool
-    scheduling_id: int | None
-    source: str | None
-    granted_scheduling_id: int | None
-    reason: EntitlementReason
-
-
-def resolve_entitlement(
-    decision: EntitlementDecision,
-    *,
-    blocked: bool,
-    admin_held: bool,
-    plan_scheduling_id: int,
-    existing_granted: int | None,
-) -> Resolution:
-    """The whole truth table, in one place. Pure."""
-    if decision is EntitlementDecision.GRANT:
-        if blocked:
-            return Resolution(
-                write_policy=False,
-                scheduling_id=None,
-                source=None,
-                granted_scheduling_id=existing_granted,
-                reason=EntitlementReason.BLOCKED,
-            )
-        # Billing never erases an admin grant: the user gets what they are
-        # paying for, and the comp's protection from a later lapse survives it.
-        # Overwriting the source here would let the next `expired` revoke them.
-        source = (
-            SchedulingSource.ADMIN.value
-            if admin_held
-            else SchedulingSource.BILLING.value
-        )
-        return Resolution(
-            write_policy=True,
-            scheduling_id=plan_scheduling_id,
-            source=source,
-            granted_scheduling_id=plan_scheduling_id,
-            reason=EntitlementReason.GRANTED,
-        )
-
-    if decision is EntitlementDecision.REVOKE:
-        if admin_held:
-            return Resolution(
-                write_policy=False,
-                scheduling_id=None,
-                source=None,
-                granted_scheduling_id=existing_granted,
-                reason=EntitlementReason.ADMIN_OVERRIDE,
-            )
-        # Back to the default policy and out of billing's hands — the same state
-        # as a user who never subscribed.
-        return Resolution(
-            write_policy=True,
-            scheduling_id=None,
-            source=SchedulingSource.DEFAULT.value,
-            granted_scheduling_id=None,
-            reason=EntitlementReason.REVOKED,
-        )
-
-    # HOLD carries the previous grant forward: the policy is untouched, so the
-    # record of what they hold must be too.
-    return Resolution(
-        write_policy=False,
-        scheduling_id=None,
-        source=None,
-        granted_scheduling_id=existing_granted,
-        reason=EntitlementReason.HELD,
-    )
-
-
-def is_admin_held(source: str) -> bool:
-    return source == SchedulingSource.ADMIN.value
 
 
 def decide_entitlement(
@@ -319,9 +206,10 @@ async def apply_entitlement(
     # read *earlier* writes last, so the older view of the subscription wins.
     # Holding the lock across the HTTP call costs a row lock for one round trip,
     # which at this volume is nothing against getting the ordering wrong.
-    if not await lock_user_for_update_on_db(
-        db, external_ref, skip_locked=yield_if_busy
-    ):
+    held = await entitlement_service.lock_user(
+        db, external_ref, yield_if_busy=yield_if_busy
+    )
+    if held is not UserLock.HELD:
         # Only background work asks to yield. A live webhook waits, because it
         # has ten seconds to answer and nothing else to do meanwhile.
         logger.info("%s is being reconciled elsewhere; leaving it", external_ref)
@@ -430,6 +318,12 @@ async def apply_entitlement(
     )
 
 
+async def stored_flash_subscription_id(db: AsyncDBSession, pubkey: str) -> str | None:
+    """The Flash id on the subscriber's own row: the handle when Flash has no ref."""
+    stored = await get_user_subscription_on_db(db, pubkey)
+    return stored.flash_subscription_id if stored is not None else None
+
+
 def _names_another_subscription(existing, subscription: FlashSubscription) -> bool:
     return bool(
         subscription.ref
@@ -448,7 +342,9 @@ async def _grant_and_record(
     *,
     existing,
 ) -> EntitlementOutcome:
-    resolution = resolve_entitlement(
+    resolution = await entitlement_service.apply_decision(
+        db,
+        pubkey,
         decide_entitlement(
             subscription.status,
             cancel_effective_date=subscription.cancel_effective_date,
@@ -456,18 +352,11 @@ async def _grant_and_record(
             now=now,
             policy=subscription.policy,
         ),
-        blocked=await is_billing_blocked_on_db(db, pubkey),
-        admin_held=is_admin_held(await get_scheduling_source_on_db(db, pubkey)),
         plan_scheduling_id=plan.scheduling_id,
         existing_granted=existing.granted_scheduling_id if existing else None,
     )
-
-    if resolution.write_policy and resolution.source is not None:
-        if resolution.reason is EntitlementReason.GRANTED:
-            await _warn_if_policy_is_inert(db, pubkey, plan.scheduling_id)
-        await set_scheduling_for_pubkey_on_db(
-            db, pubkey, resolution.scheduling_id, source=resolution.source
-        )
+    if resolution.reason is EntitlementReason.GRANTED:
+        await _warn_if_policy_is_inert(db, pubkey, plan.scheduling_id)
 
     await upsert_user_subscription_on_db(
         db,
@@ -637,19 +526,7 @@ async def set_billing_block(
     if not await brainstorm_nsec_exists_by_pubkey_on_db(db, pubkey):
         return BlockOutcome(found=False, blocked=False, revoked=False)
 
-    await lock_user_for_update_on_db(db, pubkey)
-    await set_billing_blocked_on_db(db, pubkey, blocked)
-
-    revoked = False
-    if blocked:
-        source = await get_scheduling_source_on_db(db, pubkey)
-        if source == SchedulingSource.BILLING.value:
-            await set_scheduling_for_pubkey_on_db(
-                db, pubkey, None, source=SchedulingSource.DEFAULT.value
-            )
-            await clear_granted_scheduling_on_db(db, pubkey)
-            revoked = True
-
+    revoked = await entitlement_service.set_blocked(db, pubkey, blocked)
     await db.commit()
     logger.info("%s billing_blocked set to %s (revoked=%s)", pubkey, blocked, revoked)
     return BlockOutcome(found=True, blocked=blocked, revoked=revoked)
@@ -971,6 +848,46 @@ async def dismiss_unresolved_subscription(
     )
 
 
+async def dismiss_unmapped_deliveries(
+    db: AsyncDBSession, *, subscription_id: str, acting_pubkey: str
+) -> ResolutionOutcome:
+    """Write off a subscription's deliveries that named a subscriber and could
+    not be applied here. Grants nothing and asks Flash nothing.
+
+    For what will never be ours to apply: a plan this deployment must not map,
+    or a subscriber it does not have. A real customer on a plan that only lacks
+    its mapping needs the mapping, which this does not create. A later delivery
+    of the same subscription is judged afresh.
+    """
+    settled = await settle_unapplied_named_events_on_db(
+        db,
+        subscription_id=subscription_id,
+        now=utc_now(),
+        resolution=EntitlementReason.DISMISSED.value,
+        resolved_by=acting_pubkey,
+    )
+    if not settled:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No open delivery of this subscription names a subscriber.",
+        )
+    await db.commit()
+    logger.info(
+        "%s wrote off %s delivery(ies) of Flash subscription %s",
+        acting_pubkey,
+        settled,
+        subscription_id,
+    )
+    return ResolutionOutcome(
+        subscription_id=subscription_id,
+        resolution=EntitlementReason.DISMISSED,
+        pubkey=None,
+        applied=False,
+        events_settled=settled,
+    )
+
+
 # What a payload unambiguously implies when Flash cannot be asked. Only the
 # endings: `activated`/`renewed` are excluded on purpose — their payloads omit
 # the period boundaries, which are the whole reason for re-fetching.
@@ -993,27 +910,15 @@ async def apply_payload_fallback(
     status = _FALLBACK_STATUS.get(event)
     if status is None or not external_ref:
         return False
-    if not await lock_user_for_update_on_db(db, external_ref, skip_locked=True):
+    held = await entitlement_service.lock_user(db, external_ref, yield_if_busy=True)
+    if held is not UserLock.HELD:
         return False
     existing = await get_user_subscription_on_db(db, external_ref)
     if existing is None:
         return False
 
     if status == "expired":
-        resolution = resolve_entitlement(
-            EntitlementDecision.REVOKE,
-            blocked=False,
-            admin_held=is_admin_held(
-                await get_scheduling_source_on_db(db, external_ref)
-            ),
-            plan_scheduling_id=existing.granted_scheduling_id or 0,
-            existing_granted=existing.granted_scheduling_id,
-        )
-        if resolution.write_policy and resolution.source is not None:
-            await set_scheduling_for_pubkey_on_db(
-                db, external_ref, resolution.scheduling_id, source=resolution.source
-            )
-            await clear_granted_scheduling_on_db(db, external_ref)
+        await entitlement_service.revoke_billing_grant(db, external_ref)
 
     # A fallback `canceled` sets the date, per the PRD: with no effective date
     # of its own, the paid-through boundary is when the entitlement ends.
