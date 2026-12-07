@@ -24,8 +24,6 @@ async def check_user_ids() -> int:
 async def user_id_check_cronjob():
     """A node without a `user_id` is invisible to Scorecard reads, and Neo4j
     Community cannot require the property, so count them on a schedule."""
-    if not settings.user_ids_enabled:
-        return
     logger.info("User id check cronjob started!")
     while True:
         try:

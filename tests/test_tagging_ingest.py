@@ -166,11 +166,8 @@ def test_unparseable_polarity_defaults_to_applied():
 def test_ev_kinds_still_only_graph_kinds():
     """`ev_kinds` must NOT gain kind 39999 — ADR trusted-lists/0001 D10.
 
-    `backfill_redis_relationships._is_graph_db_populated` iterates this list and
-    gates the one-time Redis relationship backfill on EVERY listed kind having a
-    completed transfer row. Adding a kind here silently disables that backfill
-    until the new kind's transfer finishes. Taggings sync via
-    `tagging_ev_kinds` precisely so this list keeps its meaning.
+    The list is the kinds the follow/mute/report graph is built from. Taggings
+    sync via `tagging_ev_kinds` so it keeps that meaning.
 
     This sentinel passes before the feature exists, by design.
     """

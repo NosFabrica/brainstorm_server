@@ -79,12 +79,10 @@ def build_desired_reported_by(
 
 @dataclass(frozen=True)
 class ReportedByDiff:
-    """Member-level reconcile for the `reported_by:` sets. Never a whole-key
-    delete — only SADD/SREM of individual reporters, so it is safe to apply live
-    (a concurrent ingest SADD is not clobbered)."""
+    """Who reports whom, desired against current, per target."""
 
-    to_add: dict[str, set[str]]  # target -> reporters to SADD
-    to_remove: dict[str, set[str]]  # target -> reporters to SREM
+    to_add: dict[str, set[str]]  # target -> reporters missing
+    to_remove: dict[str, set[str]]  # target -> reporters to drop
 
     @property
     def add_count(self) -> int:

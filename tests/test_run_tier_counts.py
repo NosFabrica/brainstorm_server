@@ -89,7 +89,7 @@ class TestBucketing:
             "4": _card("obs_medium_low", 0.03),
         }
 
-        counts, _ = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.02)
+        counts = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.02)
 
         assert counts["high"] == {1: 1}
         assert counts["medium_high"] == {1: 1}
@@ -104,8 +104,8 @@ class TestBucketing:
             "2": _card("obs_b", 0.1, reporters=2),
         }
 
-        default = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.02)[0]
-        strict = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.5)[0]
+        default = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.02)
+        strict = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.5)
 
         assert default["medium_high"] == {1: 1}
         assert default["medium"] == {1: 1}
@@ -118,7 +118,7 @@ class TestBucketing:
         # Strict `>`, matching GrapeRank and the read endpoints.
         cards = {"1": _card("obs_on_line", 0.5)}
 
-        counts, _ = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.5)
+        counts = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.5)
 
         assert counts["low"] == {1: 1}
         assert counts["high"] == {}
@@ -130,33 +130,20 @@ class TestBucketing:
             "3": _card("obs_c", 0.8, hops=3),
         }
 
-        counts, _ = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.02)
+        counts = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.02)
 
         assert counts["high"] == {1: 2, 3: 1}
 
-    def test_whitelist_holds_the_above_cutoff_observees_at_rounded_influence(self):
-        # Unchanged by the line: the whitelist is gated on the *validity* cutoff
-        # (settings.cutoff_of_valid_graperank_scores), a different bar.
-        cards = {"1": _card("obs_a", 0.6), "2": _card("obs_b", 0.0)}
-
-        _, whitelist = bucket_scorecards_by_confidence_and_hops(cards, verified_line=0.5)
-
-        assert whitelist["obs_a"] == 0.6
-        assert "obs_b" not in whitelist
-
     def test_no_scorecards_yields_empty_buckets_not_a_crash(self):
-        counts, whitelist = bucket_scorecards_by_confidence_and_hops(
-            None, verified_line=0.02
-        )
+        counts = bucket_scorecards_by_confidence_and_hops(None, verified_line=0.02)
 
-        assert whitelist == {}
         assert all(hops_counts == {} for hops_counts in counts.values())
 
 
 def test_bucket_keys_are_the_canonical_tier_names():
     from app.core.tier_thresholds import TIER_NAMES
 
-    counts, _ = bucket_scorecards_by_confidence_and_hops({}, verified_line=0.02)
+    counts = bucket_scorecards_by_confidence_and_hops({}, verified_line=0.02)
 
     assert list(counts) == list(TIER_NAMES)
 
@@ -198,7 +185,6 @@ def test_process_message_buckets_against_the_runs_own_line():
         patch(f"{_CONSUMER}.db_session", new=_fake_db_session),
         patch(f"{_CONSUMER}.select_brainstorm_request_by_id_on_db", new=_row),
         patch(f"{_CONSUMER}.update_brainstorm_request_result_by_id_on_db", new=_capture_result),
-        patch(f"{_CONSUMER}.upsert_observer_whitelist_on_db", new=AsyncMock()),
         patch(
             f"{_CONSUMER}.select_compromised_pubkeys_on_db",
             new=AsyncMock(return_value=set()),
@@ -211,7 +197,7 @@ def test_process_message_buckets_against_the_runs_own_line():
     assert written["count_values"]["low"] == {"1": 1}
 
 
-def test_a_compromised_account_is_left_out_of_the_whitelist_and_the_tier_counts():
+def test_a_compromised_account_is_left_out_of_the_tier_counts():
     async def _row(_db, _request_id):
         return _Row(_params(0.5))
 
@@ -226,7 +212,6 @@ def test_a_compromised_account_is_left_out_of_the_whitelist_and_the_tier_counts(
             },
         },
     }
-    upsert = AsyncMock()
     written = {}
 
     async def _capture_result(_db, *, brainstorm_request_id, status, count_values, error):
@@ -236,7 +221,6 @@ def test_a_compromised_account_is_left_out_of_the_whitelist_and_the_tier_counts(
         patch(f"{_CONSUMER}.db_session", new=_fake_db_session),
         patch(f"{_CONSUMER}.select_brainstorm_request_by_id_on_db", new=_row),
         patch(f"{_CONSUMER}.update_brainstorm_request_result_by_id_on_db", new=_capture_result),
-        patch(f"{_CONSUMER}.upsert_observer_whitelist_on_db", new=upsert),
         patch(
             f"{_CONSUMER}.select_compromised_pubkeys_on_db",
             new=AsyncMock(return_value={"stolen"}),
@@ -245,8 +229,6 @@ def test_a_compromised_account_is_left_out_of_the_whitelist_and_the_tier_counts(
     ):
         asyncio.run(process_message(message))
 
-    whitelist = upsert.await_args.args[2]
-    assert set(whitelist) == {"good"}
-    # ...and counted in no tier band: one account at 0.9, not two.
+    # Counted in no tier band: one account at 0.9, not two.
     counted = sum(n for band in written["count_values"].values() for n in band.values())
     assert counted == 1

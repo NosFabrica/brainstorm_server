@@ -12,7 +12,6 @@ from neo4j import AsyncGraphDatabase
 from sqlalchemy import text
 
 from app.core.config import settings
-from app.core.redis_db import get_redis_client
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
 from app.message_queue_tasks import process_strfry_event as mod
 from app.neo4j_db.schema import ensure_schema
@@ -51,8 +50,6 @@ def _run(scenario):
             auth=(settings.neo4j_db_username, settings.neo4j_db_password),
         )
         created: list[str] = []
-        # The module's client is bound to the loop that first used it.
-        module_redis, mod.redis_client = mod.redis_client, get_redis_client()
         try:
             async with driver.session() as session:
                 await ensure_schema(session)
@@ -67,10 +64,6 @@ def _run(scenario):
                 await db.execute(
                     text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"), {"p": created}
                 )
-            for pk in created:
-                await mod.redis_client.delete(f"{mod.FOLLOWED_BY_KEY_PREFIX}{pk}")
-            await mod.redis_client.aclose()
-            mod.redis_client = module_redis
             await dispose_scorecard_engine()
 
     asyncio.run(_wrapped())

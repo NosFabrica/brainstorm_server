@@ -342,8 +342,12 @@ def test_counts_and_influence_agree(graph, monkeypatch):
 
     neo4j, postgres = _both(graph, monkeypatch, read)
     assert neo4j == postgres
-    assert postgres[0] == user_repo.OutboundCounts(0.25, 2, 1, 1)
-    assert postgres[1] == user_repo.OutboundCounts(None, 0, 0, 0)
+    # Inbound: the paged followers, once_reported, a, b, unscored and the
+    # follower without an id; three muters; two reporters.
+    assert postgres[0] == user_repo.CountsAndInfluence(
+        0.25, 2, 1, 1, len(PAGED) + 5, 3, 2
+    )
+    assert postgres[1] == user_repo.CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
 
 
 def test_trust_signals_agree(graph, monkeypatch):
@@ -398,7 +402,14 @@ def test_the_overview_agrees(graph, monkeypatch):
     assert subject.flagged_by_observer is False
     assert reported.flagged_by_observer is True
     assert reporter.reporting == 9
-    assert unknown == user_repo.OutboundOverview(None, 0, 0, 0, False, 0, None)
+    assert (subject.followed_by, subject.muted_by, subject.reported_by) == (
+        len(PAGED) + 5,
+        3,
+        2,
+    )
+    assert unknown == user_repo.SubjectOverview(
+        None, 0, 0, 0, 0, 0, 0, False, 0, None
+    )
 
 
 def test_a_score_exactly_on_the_line_is_not_verified_in_either_store(
@@ -610,6 +621,18 @@ def test_top_inbound_agrees(graph, monkeypatch, relation, limit):
     assert neo4j == postgres
     if relation == "FOLLOWS":
         assert postgres[0].pubkey == graph.people["high"]
+
+
+def test_inbound_count_is_every_edge_into_the_subject(graph, monkeypatch):
+    async def read(session):
+        return [
+            await user_repo.get_inbound_count(session, pubkey, relation)
+            for pubkey in (graph.subject, graph.unknown)
+            for relation in ("FOLLOWS", "MUTES", "REPORTS")
+        ]
+
+    neo4j, postgres = _both(graph, monkeypatch, read)
+    assert neo4j == postgres == [len(PAGED) + 5, 3, 2, 0, 0, 0]
 
 
 def test_network_alert_candidates_agree(graph, monkeypatch):

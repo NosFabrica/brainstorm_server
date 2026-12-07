@@ -95,18 +95,7 @@ def run(monkeypatch):
         AsyncMock(side_effect=lambda db, pk: state["last_cleanup"]),
     )
     monkeypatch.setattr(writer_module, "mark_neo4j_cleanup_on_db", AsyncMock())
-    monkeypatch.setattr(writer_module.settings, "scores_in_postgres", True)
     monkeypatch.setattr(writer_module.settings, "neo4j_full_write", False)
-    for name in (
-        "set_observer_scores",
-        "clear_observer_scores",
-        "get_pubkeys_scored_by_observer",
-    ):
-        monkeypatch.setattr(
-            writer_module,
-            name,
-            AsyncMock(side_effect=AssertionError(f"{name} wrote to Neo4j")),
-        )
     return state
 
 
@@ -353,9 +342,6 @@ def test_a_compromised_account_loses_every_observers_score(run, monkeypatch):
                         write_set=[victim, other],
                     )
                 )
-            monkeypatch.setattr(
-                compromised_service.settings, "scores_in_postgres", True
-            )
             assert await compromised_service.clear_stored_scores(victim) == 2
             assert set(await _stored(one)) == {other}
             assert set(await _stored(two)) == {other}

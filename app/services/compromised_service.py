@@ -37,18 +37,8 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
-from app.core.redis_db import redis_client
 from app.core.scorecard_database import scorecard_session
 from app.db_models import CompromisedPubkey
-from app.message_queue_tasks.process_strfry_event import (
-    DESIGNATES_KEY_PREFIX,
-    FOLLOWED_BY_KEY_PREFIX,
-    MUTED_BY_KEY_PREFIX,
-    REPORTED_BY_KEY_PREFIX,
-)
-from app.message_queue_tasks.process_strfry_event import (
-    _update_reverse_sets as update_reverse_sets,
-)
 from app.message_queue_tasks.relay_publisher import publish_events
 from app.message_queue_tasks.ta_signing import (
     TA_KIND,
@@ -73,13 +63,8 @@ from app.repos.compromised_pubkey_repo import (
     update_compromised_metadata_on_db,
     upsert_compromised_on_db,
 )
-from app.repos.observer_whitelist_repo import remove_pubkey_from_whitelists_on_db
 from app.repos.scorecard_repo import clear_scores_about_on_db
-from app.repos.user_repo import (
-    clear_observer_scores,
-    delete_outgoing_ratings,
-    get_score_keys_on_node,
-)
+from app.repos.user_repo import delete_outgoing_ratings
 from app.schemas.request_body_schemas import (
     CompromisedMetadataBody,
     CompromisedPubkeyBody,
@@ -87,7 +72,6 @@ from app.schemas.request_body_schemas import (
 from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
-from app.services.relationship_sets import set_name
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -260,35 +244,19 @@ async def signing_keys(
 
 
 async def cut_outgoing_ratings(pubkey: str) -> int:
-    """Delete the key's own follows, mutes, reports and designations, in Neo4j and
-    in the Redis copies the worker reads, so GrapeRank neither walks through it
-    nor reads what it rated; the ingest records none from it from now on
-    (`process_strfry_event`). How many edges went."""
+    """Delete the key's own follows, mutes, reports and designations in Neo4j,
+    so GrapeRank neither walks through it nor reads what it rated; the ingest
+    records none from it from now on (`process_strfry_event`). How many edges
+    went."""
     async with neo4j_driver.session() as session:
         cut = await delete_outgoing_ratings(session, pubkey)
-    for kind, prefix in (
-        ("FOLLOWS", FOLLOWED_BY_KEY_PREFIX),
-        ("MUTES", MUTED_BY_KEY_PREFIX),
-        ("REPORTS", REPORTED_BY_KEY_PREFIX),
-    ):
-        await update_reverse_sets(prefix, pubkey, removed_pubkeys=cut.get(kind))
-    name = await set_name(pubkey)
-    if name is not None:
-        await redis_client.delete(f"{DESIGNATES_KEY_PREFIX}{name}")
     return sum(len(targets) for targets in cut.values())
 
 
 async def clear_stored_scores(pubkey: str) -> int:
-    """Remove every observer's stored score for `pubkey`; how many properties
-    (Neo4j) or rows (Scorecard database) went."""
-    if settings.scores_in_postgres:
-        async with scorecard_session() as db:
-            return await clear_scores_about_on_db(db, pubkey)
-    async with neo4j_driver.session() as session:
-        keys = await get_score_keys_on_node(session, pubkey)
-        if keys:
-            await clear_observer_scores(session, [pubkey], keys)
-    return len(keys)
+    """Remove every observer's stored score for `pubkey`; how many rows went."""
+    async with scorecard_session() as db:
+        return await clear_scores_about_on_db(db, pubkey)
 
 
 async def zero_compromised(
@@ -348,17 +316,11 @@ async def zero_compromised(
         report.edges_cut = await cut_outgoing_ratings(pubkey)
         report.neo4j_cleared = await clear_stored_scores(pubkey)
         async with db_session() as db:
-            # With Scorecards in Postgres the whitelist is read from them.
-            if not settings.scores_in_postgres:
-                report.whitelists_updated = await remove_pubkey_from_whitelists_on_db(
-                    db, pubkey
-                )
             await record_zero_report_on_db(db, pubkey, report.summary())
             await db.commit()
     logger.info(
         f"compromised {pubkey}: published {report.published}, acked {report.acked}, "
-        f"neo4j props cleared {report.neo4j_cleared}, whitelists "
-        f"{report.whitelists_updated}"
+        f"scores cleared {report.neo4j_cleared}"
     )
     return report
 

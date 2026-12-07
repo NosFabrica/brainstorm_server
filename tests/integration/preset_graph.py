@@ -16,7 +16,6 @@ from nostr_sdk import Keys
 import app.services.user_service as user_service_module
 from app.api import app
 from app.core.config import settings
-from app.core.redis_db import get_redis_client
 from app.routers.user.dependencies import get_verified_cutoffs
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
@@ -120,22 +119,18 @@ def seed_graph(
 
 @asynccontextmanager
 async def api(cutoffs: VerifiedCutoffs | None):
-    """HTTP client over the app with a loop-local Neo4j driver and Redis client.
+    """HTTP client over the app with a loop-local Neo4j driver.
 
     Same cross-loop caveat as ``test_shortest_path_integration`` — each test
-    body runs in ONE ``asyncio.run`` loop, and both the module-level Neo4j
-    driver and the module-level Redis client (which /overview SCARDs for its
-    inbound counts) pin their connections to the loop that first used them, so
-    each gets a fresh instance for the duration. `get_verified_cutoffs` is
+    body runs in ONE ``asyncio.run`` loop, and the module-level Neo4j driver
+    pins its connections to the loop that first used it, so it gets a fresh
+    instance for the duration. `get_verified_cutoffs` is
     overridden so the observer's "saved preset" is whatever the test says it
     is, with no Postgres round-trip; `None` leaves the real resolution in place.
     """
     driver = fresh_driver()
-    redis = get_redis_client()
     original_driver = user_service_module.neo4j_driver
-    original_redis = user_service_module.redis_client
     user_service_module.neo4j_driver = driver
-    user_service_module.redis_client = redis
     if cutoffs is not None:
         app.dependency_overrides[get_verified_cutoffs] = lambda: cutoffs
     try:
@@ -147,8 +142,6 @@ async def api(cutoffs: VerifiedCutoffs | None):
     finally:
         app.dependency_overrides.pop(get_verified_cutoffs, None)
         user_service_module.neo4j_driver = original_driver
-        user_service_module.redis_client = original_redis
-        await redis.aclose()
         await driver.close()
 
 

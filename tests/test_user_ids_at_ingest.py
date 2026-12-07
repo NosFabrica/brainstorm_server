@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.core.config import settings
 from app.message_queue_tasks import process_strfry_event as mod
 from app.services import onboarding_service
 
@@ -41,7 +40,7 @@ class _Session(MagicMock):
 
 @pytest.fixture
 def wired(monkeypatch):
-    """ids on, table faked: each pubkey's id is 100 + its position in first-seen order."""
+    """The table faked: each pubkey's id is 100 + its position in first-seen order."""
     calls: list = []
     table: dict[str, int] = {}
     session = _Session()
@@ -54,12 +53,7 @@ def wired(monkeypatch):
             table.setdefault(pk, 100 + len(table))
         return {pk: table[pk] for pk in pubkeys}
 
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
     monkeypatch.setattr(mod, "ids_for", ids_for)
-    monkeypatch.setattr(mod, "_update_reverse_sets", AsyncMock())
-    pipe = MagicMock()
-    pipe.execute = AsyncMock()
-    monkeypatch.setattr(mod.redis_client, "pipeline", MagicMock(return_value=pipe))
     return session, calls, table
 
 
@@ -120,7 +114,6 @@ def test_a_failed_id_call_leaves_the_graph_untouched(wired, monkeypatch):
     with pytest.raises(ConnectionError):
         asyncio.run(HANDLERS[3](session))
     assert session.log == []
-    mod._update_reverse_sets.assert_not_awaited()
 
 
 def test_a_node_holding_another_id_fails_the_event(wired, monkeypatch):
@@ -131,7 +124,6 @@ def test_a_node_holding_another_id_fails_the_event(wired, monkeypatch):
     assert T2 in str(err.value)
     # Raised inside the managed transaction, so the driver rolls it back.
     assert len(session.log) == 1
-    mod._update_reverse_sets.assert_not_awaited()
 
 
 def test_the_query_never_overwrites_an_id():
@@ -140,21 +132,6 @@ def test_the_query_never_overwrites_an_id():
     for line in cypher.splitlines():
         if "SET" in line:
             assert "user_id IS NULL" in line, line
-
-
-def test_with_ids_off_nothing_changes(monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", False)
-    monkeypatch.setattr(mod, "ids_for", AsyncMock(side_effect=AssertionError))
-    monkeypatch.setattr(mod, "_update_reverse_sets", AsyncMock())
-    pipe = MagicMock()
-    pipe.execute = AsyncMock()
-    monkeypatch.setattr(mod.redis_client, "pipeline", MagicMock(return_value=pipe))
-    for kind in HANDLERS:
-        session = _Session()
-        asyncio.run(HANDLERS[kind](session))
-        for _, cypher, params in _merges(session):
-            assert "user_id" not in cypher
-            assert "publisher_id" not in params
 
 
 def test_a_deletion_that_re_adds_report_edges_sets_ids(wired, monkeypatch):

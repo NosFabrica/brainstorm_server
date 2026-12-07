@@ -500,7 +500,7 @@ class TestFollowersMuters:
             "app.routers.open_ranking.followers_muters.get_top_inbound_by_influence",
             new=AsyncMock(return_value=_fake_top_inbound()),
         ), patch("app.routers.open_ranking.followers_muters.neo4j_driver"), patch(
-            "app.routers.open_ranking.followers_muters._redis_inbound_count",
+            "app.routers.open_ranking.followers_muters.get_inbound_count",
             new=AsyncMock(return_value=1234),
         ):
             r = client.post(
@@ -522,7 +522,7 @@ class TestFollowersMuters:
             "app.routers.open_ranking.followers_muters.get_top_inbound_by_influence",
             new=AsyncMock(return_value=_fake_top_inbound()),
         ), patch("app.routers.open_ranking.followers_muters.neo4j_driver"), patch(
-            "app.routers.open_ranking.followers_muters._redis_inbound_count",
+            "app.routers.open_ranking.followers_muters.get_inbound_count",
             new=AsyncMock(return_value=42),
         ):
             r = client.post(

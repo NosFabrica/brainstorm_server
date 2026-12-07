@@ -93,11 +93,11 @@ up, so nothing queues. Held by `tests/test_trigger_graperank_all.py`.
 ### `backfill_designations.py`
 
 Replays every kind-10040 neofry holds through the live ingest handler
-(`process_event_kind_10040`), building `DESIGNATES` edges + `designates:` sets for
+(`process_event_kind_10040`), building `DESIGNATES` edges for
 designations published before that handler shipped. Reads a `strfry scan` NDJSON
 (`--scan -` for stdin; the docstring has the docker/kubectl lines), keeps each
 author's newest. Dry-run by default (author + designation counts); `--apply`
-writes, serially. Idempotent — each author's set is replaced whole.
+writes, serially. Idempotent — each author's edges are replaced whole.
 
 ### `backfill_event_taggings.py`
 
@@ -168,7 +168,7 @@ Removes the `NostrUser` nodes whose pubkey is not 64-char lowercase hex (they ca
 uppercase `p` tags ingested before `p_tag_pubkeys` lowercased them. Dry-run by default: the nodes,
 the edges on them, the followers, and whether the relay (`nostr_transfer_to_relay`) holds each
 follower's kind 3. `--apply` puts each follower's current kind 3 on `strfry:events`, so the
-running server's ingest moves the follow to the lowercase node and fixes `followed_by:`, waits
+running server's ingest moves the follow to the lowercase node, waits
 (`--wait`, default 300 s) until no edge is left, then deletes the nodes that have none. Their
 score properties go with them.
 

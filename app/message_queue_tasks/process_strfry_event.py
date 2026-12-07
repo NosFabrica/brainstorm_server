@@ -1,9 +1,7 @@
 from neo4j import AsyncSession as AsyncNeoSession
 
-from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
-from app.core.redis_db import redis_client
 from app.repos.event_tagging_repo import (
     upsert_event_tagging_on_db,
     upsert_tagging_header_on_db,
@@ -12,7 +10,6 @@ from app.repos.tagging_repo import upsert_tag_element_on_db, upsert_user_tagging
 from app.repos.user_id_repo import ids_for
 from app.services.compromised_authors import compromised_authors
 from app.services.designation_service import DESIGNATION_KIND, parse_designated_pubkeys
-from app.services.relationship_sets import set_names
 from app.services.report_graph_service import (
     diff_author_targets,
     extract_report_targets,
@@ -29,14 +26,6 @@ from app.services.tagging_parse import (
 from app.utils.nostr import p_tag_pubkeys
 
 BATCH_SIZE = 100  # Adjust as needed
-
-FOLLOWED_BY_KEY_PREFIX = "followed_by:"
-MUTED_BY_KEY_PREFIX = "muted_by:"
-REPORTED_BY_KEY_PREFIX = "reported_by:"
-# Forward, not reverse: one small set per designator. A provider key is designated
-# by many and designates nobody, so a reverse set would be a hub GrapeRank reads
-# in full every run; the worker reads these for the users it reaches instead.
-DESIGNATES_KEY_PREFIX = "designates:"
 
 logger = loggr.get_logger(__name__)
 
@@ -62,11 +51,8 @@ class UserIdMismatch(RuntimeError):
     """A node already holds a user_id other than the one the table gives its pubkey."""
 
 
-async def _user_ids(publisher: str, targets: list[str]) -> dict[str, int] | None:
-    """The ids for an event's author and targets, committed before any graph write;
-    None while ids are off."""
-    if not settings.user_ids_enabled:
-        return None
+async def _user_ids(publisher: str, targets: list[str]) -> dict[str, int]:
+    """The ids for an event's author and targets, committed before any graph write."""
     return await ids_for([publisher, *targets])
 
 
@@ -170,26 +156,8 @@ async def process_event_kind_1984(session: AsyncNeoSession, event: dict):
     if not reported_pubkeys:
         return
 
-    cypher = """
-    MERGE (pub:NostrUser {pubkey: $publisher})
-
-    WITH pub, $reported_pubkeys AS rps
-    UNWIND rps AS rp
-        MERGE (reported:NostrUser {pubkey: rp})
-        MERGE (pub)-[:REPORTS]->(reported)
-    """
-
     ids = await _user_ids(publisher, reported_pubkeys)
-    if ids is None:
-        await _write(
-            session, cypher, publisher=publisher, reported_pubkeys=reported_pubkeys
-        )
-    else:
-        await _write_with_ids(session, "REPORTS", publisher, reported_pubkeys, ids)
-
-    await _update_reverse_sets(
-        REPORTED_BY_KEY_PREFIX, publisher, added_pubkeys=reported_pubkeys
-    )
+    await _write_with_ids(session, "REPORTS", publisher, reported_pubkeys, ids)
 
 
 async def process_event_kind_10000(session: AsyncNeoSession, event: dict):
@@ -202,51 +170,22 @@ async def process_event_kind_10000(session: AsyncNeoSession, event: dict):
 
     if not muted_pubkeys:
         cypher = """
-        OPTIONAL MATCH (pub:NostrUser {pubkey: $publisher})-[r:MUTES]->(oldF)
-        WITH collect(oldF.pubkey) AS removed, collect(r) AS rels
-        FOREACH (rel IN rels | DELETE rel)
-        RETURN removed
+        MATCH (:NostrUser {pubkey: $publisher})-[r:MUTES]->()
+        DELETE r
         """
-        record = await _write(session, cypher, publisher=publisher)
-        removed = record["removed"] if record else []
-        await _update_reverse_sets(
-            MUTED_BY_KEY_PREFIX, publisher, removed_pubkeys=removed
-        )
+        await _write(session, cypher, publisher=publisher)
         return
 
-    upsert_cypher = """
-    MERGE (pub:NostrUser {pubkey: $publisher})
-
-    WITH pub
-    UNWIND $muted_pubkeys AS fp
-        MERGE (f:NostrUser {pubkey: fp})
-        MERGE (pub)-[:MUTES]->(f)
-    """
     ids = await _user_ids(publisher, muted_pubkeys)
-    if ids is None:
-        await _write(
-            session, upsert_cypher, publisher=publisher, muted_pubkeys=muted_pubkeys
-        )
-    else:
-        await _write_with_ids(session, "MUTES", publisher, muted_pubkeys, ids)
+    await _write_with_ids(session, "MUTES", publisher, muted_pubkeys, ids)
 
     cleanup_cypher = """
     MATCH (pub:NostrUser {pubkey: $publisher})-[r:MUTES]->(oldF)
     WHERE NOT oldF.pubkey IN $muted_pubkeys
-    WITH collect(oldF.pubkey) AS removed, collect(r) AS rels
-    FOREACH (rel IN rels | DELETE rel)
-    RETURN removed
+    DELETE r
     """
-    record = await _write(
+    await _write(
         session, cleanup_cypher, publisher=publisher, muted_pubkeys=muted_pubkeys
-    )
-    removed = record["removed"] if record else []
-
-    await _update_reverse_sets(
-        MUTED_BY_KEY_PREFIX,
-        publisher,
-        added_pubkeys=muted_pubkeys,
-        removed_pubkeys=removed,
     )
 
 
@@ -257,54 +196,22 @@ async def process_event_kind_3(session: AsyncNeoSession, event: dict):
 
     if not followed_pubkeys:
         cypher = """
-        OPTIONAL MATCH (pub:NostrUser {pubkey: $publisher})-[r:FOLLOWS]->(oldF)
-        WITH collect(oldF.pubkey) AS removed, collect(r) AS rels
-        FOREACH (rel IN rels | DELETE rel)
-        RETURN removed
+        MATCH (:NostrUser {pubkey: $publisher})-[r:FOLLOWS]->()
+        DELETE r
         """
-        record = await _write(session, cypher, publisher=publisher)
-        removed = record["removed"] if record else []
-        await _update_reverse_sets(
-            FOLLOWED_BY_KEY_PREFIX, publisher, removed_pubkeys=removed
-        )
+        await _write(session, cypher, publisher=publisher)
         return
 
-    upsert_cypher = """
-    MERGE (pub:NostrUser {pubkey: $publisher})
-
-    WITH pub
-    UNWIND $followed_pubkeys AS fp
-        MERGE (f:NostrUser {pubkey: fp})
-        MERGE (pub)-[:FOLLOWS]->(f)
-    """
     ids = await _user_ids(publisher, followed_pubkeys)
-    if ids is None:
-        await _write(
-            session,
-            upsert_cypher,
-            publisher=publisher,
-            followed_pubkeys=followed_pubkeys,
-        )
-    else:
-        await _write_with_ids(session, "FOLLOWS", publisher, followed_pubkeys, ids)
+    await _write_with_ids(session, "FOLLOWS", publisher, followed_pubkeys, ids)
 
     cleanup_cypher = """
     MATCH (pub:NostrUser {pubkey: $publisher})-[r:FOLLOWS]->(oldF)
     WHERE NOT oldF.pubkey IN $followed_pubkeys
-    WITH collect(oldF.pubkey) AS removed, collect(r) AS rels
-    FOREACH (rel IN rels | DELETE rel)
-    RETURN removed
+    DELETE r
     """
-    record = await _write(
+    await _write(
         session, cleanup_cypher, publisher=publisher, followed_pubkeys=followed_pubkeys
-    )
-    removed = record["removed"] if record else []
-
-    await _update_reverse_sets(
-        FOLLOWED_BY_KEY_PREFIX,
-        publisher,
-        added_pubkeys=followed_pubkeys,
-        removed_pubkeys=removed,
     )
 
 
@@ -316,8 +223,7 @@ _DROP_UNLISTED_DESIGNATIONS = """
 
 
 async def process_event_kind_10040(session: AsyncNeoSession, event: dict):
-    """A kind-10040 replaces its author's designations: `DESIGNATES` edges in
-    Neo4j and the `designates:<author>` set GrapeRank reads.
+    """A kind-10040 replaces its author's `DESIGNATES` edges.
 
     Only the public designation rows count — entries encrypted into the content
     need the author's key. Any assertion kind counts (`30382:rank`, `30392`, …):
@@ -328,26 +234,7 @@ async def process_event_kind_10040(session: AsyncNeoSession, event: dict):
     designated = parse_designated_pubkeys(tags, publisher)
 
     if designated:
-        cypher = """
-        MERGE (pub:NostrUser {pubkey: $publisher})
-        WITH pub
-        OPTIONAL MATCH (pub)-[r:DESIGNATES]->(old:NostrUser)
-        WHERE NOT old.pubkey IN $designated
-        DELETE r
-        WITH DISTINCT pub
-        UNWIND $designated AS dp
-            MERGE (d:NostrUser {pubkey: dp})
-            MERGE (pub)-[:DESIGNATES]->(d)
-        """
-    else:
-        cypher = """
-        MATCH (:NostrUser {pubkey: $publisher})-[r:DESIGNATES]->()
-        DELETE r
-        """
-    ids = await _user_ids(publisher, designated) if designated else None
-    if ids is None:
-        await _write(session, cypher, publisher=publisher, designated=designated)
-    else:
+        ids = await _user_ids(publisher, designated)
         await _write_with_ids(
             session,
             "DESIGNATES",
@@ -357,43 +244,16 @@ async def process_event_kind_10040(session: AsyncNeoSession, event: dict):
             prelude=_DROP_UNLISTED_DESIGNATIONS,
             designated=designated,
         )
-
-    names = await set_names([publisher, *designated])
-    if publisher not in names:
-        return
-    members = [names[pk] for pk in designated if pk in names]
-    # Replaced whole, atomically: a reader never sees half of the old list.
-    key = f"{DESIGNATES_KEY_PREFIX}{names[publisher]}"
-    pipe = redis_client.pipeline(transaction=True)
-    pipe.delete(key)
-    if members:
-        pipe.sadd(key, *members)
-    await pipe.execute()
-
-
-async def _update_reverse_sets(
-    key_prefix: str,
-    publisher: str,
-    added_pubkeys: list[str] | None = None,
-    removed_pubkeys: list[str] | None = None,
-):
-    added_pubkeys = added_pubkeys or []
-    removed_pubkeys = removed_pubkeys or []
-    if not added_pubkeys and not removed_pubkeys:
-        return
-    # Pubkeys, or User ids once scores are in Postgres (services/relationship_sets.py).
-    names = await set_names([publisher, *added_pubkeys, *removed_pubkeys])
-    member = names.get(publisher)
-    if member is None:
-        return
-    pipe = redis_client.pipeline(transaction=False)
-    for pk in added_pubkeys:
-        if pk in names:
-            pipe.sadd(f"{key_prefix}{names[pk]}", member)
-    for pk in removed_pubkeys:
-        if pk in names:
-            pipe.srem(f"{key_prefix}{names[pk]}", member)
-    await pipe.execute()
+    else:
+        # Nobody to create: the author's edges go, and no id is asked for.
+        await _write(
+            session,
+            """
+            MATCH (:NostrUser {pubkey: $publisher})-[r:DESIGNATES]->()
+            DELETE r
+            """,
+            publisher=publisher,
+        )
 
 
 async def _current_report_targets(session: AsyncNeoSession, author: str) -> set[str]:
@@ -444,33 +304,7 @@ async def process_event_kind_5(session: AsyncNeoSession, event: dict):
     if diff.to_add:
         to_add = sorted(diff.to_add)
         ids = await _user_ids(author, to_add)
-        if ids is None:
-            await _write(
-                session,
-                """
-                MERGE (pub:NostrUser {pubkey: $author})
-                WITH pub
-                UNWIND $targets AS tp
-                    MERGE (t:NostrUser {pubkey: tp})
-                    MERGE (pub)-[:REPORTS]->(t)
-                """,
-                author=author,
-                targets=to_add,
-            )
-        else:
-            await _write_with_ids(session, "REPORTS", author, to_add, ids)
-
-    # Re-assert the whole surviving set rather than only the Neo4j delta: Redis is
-    # what GrapeRank reads and it drifts from Neo4j independently (the backfill
-    # writes Neo4j, then Redis, non-atomically). SADD is idempotent, and we only
-    # get here for the 0.76% of authors who report at all. Members Neo4j never
-    # knew about are the backfill's job.
-    await _update_reverse_sets(
-        REPORTED_BY_KEY_PREFIX,
-        author,
-        added_pubkeys=sorted(desired),
-        removed_pubkeys=sorted(diff.to_remove),
-    )
+        await _write_with_ids(session, "REPORTS", author, to_add, ids)
 
     if diff:
         logger.info(
