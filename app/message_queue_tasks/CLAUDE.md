@@ -42,7 +42,7 @@ Dispatches incoming Nostr events by kind:
 - **Kind 5** (NIP-09 deletion) → `process_event_kind_5`. Reconciles the deleting author's `REPORTS` edges.
 - **Kind 39999** (Decentralized-Lists item) → `process_event_kind_39999`. Tag elements, pubkey taggings, tagging headers and event taggings share this kind and are told apart by their `z` tags (`app/services/tagging_parse.py`); anything matching none is foreign traffic and is dropped. Persists to `nostr_tag_element` / `nostr_user_tagging` / `nostr_tagging_header` / `nostr_event_tagging` — the input set for Trusted Lists. Events held before a shape's parser shipped are replayed by `scripts/backfill_event_taggings.py`.
 
-**User ids (`USER_IDS_ENABLED`, default off).** Every handler above that `MERGE`s a `NostrUser` first asks
+**User ids.** Every handler above that `MERGE`s a `NostrUser` first asks
 `ids_for` for the author's and targets' ids, which commits them in the Scorecard database, and only then writes
 through `_write_with_ids`: each node gets its `user_id` where it has none, never overwritten. A node already
 holding a different id raises `UserIdMismatch` inside the transaction, so the event is not applied. A new place
@@ -89,43 +89,36 @@ retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 
 ## write_neo4j_results.py
 
-Persists the per-observer scorecard properties listed in `PERSISTED_FIELDS`, as
-`<field>_<observer_pubkey>`. The property names are built into a map in Python
-and applied with `SET n += row.props` — never interpolated into the query text,
-which would give every observer its own Neo4j plan-cache entry. Same rule the
-read side follows via `n[$key]`; see [`../repos/CLAUDE.md`](../repos/CLAUDE.md).
+Writes a run's scores to the Scorecard database (`repos/scorecard_repo.py`), and
+nowhere else; the names (`neo4j_full_write`, `neo4jWritePubkeys`, …) are from when
+they were Neo4j properties.
 
 Delta by default when `neo4j_full_write=False`: only the worker's
-`neo4jWritePubkeys` are written. The worker diffs against what Neo4j holds, so a
+`neo4jWritePubkeys` are written. The worker diffs against what is stored, so a
 lost write reappears as changed next run. The worker's influence dead zone
 (`INFLUENCE_DEAD_ZONE`, 0.0005) holds a value that moved less than that, so the
 stored `influence` lags the computed one by under 0.0005; every larger move is
 written. A full write (setting, the
 row's `force_full_neo4j`, or a worker sending no write set) writes every
-scorecard. Clearing the observer's properties on nodes it no longer reaches
-costs one label scan, so it runs on forced runs (`force_full_neo4j`: resync
+scorecard. Deleting the observer's rows for users it no longer reaches
+runs on forced runs (`force_full_neo4j`: resync
 `target=neo4j|both`) and otherwise by time: the first run after
 `neo4j_cleanup_interval_days` since `brainstorm_nsec.last_neo4j_cleanup_at`.
-By time, not run count, because cadences range from hours to months. The
-Cypher lives in `repos/user_repo.py`.
+By time, not run count, because cadences range from hours to months.
 
 Compromised accounts (`compromised_pubkey`) are never written, and one the run scored
 is added to its clear set (marking one already cleared every observer's score). The
-results consumer leaves them out of the `observerwhitelist` snapshot and the run's
-tier counts the same way.
+results consumer leaves them out of the run's tier counts the same way.
 
 Persist floor: the worker sends `neo4jPersistFloor` (default 0.0001, its
 `INFLUENCE_PERSIST_FLOOR`) and leaves scorecards at or below it out of
 `neo4jWritePubkeys`; full writes skip them too. `neo4jClearPubkeys` lists the ones
-Neo4j still holds scores for, and the writer clears them every run (by pubkey, no
-scan). No stored score = Influence at or below the floor, or out of reach. An older
+still stored, and the writer deletes them every run. No stored score = Influence at or below the floor, or out of reach. An older
 worker sends neither field: everything is written as before.
 
-**Scorecard database (`SCORES_IN_POSTGRES`, default off).** With it on, the same message is
-written to the `scorecard` table instead (`repos/scorecard_repo.py`), never to both: the listed
+**One transaction per run:** the listed
 scorecards upserted, the clear set deleted and, when the unreached clear is due, every row for a
-user the run did not reach deleted, all in one transaction. Which scorecards are written, the
-floor, the clear set and when the unreached clear runs are decided exactly as above.
+user the run did not reach deleted.
 `trusted_followers` is stored as `verified_followers`. A scored pubkey, or an Observer, with no
 user id raises `MissingUserIds`: the stage is marked `FAILURE` and nothing is written.
 

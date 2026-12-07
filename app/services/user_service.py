@@ -36,9 +36,9 @@ from app.repos.user_repo import (
     SubjectOverview,
     get_all_section_stats,
     get_counts_and_influence,
-    get_outbound_counts_and_influence,
     get_paginated_flagged_connections,
     get_paginated_section_connections,
+    get_subject_overview,
     get_trust_signals_for_pubkeys,
 )
 from app.repos.user_repo import get_user_graph_data as _repo_get_user_graph_data
@@ -105,7 +105,7 @@ async def _neo4j_overview(
     reporter_cutoff: float,
 ) -> SubjectOverview:
     async with neo4j_driver.session() as session:
-        overview = await get_outbound_counts_and_influence(
+        overview = await get_subject_overview(
             session,
             pubkey,
             influence_key,

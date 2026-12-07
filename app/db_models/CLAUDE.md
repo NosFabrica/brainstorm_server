@@ -80,8 +80,8 @@ blob for `GET /whitelisted/{observer_pubkey}`.
 | `scores` | JSONB | `{observee_pubkey: influence}`, **above-cutoff only** (`round(influence,2) >= cutoff_of_valid_graperank_scores`), rounded influence |
 | `last_request_id` | int FK → `brainstorm_request.private_id` | provenance: the run that produced this snapshot |
 
-Written by the results consumer (`message_queue_tasks/message_queue_consumer.py`) in the
-same transaction as the run's status. Read by `observer_whitelist_repo.py`.
+No longer written or read: the whitelist is derived from Scorecards
+(`user_service.get_whitelisted_pubkeys_of_observer`). The table waits for its drop migration.
 
 ### `CompromisedPubkey` — `compromised_pubkey`
 

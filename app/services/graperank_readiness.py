@@ -2,7 +2,6 @@
 
 from fastapi import HTTPException, status
 
-from app.core.config import settings
 from app.core.loggr import loggr
 from app.cronjobs.scheduler import has_grapevine
 from app.repos.user_id_repo import ids_for
@@ -15,7 +14,7 @@ FOLLOWS_NOT_READY = "FOLLOWS_NOT_READY"
 async def check_follows_ready(pubkey: str) -> bool:
     # Fails open: a run that then fails NO_ELIGIBLE_USERS counts toward nothing.
     try:
-        if settings.user_ids_enabled and not await ids_for([pubkey], create=False):
+        if not await ids_for([pubkey], create=False):
             return False
         return await has_grapevine(pubkey)
     except Exception as e:  # noqa: BLE001

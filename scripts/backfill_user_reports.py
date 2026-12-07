@@ -6,7 +6,7 @@ count — note/media reports (any `e` tag) are dropped; a report is dropped if a
 same-author kind-5 carrying a `k=1984` tag references its id. Deleted reports
 that the relay already purged are simply absent from the scan.
 
-DRY-RUN by default (prints the delta + counts + elapsed, writes nothing).
+DRY-RUN by default (prints counts + elapsed, writes nothing).
 Pass --apply to write: a full chunked rebuild (property-less edges).
 Idempotent / re-runnable.
 
@@ -50,7 +50,6 @@ from app.neo4j_db.driver import driver as neo4j_driver  # noqa: E402
 from app.repos.user_id_repo import ids_for  # noqa: E402
 from app.services.report_graph_service import (  # noqa: E402
     build_desired_reported_by,
-    diff_reported_by,
 )
 
 
@@ -75,16 +74,6 @@ def _split_by_kind(events: Iterable[dict]) -> tuple[list[dict], list[dict]]:
         elif kind == 5:
             deletions.append(ev)
     return reports, deletions
-
-
-async def _load_current_reported_by() -> dict[str, set[str]]:
-    """Who reports whom in Neo4j now, by target."""
-    async with neo4j_driver.session() as session:
-        result = await session.run("""
-            MATCH (r:NostrUser)-[:REPORTS]->(t:NostrUser)
-            RETURN t.pubkey AS target, collect(r.pubkey) AS reporters
-            """)
-        return {rec["target"]: set(rec["reporters"]) async for rec in result}
 
 
 # Same id rule as ingest: set only where there is none.
@@ -134,14 +123,11 @@ async def main() -> None:
     t0 = time.monotonic()
     reports, deletions = _split_by_kind(_read_events(args.scan))
     desired = build_desired_reported_by(reports, deletions)
-    current = await _load_current_reported_by()
-    diff = diff_reported_by(desired, current)
 
     desired_pairs = sum(len(v) for v in desired.values())
     log = lambda m: print(m, file=sys.stderr)  # noqa: E731
     log(f"scanned: {len(reports)} reports, {len(deletions)} deletions")
     log(f"desired: {desired_pairs} reported_by pairs across {len(desired)} targets")
-    log(f"neo4j diff: +{diff.add_count} / -{diff.remove_count}")
 
     if not args.apply:
         log(f"[dry-run] no writes. elapsed {time.monotonic() - t0:.2f}s")

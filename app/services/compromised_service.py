@@ -126,8 +126,7 @@ class ZeroReport:
     published: int = 0
     acked: int = 0
     complete: bool = True  # every rank-0 TA acked (vacuously true on a dry run)
-    neo4j_cleared: int = 0
-    whitelists_updated: int = 0
+    scores_cleared: int = 0
     edges_cut: int = 0
 
     def summary(self) -> dict:
@@ -138,8 +137,7 @@ class ZeroReport:
             "published": self.published,
             "acked": self.acked,
             "complete": self.complete,
-            "neo4j_cleared": self.neo4j_cleared,
-            "whitelists_updated": self.whitelists_updated,
+            "scores_cleared": self.scores_cleared,
             "edges_cut": self.edges_cut,
         }
 
@@ -314,13 +312,13 @@ async def zero_compromised(
             )
     if observer is None:
         report.edges_cut = await cut_outgoing_ratings(pubkey)
-        report.neo4j_cleared = await clear_stored_scores(pubkey)
+        report.scores_cleared = await clear_stored_scores(pubkey)
         async with db_session() as db:
             await record_zero_report_on_db(db, pubkey, report.summary())
             await db.commit()
     logger.info(
         f"compromised {pubkey}: published {report.published}, acked {report.acked}, "
-        f"scores cleared {report.neo4j_cleared}"
+        f"scores cleared {report.scores_cleared}"
     )
     return report
 

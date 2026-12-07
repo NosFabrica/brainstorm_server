@@ -184,8 +184,7 @@ def test_the_relay_decides_and_only_the_holders_keys_are_decrypted(zeroing):
             "published": 1,
             "acked": 1,
             "complete": True,
-            "neo4j_cleared": 3,
-            "whitelists_updated": 0,
+            "scores_cleared": 3,
             "edges_cut": 4,
         }
     ]

@@ -18,7 +18,7 @@ import pytest
 
 from app.repos.user_repo import (
     get_counts_and_influence,
-    get_outbound_counts_and_influence,
+    get_subject_overview,
 )
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
@@ -191,7 +191,7 @@ def test_lean_counts_query_agrees_with_the_full_overview_query(graph):
                 lean = await get_counts_and_influence(
                     session, graph["subject"], f"influence_{observer}"
                 )
-                full = await get_outbound_counts_and_influence(
+                full = await get_subject_overview(
                     session,
                     graph["subject"],
                     f"influence_{observer}",

@@ -54,6 +54,17 @@ def test_ids_cannot_be_on_without_a_scorecard_database():
     assert Settings(user_ids_enabled=False, scorecard_db_url="").user_ids_enabled is False
 
 
+def test_scores_in_postgres_needs_user_ids():
+    with pytest.raises(ValidationError, match="SCORES_IN_POSTGRES needs USER_IDS_ENABLED"):
+        Settings(user_ids_enabled=False, scores_in_postgres=True, scorecard_db_url="")
+    on = Settings(
+        user_ids_enabled=True,
+        scores_in_postgres=True,
+        scorecard_db_url="postgresql+asyncpg://x/y",
+    )
+    assert on.scores_in_postgres
+
+
 def test_the_scorecard_migrations_have_one_head():
     config = Config(str(ROOT / "alembic.ini"), ini_section="scorecard")
     config.set_main_option("script_location", str(ROOT / "alembic_scorecard"))

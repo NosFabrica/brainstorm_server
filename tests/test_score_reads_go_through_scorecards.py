@@ -9,14 +9,6 @@ from app.repos import user_repo
 # Empty: every score read is converted. A new one must be switched too.
 NOT_CONVERTED_YET: set[str] = set()
 
-# The writer's side and the compromised clear: switched by their callers.
-WRITE_SIDE = {
-    "set_observer_scores",
-    "clear_observer_scores",
-    "get_pubkeys_scored_by_observer",
-    "get_score_keys_on_node",
-}
-
 SCORE_READ_MARKERS = ("influence_key", "property_name", "_bind_score", "_expand(")
 
 
@@ -42,7 +34,7 @@ def test_every_score_read_is_switched_or_listed():
         and "settings.scores_in_postgres" not in body
         and not name.endswith("_from_scorecards")
     }
-    assert unswitched - WRITE_SIDE == NOT_CONVERTED_YET
+    assert unswitched == NOT_CONVERTED_YET
 
 
 def test_the_scorecard_paths_read_no_score_property():

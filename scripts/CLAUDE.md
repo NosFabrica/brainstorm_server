@@ -135,7 +135,7 @@ run, through `compromised_service.zero_compromised` — what `PUT
 per-observer output and an exit code. Every Observer holding a 30382 about the
 account (per the TA relay, or `last_published_pubkeys` when the relay can't be read)
 re-signs it at rank 0;
-its Neo4j scores and whitelist entries are cleared. Dry-run by default;
+its stored scores are cleared. Dry-run by default;
 `--apply` publishes; `--pubkey` for one account, `--observer <hex>` for one
 Observer (TA only); `--db-only` skips the relay read. Exit 1 when a relay read
 or publish didn't complete. Run in each environment's brainstorm-server pod.

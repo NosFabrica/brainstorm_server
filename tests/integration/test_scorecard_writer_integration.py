@@ -186,6 +186,48 @@ def test_a_missing_write_set_writes_every_scorecard_above_the_floor(run):
     _go(_test)
 
 
+def test_a_single_scorecard_run_stores_it(run):
+    async def _test():
+        observer, a = _pk(), _pk()
+        await ids_for([observer, a])
+        try:
+            await process_neo4j_write_message(_message([_card(observer, a)]))
+            assert set(await _stored(observer)) == {a}
+        finally:
+            await _forget([observer, a])
+
+    _go(_test)
+
+
+def test_a_worker_that_sends_no_floor_stores_every_scorecard(run):
+    async def _test():
+        observer, tail = _pk(), _pk()
+        await ids_for([observer, tail])
+        try:
+            cards = [_card(observer, tail, 0.00005, followers=0)]
+            await process_neo4j_write_message(_message(cards))
+            assert (await _stored(observer))[tail] == (0.0001, 2, 0)
+        finally:
+            await _forget([observer, tail])
+
+    _go(_test)
+
+
+def test_an_unforced_full_write_keeps_scores_no_longer_reached(run):
+    async def _test():
+        observer, a, gone = _pk(), _pk(), _pk()
+        await ids_for([observer, a, gone])
+        try:
+            first = [_card(observer, a), _card(observer, gone)]
+            await process_neo4j_write_message(_message(first))
+            await process_neo4j_write_message(_message([_card(observer, a)]))
+            assert set(await _stored(observer)) == {a, gone}
+        finally:
+            await _forget([observer, a, gone])
+
+    _go(_test)
+
+
 def test_the_clear_set_deletes_rows(run):
     async def _test():
         observer, a, b = _pk(), _pk(), _pk()

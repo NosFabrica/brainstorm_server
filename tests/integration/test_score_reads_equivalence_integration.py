@@ -378,7 +378,7 @@ def test_trust_signals_agree(graph, monkeypatch):
 def test_the_overview_agrees(graph, monkeypatch):
     async def read(session):
         return [
-            await user_repo.get_outbound_counts_and_influence(
+            await user_repo.get_subject_overview(
                 session,
                 pk,
                 f"influence_{graph.observer}",
@@ -633,6 +633,22 @@ def test_inbound_count_is_every_edge_into_the_subject(graph, monkeypatch):
 
     neo4j, postgres = _both(graph, monkeypatch, read)
     assert neo4j == postgres == [len(PAGED) + 5, 3, 2, 0, 0, 0]
+
+
+def test_a_self_follow_counts_as_a_follower(graph, monkeypatch):
+    async def read(session):
+        await session.run(
+            "MATCH (n:NostrUser {pubkey: $pk}) MERGE (n)-[:FOLLOWS]->(n)",
+            pk=graph.no_id,
+        )
+        counts = await user_repo.get_counts_and_influence(
+            session, graph.no_id, f"influence_{graph.observer}"
+        )
+        total = await user_repo.get_inbound_count(session, graph.no_id, "FOLLOWS")
+        return counts.followed_by, total
+
+    neo4j, postgres = _both(graph, monkeypatch, read)
+    assert neo4j == postgres == (1, 1)
 
 
 def test_network_alert_candidates_agree(graph, monkeypatch):
