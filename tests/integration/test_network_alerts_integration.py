@@ -48,20 +48,18 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
-from neo4j import AsyncGraphDatabase
 from nostr_sdk import Keys
 
 import app.services.network_alerts_service as alerts_service_module
 from app.api import app
 from app.routers.network_alerts.dependencies import get_alert_cutoffs
 from app.core import scorecard_database
-from app.core.config import settings
 from app.repos.user_repo import count_above_cutoff_followers_capped
 from app.services.verified_cutoffs import VerifiedCutoffs
-from tests.integration.preset_graph import forget_users
-from tests.integration.scorecards import seed_scorecard_rows
+from tests.integration.preset_graph import forget_users, fresh_driver
+from tests.integration.scorecards import needs_scorecard_db, seed_scorecard_rows
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 # influence, stored trusted_followers (None = absent), verified reports,
 # alice-follows, weak reports
@@ -90,18 +88,11 @@ _FALLBACK_FOLLOWERS = [("f_hi1", 0.30), ("f_hi2", 0.20), ("f_hi3", 0.10)]
 _FALLBACK_WEAK_FOLLOWERS = [("f_lo1", 0.001)]
 
 
-def _fresh_driver():
-    return AsyncGraphDatabase.driver(
-        settings.neo4j_db_url,
-        auth=(settings.neo4j_db_username, settings.neo4j_db_password),
-    )
-
-
 def _score(observer: str, rows: list[tuple[str, float, int, int | None]]) -> None:
     """Store the observer's Scorecards and put each user's id on its node."""
 
     async def _go():
-        driver = _fresh_driver()
+        driver = fresh_driver()
         try:
             ids = await seed_scorecard_rows(observer, rows)
             async with driver.session() as s:
@@ -147,7 +138,7 @@ def graph():
         )
 
     async def _seed():
-        driver = _fresh_driver()
+        driver = fresh_driver()
         try:
             async with driver.session() as s:
                 for name, finf in [(r, 0.8) for r in _VERIFIED_REPORTERS] + [
@@ -220,7 +211,7 @@ def graph():
             await driver.close()
 
     async def _cleanup():
-        driver = _fresh_driver()
+        driver = fresh_driver()
         try:
             async with driver.session() as s:
                 await s.run(
@@ -254,7 +245,7 @@ async def _async_client(cutoffs: VerifiedCutoffs):
     The preset comes from a dependency override; scores come from the Scorecard
     database.
     """
-    driver = _fresh_driver()
+    driver = fresh_driver()
     original = alerts_service_module.neo4j_driver
     alerts_service_module.neo4j_driver = driver
 
@@ -398,7 +389,7 @@ def test_retracting_reports_drops_the_alert_on_the_next_request(graph):
     reporters = [graph[r] for r in _VERIFIED_REPORTERS]
 
     async def _run(query, **params):
-        driver = _fresh_driver()
+        driver = fresh_driver()
         try:
             async with driver.session() as s:
                 await s.run(query, **params)
@@ -516,7 +507,7 @@ def test_capped_count_stops_at_the_cap(graph):
     """
 
     async def _go():
-        driver = _fresh_driver()
+        driver = fresh_driver()
         try:
             async with driver.session() as s:
                 exact = await count_above_cutoff_followers_capped(
@@ -548,7 +539,7 @@ def test_capped_count_rejects_a_nonsense_cap(graph):
     query — it just fails to coerce to an int."""
 
     async def _go():
-        driver = _fresh_driver()
+        driver = fresh_driver()
         try:
             async with driver.session() as s:
                 await count_above_cutoff_followers_capped(
@@ -590,7 +581,7 @@ def test_the_endpoint_resolves_the_preset_when_nothing_is_overridden(graph):
     """
 
     async def _go():
-        driver = _fresh_driver()
+        driver = fresh_driver()
         original = alerts_service_module.neo4j_driver
         alerts_service_module.neo4j_driver = driver
         try:

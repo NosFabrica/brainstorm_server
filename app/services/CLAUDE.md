@@ -169,7 +169,7 @@ process; if/when you horizontally scale the server, push this flag into Redis.
 ### `user_service.py`
 
 - Owns the throttle: `_should_block_graperank_trigger(...)` checks `last_time_triggered_graperank` against `settings.block_frequent_graperank_requests_minutes`.
-- Composes Neo4j calls (graph + influence) with Postgres (history). Avoid round-tripping per-section — there's a single `get_all_section_stats` for that.
+- Composes `user_repo` reads (graph + Scorecards) with Postgres (history). Avoid round-tripping per-section — there's a single `get_all_section_stats` for that.
 - `get_user_overview` needs a `verified_line` (the observer's preset cutoff); `get_user_rank_and_counts` is the lean alternative for callers wanting only a rank + the raw counts, which takes no line and so needs no preset read. ORE-02 uses it.
 - Manages the **observer key** for graph queries: defaults to `settings.periodic_graperank_pubkey`, else hardcoded fallback `be7bf5de068c1d842ed34a7c270507ec940f5ea51671cfd062a95e9d09420d0a`.
 - Publishes the assistant kind-0 via `assistant_profile_service`.
@@ -213,13 +213,13 @@ Tag and *tagging target* (an event kind, or one DList).
 | `tagging_parse.py` | kind-39999 parsing: tag elements, pubkey taggings, tagging headers and event taggings (told apart by `z`; the last two count for any of `tagging_honored_namespaces`), polarity bucketing, `LEGACY_Z_TAG_PUBKEY` | none |
 | `tagging_target_service.py` | what was tagged: D2's target rule (`resolve_target`, pure) and the lookups behind it (`Lookup`, over `trusted_list_target_relays` plus the tagging's hint, dialled only when it is a public `wss://` host; every answer's signature is checked). Lookups by event id are cached forever in `nostr_tagged_event`; coordinates are fetched fresh every run | relay |
 | `trusted_list_build.py` | membership predicate, member ordering, the 30392 and 30393/30394 tag/content composition, `d`-tag identity, the kind-name table for titles (`KIND_NAMES`, this server's own) | none |
-| `trusted_list_service.py` | the per-Observer pipeline: read → rank-filter → dictionary → lookups → publish → retract. `plan_content_lists` is the pure content dictionary | Postgres, Neo4j, relay |
+| `trusted_list_service.py` | the per-Observer pipeline: read → rank-filter → dictionary → lookups → publish → retract. `plan_content_lists` is the pure content dictionary | Postgres, Scorecard database, relay |
 
 **`LEGACY_Z_TAG_PUBKEY` is not a signing key.** It is tapestry's wire-binding
 literal used *only* to compose `z` tags. Changing it orphans historical taggings
 on every Brainstorm/Tapestry deployment. Never substitute the assistant pubkey.
 
-**Failure policy is asymmetric on purpose.** Postgres/Neo4j failures abort the
+**Failure policy is asymmetric on purpose.** Postgres/Scorecard failures abort the
 run *before* anything publishes — a silently empty dictionary would publish
 signed claims that people belong to nothing. Relay failures are per-tag and
 never abort; a tag whose publish failed keeps its `d` slot marked current so the

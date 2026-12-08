@@ -49,29 +49,24 @@ def fresh_driver():
     )
 
 
+def _run_then_dispose(work) -> None:
+    async def _run() -> None:
+        try:
+            await work
+        finally:
+            await dispose_scorecard_engine()
+
+    asyncio.run(_run())
+
+
 def seed_scores(observer: str, scores: dict[str, float]) -> None:
     """Give `observer` a Scorecard for each pubkey in `scores`. `seed_graph`'s
     teardown removes the rows with the users."""
-
-    async def _seed() -> None:
-        try:
-            await seed_scorecards(observer, scores)
-        finally:
-            await dispose_scorecard_engine()
-
-    asyncio.run(_seed())
+    _run_then_dispose(seed_scorecards(observer, scores))
 
 
 def forget_users(pubkeys: list[str]) -> None:
-    """Remove the users' Scorecards (either side) and their ids."""
-
-    async def _forget() -> None:
-        try:
-            await forget_scorecards(pubkeys)
-        finally:
-            await dispose_scorecard_engine()
-
-    asyncio.run(_forget())
+    _run_then_dispose(forget_scorecards(pubkeys))
 
 
 def seed_graph(

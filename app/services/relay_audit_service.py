@@ -30,7 +30,7 @@ from app.repos.brainstorm_nsec import (
     get_last_published_pubkeys_by_pubkey_on_db,
     select_brainstorm_nsec_by_pubkey_on_db,
 )
-from app.repos.user_repo import get_ta_observees_for_observer
+from app.repos.scorecard_repo import get_ta_observees_for_observer
 
 TA_KIND = 30382
 RELAY_TIMEOUT_SECONDS = 120

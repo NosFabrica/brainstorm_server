@@ -22,8 +22,9 @@ from tests.integration.preset_graph import (
     seed_graph,
     seed_scores,
 )
+from tests.integration.scorecards import needs_scorecard_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 # node name -> (influence, verified reporters) under the default observer.
 _NODES: dict[str, tuple[float | None, int]] = {

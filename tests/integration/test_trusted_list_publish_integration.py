@@ -24,9 +24,11 @@ from app.repos.tagging_repo import (
 from app.services.tagging_parse import TagElement, UserTagging
 import app.services.trusted_list_service as svc_module
 from app.services.trusted_list_build import TRUSTED_LIST_KIND, compute_d_tag
-from tests.integration.tagging_harness import neo_driver, seed_influence
+from tests.integration.preset_graph import fresh_driver
+from tests.integration.scorecards import needs_scorecard_db
+from tests.integration.tagging_harness import seed_scored_users
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 TAG_AUTHOR = "8" * 64
 TAG_EV = "7" * 64
@@ -142,8 +144,8 @@ def test_publish_retract_idempotence_and_observer_scoping():
         # runs the service against a Neo4j driver created inside THIS loop.
         await engine.dispose()
         svc_module.neo4j_driver = fresh_neo
-        await seed_influence({asserter: 0.9}, observer)
-        await seed_influence({asserter: 0.9}, observer_y)
+        await seed_scored_users({asserter: 0.9}, observer)
+        await seed_scored_users({asserter: 0.9}, observer_y)
         try:
             async with async_session_factory() as db:
                 await db.execute(
@@ -199,7 +201,7 @@ def test_publish_retract_idempotence_and_observer_scoping():
                     )
                 )
                 await db.commit()
-            drv = neo_driver()
+            drv = fresh_driver()
             async with drv.session() as s:
                 await s.run(
                     "MATCH (u:NostrUser) WHERE u.pubkey IN $pubkeys DETACH DELETE u",
@@ -209,7 +211,7 @@ def test_publish_retract_idempotence_and_observer_scoping():
             await engine.dispose()
 
     async def _outer():
-        fresh_neo = neo_driver()
+        fresh_neo = fresh_driver()
         original = svc_module.neo4j_driver
         try:
             return await _go(fresh_neo)

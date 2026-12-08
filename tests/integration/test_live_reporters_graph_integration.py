@@ -28,9 +28,10 @@ from tests.integration.preset_graph import (
     seed_graph,
     seed_scores,
 )
+from tests.integration.scorecards import needs_scorecard_db
 from tests.test_verified_cutoffs import saved_presets  # noqa: F401
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 # Reporter cutoffs: PERMISSIVE 0.002, DEFAULT 0.1, RESTRICTIVE 0.5.
 _NODES: dict[str, tuple[float | None, int]] = {

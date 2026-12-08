@@ -41,13 +41,14 @@ from app.repos.tagging_repo import upsert_tag_element_on_db, upsert_user_tagging
 from app.services import tagging_target_service as tts
 from app.services.tagging_parse import EventTagging, TagElement, TaggingHeader, UserTagging
 from app.services.trusted_list_build import hash8
+from tests.integration.preset_graph import fresh_driver
+from tests.integration.scorecards import needs_scorecard_db
 from tests.integration.tagging_harness import (
     clean_tagging_tables,
-    neo_driver,
-    seed_influence,
+    seed_scored_users,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 LOOKUP_RELAY = settings.nostr_transfer_from_relay
 LIST_RELAY = settings.trusted_list_relay or settings.nostr_upload_ta_events_relay
@@ -140,7 +141,7 @@ def test_content_lists_publish_cache_retract_and_empty():
         svc_module.neo4j_driver = fresh_neo
         settings.trusted_list_target_relays = [LOOKUP_RELAY]
         tts._fetch_from_relay = counting_fetch
-        await seed_influence({asserter: 0.9}, observer)
+        await seed_scored_users({asserter: 0.9}, observer)
         try:
             # The tagged events, on the lookup relay.
             note = await _publish_to(
@@ -251,14 +252,14 @@ def test_content_lists_publish_cache_retract_and_empty():
             tts._fetch_from_relay = real_fetch
             async with async_session_factory() as db:
                 await clean_tagging_tables(db)
-            drv = neo_driver()
+            drv = fresh_driver()
             async with drv.session() as s:
                 await s.run("MATCH (u:NostrUser {pubkey: $pk}) DETACH DELETE u", pk=asserter)
             await drv.close()
             await engine.dispose()
 
     async def _outer():
-        fresh_neo = neo_driver()
+        fresh_neo = fresh_driver()
         original_neo = svc_module.neo4j_driver
         original_relays = settings.trusted_list_target_relays
         try:

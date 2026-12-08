@@ -13,7 +13,6 @@ from app.repos.scorecard_repo import (
     Score,
     count_members,
     ids_above,
-    observees_at_or_above,
     page_of_members,
     scores_by_id,
     scores_by_pubkey,
@@ -56,38 +55,6 @@ async def pubkeys_following_someone(
     """
     result = await session.run(timed(query), pubkeys=pubkeys)
     return {record["pubkey"] async for record in result}
-
-
-async def get_qualifying_asserters_for_observer(
-    pubkeys: list[str],
-    observer_pubkey: str,
-    min_influence: float,
-) -> dict[str, float]:
-    """Of `pubkeys`, those whose Influence in `observer_pubkey`'s web of trust
-    clears `min_influence` (inclusive), mapped to their trust weight.
-
-    The weight is the asserter's Influence quantized to the Rank quantum —
-    `round(influence * 100) / 100`. Tapestry derives the same weight as
-    `wot_rank_<pov> / 100` (`src/api/profile-tags/index.js:679`), and Rank is
-    `round(Influence * 100)` (CONTEXT.md), so quantizing here is what makes the
-    two implementations agree exactly rather than merely closely.
-
-    One round trip for the whole set — the per-pubkey `get_influence_for_observer`
-    would be N queries during a Trusted List run.
-
-    A pubkey with no Scorecard for this observer is absent
-    from the result: unscored is NOT treated as zero-and-below-threshold, it is
-    simply not qualifying. Callers must not read an empty list as "everyone
-    failed" without checking whether the observer has been scored at all.
-    """
-    if not pubkeys:
-        return {}
-    scored = await scores_by_pubkey(observer_pubkey, pubkeys)
-    return {
-        pk: round(float(score.influence) * 100) / 100
-        for pk, score in scored.items()
-        if score.influence is not None and score.influence >= min_influence
-    }
 
 
 # ----------------- overview / stats / paginated connections -----------------
@@ -191,7 +158,7 @@ async def get_counts_and_influence(
     if not record:
         return CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
     scored = await scores_by_pubkey(observer, [pubkey])
-    influence = scored[pubkey].influence if pubkey in scored else None
+    influence = scored.get(pubkey, NO_SCORE).influence
     return CountsAndInfluence(influence=influence, **_counts(record))
 
 
@@ -265,7 +232,7 @@ async def get_subject_overview(
         _ids(candidates, own_reporters, *(c["reporters"] for c in candidates)),
     )
     own = await scores_by_pubkey(observer, [pubkey])
-    influence = own[pubkey].influence if pubkey in own else None
+    influence = own.get(pubkey, NO_SCORE).influence
 
     flagged_count = 0
     for candidate in candidates:
@@ -319,7 +286,7 @@ async def get_trust_signals_for_pubkeys(
     scored = await scores_by_id(observer, _ids(*reporters.values()))
     out = {}
     for pk in pubkeys:
-        influence = own[pk].influence if pk in own else None
+        influence = own.get(pk, NO_SCORE).influence
         live = _live_reporter_count(reporters.get(pk, []), scored, reporter_cutoff)
         out[pk] = TrustSignalRow(
             influence=influence,
@@ -383,7 +350,7 @@ async def _members_from(
     return sections
 
 
-async def _section_connections_from_scorecards(
+async def _page_of_section(
     session: AsyncNeoSession,
     scan: str,
     pubkey: str,
@@ -478,7 +445,7 @@ async def get_paginated_section_connections(
     Returns (items, last_record_cursor_or_none, total_or_none).
     """
     scoped_pattern = _scoped_match_pattern(rel_type, direction)
-    return await _section_connections_from_scorecards(
+    return await _page_of_section(
         session,
         f"MATCH {scoped_pattern}",
         pubkey,
@@ -518,7 +485,7 @@ async def get_paginated_flagged_connections(
     One pass yields both the page and the DISTINCT flagged total; `with_total`
     only decides whether the total is returned.
     Returns (items, last_record_cursor_or_none, total_or_none)."""
-    return await _section_connections_from_scorecards(
+    return await _page_of_section(
         session,
         "MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)\n"
         "            WITH DISTINCT other",
@@ -640,7 +607,7 @@ async def get_user_graph_data(
         return known + unknown
 
     return UserGraphData(
-        influence=own[pubkey].influence if pubkey in own else None,
+        influence=own.get(pubkey, NO_SCORE).influence,
         **{name: rows(members) for name, members in zip(names, sections)},
     )
 
@@ -648,35 +615,6 @@ async def get_user_graph_data(
 # ============================================================================
 # Open Ranking (ORE) helpers
 # ============================================================================
-
-
-async def batch_influence_for_pubkeys(
-    pubkeys: list[str],
-    observer_pubkey: str,
-) -> dict[str, float | None]:
-    """The Observer's Influence for every pubkey in `pubkeys`; None where it
-    has no Scorecard. Used by ORE-03 (POST /rank/pubkeys).
-    """
-    if not pubkeys:
-        return {}
-
-    scored = await scores_by_pubkey(observer_pubkey, pubkeys)
-    return {pk: scored[pk].influence if pk in scored else None for pk in pubkeys}
-
-
-async def get_ta_observees_for_observer(
-    observer_pubkey: str, cutoff: float
-) -> set[str]:
-    """Observees the publisher would assert a TA for: stored influence at or above
-    the publish cutoff after the same 2-decimal rounding. One indexed range over
-    the Observer's Scorecards; no graph read."""
-    return {
-        pubkey
-        for pubkey, influence in await observees_at_or_above(
-            observer_pubkey, cutoff - 0.01
-        )
-        if round(influence, 2) >= cutoff
-    }
 
 
 async def get_inbound_count(
@@ -814,7 +752,7 @@ async def get_shortest_follow_hops(
 #     N     = 4 + floor(verified_follower_count / 500)
 #     alert = verified_reporter_count > N
 #
-# The work is split across three bounded queries rather than one big one,
+# The work is split across three bounded steps rather than one big one,
 # because the only expensive input is the verified follower count:
 #
 #   1. get_network_alert_candidates    — live reporter count, follower count
@@ -855,8 +793,7 @@ FOLLOWERS_PER_EXTRA_REPORT = 500
 # rather than in the service because the candidate prefilter below is derived
 # from it, and the two have to move together — the service's follower-count cap
 # is `FOLLOWERS_PER_EXTRA_REPORT * (reporters - BASE_REPORTER_THRESHOLD)`, which
-# a candidate under the prefilter would turn into a zero-or-negative Cypher
-# LIMIT.
+# a candidate under the prefilter would turn into a zero-or-negative cap.
 BASE_REPORTER_THRESHOLD = 4
 
 # N is at least BASE_REPORTER_THRESHOLD for everyone, so a candidate at or below
@@ -939,7 +876,7 @@ async def get_network_alert_candidates(
     return rows[:max_candidates]
 
 
-async def _live_counts_from_scorecards(
+async def _live_counts(
     session: AsyncNeoSession,
     rel_type: str,
     pubkeys: list[str],
@@ -983,7 +920,7 @@ async def count_above_cutoff_followers_capped(
     for a ±1 that can only move N at an exact multiple of
     FOLLOWERS_PER_EXTRA_REPORT.
 
-    `cap` is what makes this safe to run on a huge account. A row can only clear
+    A row can only clear
     the threshold when its verified follower count is below
     `FOLLOWERS_PER_EXTRA_REPORT * (verified_reporters - BASE_REPORTER_THRESHOLD)`,
     so counting past that point cannot change any decision. Pass that value as
@@ -991,22 +928,13 @@ async def count_above_cutoff_followers_capped(
     count == cap → the true count is at least `cap`, row fails.** A row that
     survives therefore always carries a real number, never a truncated one.
 
-    Caveat worth knowing: `cap` bounds the above-cutoff followers *collected*,
-    not the follower edges *scanned*. An account with many followers but few
-    above the cutoff never reaches the cap and still costs a full traversal of
-    its follower edges. The cap helps most where the risk is highest (accounts
-    with a large trusted following) and never hurts.
+    `cap` bounds the answer, not the work: every follower edge is still read.
 
-    Cypher forbids a LIMIT that varies per row, so callers bucket pubkeys by
-    identical `cap` and call this once per bucket.
+    Callers bucket pubkeys by identical `cap` and call this once per bucket.
     """
     if not pubkeys:
         return {}
-    # The cap bounded what Neo4j collected; here it only keeps the meaning
-    # of the result (a count at the cap is "at least the cap").
-    counts = await _live_counts_from_scorecards(
-        session, "FOLLOWS", pubkeys, observer, cutoff
-    )
+    counts = await _live_counts(session, "FOLLOWS", pubkeys, observer, cutoff)
     return {pubkey: min(count, int(cap)) for pubkey, count in counts.items()}
 
 
@@ -1018,15 +946,13 @@ async def count_verified_muters(
 ) -> dict[str, int]:
     """Above-threshold muter counts, keyed by pubkey.
 
-    Display-only — GrapeRank computes `trusted_muters` but doesn't persist it to
-    Neo4j, so there is nothing stored to read. Never part of the filter, so
+    Display-only — a Scorecard stores no muter count, so it is counted live.
+    Never part of the filter, so
     callers run it last, over the already-limited result rows.
     """
     if not pubkeys:
         return {}
-    return await _live_counts_from_scorecards(
-        session, "MUTES", pubkeys, observer, verified_threshold
-    )
+    return await _live_counts(session, "MUTES", pubkeys, observer, verified_threshold)
 
 
 # The edges a user's own events write: kind 3, 10000, 1984 and 10040.
@@ -1054,7 +980,7 @@ async def delete_outgoing_ratings(
     return await session.execute_write(work)
 
 
-async def count_nodes_without_user_id(session) -> tuple[int, int]:
+async def count_nodes_without_user_id(session: AsyncNeoSession) -> tuple[int, int]:
     """(nodes that should have a `user_id` and do not, nodes that cannot have one
     because their pubkey is not 64-char lowercase hex). Reads `user_id` on every
     node, `pubkey` only on those without one."""
@@ -1064,5 +990,5 @@ async def count_nodes_without_user_id(session) -> tuple[int, int]:
         RETURN sum(CASE WHEN well_formed THEN 1 ELSE 0 END) AS missing,
                sum(CASE WHEN well_formed THEN 0 ELSE 1 END) AS malformed
         """))
-    record = await result.single()
+    record = await result.single(strict=True)
     return record["missing"], record["malformed"]

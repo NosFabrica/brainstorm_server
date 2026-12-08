@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import pytest
 
+from app.repos.scorecard_repo import get_qualifying_asserters_for_observer
 from app.repos.tagging_repo import (
     get_dictionary_on_db,
     get_taggings_for_tag_on_db,
     upsert_tag_element_on_db,
     upsert_user_tagging_on_db,
 )
-from app.repos.user_repo import get_qualifying_asserters_for_observer
 from app.services.tagging_parse import TagElement, UserTagging
+from tests.integration.scorecards import needs_scorecard_db
 from tests.integration.tagging_harness import run_with_db_and_graph
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 OBSERVER_A = "a" * 64
 OBSERVER_B = "b" * 64

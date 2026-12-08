@@ -18,17 +18,18 @@ from app.repos.event_tagging_repo import (
     upsert_event_tagging_on_db,
     upsert_tagging_header_on_db,
 )
+from app.repos.scorecard_repo import get_qualifying_asserters_for_observer
 from app.repos.tagging_repo import upsert_tag_element_on_db
-from app.repos.user_repo import get_qualifying_asserters_for_observer
 from app.services.tagging_parse import EventTagging, TagElement, TaggingHeader
 from app.services.trusted_list_service import TargetView, plan_content_lists
+from tests.integration.scorecards import needs_scorecard_db
 from tests.integration.tagging_harness import (
     run_with_db,
     run_with_db_and_graph,
-    seed_influence,
+    seed_scored_users,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 OBSERVER_X = "1" * 64
 OBSERVER_Y = "2" * 64
@@ -96,7 +97,7 @@ def test_two_observers_get_different_content_dictionaries_from_same_taggings():
         await db.flush()
         out = {}
         # Y's web of trust holds HEAVY only.
-        await seed_influence({HEAVY: 0.9}, OBSERVER_Y)
+        await seed_scored_users({HEAVY: 0.9}, OBSERVER_Y)
         for observer in (OBSERVER_X, OBSERVER_Y):
             weights = await get_qualifying_asserters_for_observer(
                 pubkeys=[HEAVY, LIGHT],

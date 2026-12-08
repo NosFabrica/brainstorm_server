@@ -16,10 +16,11 @@ from app.repos.event_tagging_repo import (
 )
 from app.services.tagging_parse import EventTagging, TaggingHeader
 from scripts.backfill_event_taggings import replay
+from tests.integration.scorecards import needs_scorecard_db
 from tests.integration.tagging_harness import run_with_db
 from tests.test_event_tagging_ingest import _header, _tagging
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 AUTHOR = "2" * 64
 ASSERTER = "b" * 64

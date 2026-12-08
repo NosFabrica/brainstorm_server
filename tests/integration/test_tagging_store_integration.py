@@ -14,9 +14,10 @@ from app.repos.tagging_repo import (
     upsert_user_tagging_on_db,
 )
 from app.services.tagging_parse import TagElement, UserTagging
+from tests.integration.scorecards import needs_scorecard_db
 from tests.integration.tagging_harness import run_with_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 AUTHOR = "a" * 64
 ASSERTER = "b" * 64

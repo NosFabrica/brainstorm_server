@@ -43,9 +43,10 @@ from app.db_models import BrainstormNsec, McpClient, McpGrant
 from app.services import mcp_oauth_service
 from app.services.mcp_oauth_service import s256
 from app.utils.datetimes import utc_now
-from tests.integration.tagging_harness import seed_influence
+from tests.integration.scorecards import needs_scorecard_db
+from tests.integration.tagging_harness import seed_scored_users
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 BASE = settings.mcp_public_url
 LOOPBACK = "http://127.0.0.1/callback"
@@ -228,7 +229,7 @@ async def _seed_graph(driver, pks: dict[str, str]) -> None:
     """me -> alice -> bob, and carol nobody follows; scores from me's view."""
     me = pks["me"]
     influence = {"alice": 0.9, "bob": 0.4, "carol": 0.01}
-    await seed_influence({pk: influence.get(name, 1.0) for name, pk in pks.items()}, me)
+    await seed_scored_users({pk: influence.get(name, 1.0) for name, pk in pks.items()}, me)
     async with driver.session() as session:
         for src, dst in (("me", "alice"), ("alice", "bob")):
             await session.run(

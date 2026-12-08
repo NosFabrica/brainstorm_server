@@ -126,7 +126,7 @@ def test_cap_is_exactly_the_point_where_a_row_can_no_longer_alert(
 
 
 def test_cap_is_never_below_one_bucket():
-    """The prefilter is what keeps the cap a legal Cypher LIMIT.
+    """The prefilter is what keeps the cap positive.
 
     Anything at or below the threshold floor would cap at zero or less. Pinned
     to the constant so raising the floor without the prefilter fails here.
@@ -468,7 +468,7 @@ def test_unserializable_influence_becomes_null(client, mock_graph, bad_influence
 
 
 def test_missing_hops_is_tolerated(client, mock_graph):
-    """hops_<observer> is absent until the observer's first GrapeRank run."""
+    """A candidate with no Scorecard has no hops."""
     mock_graph["candidates"].return_value = [
         _candidate(_pk(), stored_followers=0, hops=None)
     ]

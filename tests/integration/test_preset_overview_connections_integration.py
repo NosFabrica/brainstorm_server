@@ -30,8 +30,9 @@ from tests.integration.preset_graph import (
     fresh_driver,
     seed_graph,
 )
+from tests.integration.scorecards import needs_scorecard_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 # node name -> (influence, verified reporters). influence None = property absent.
 #

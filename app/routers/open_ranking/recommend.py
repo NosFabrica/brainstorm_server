@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
 from app.core.search_relay import SearchRelayUnavailable, fetch_events
-from app.repos.user_repo import batch_influence_for_pubkeys
+from app.repos.scorecard_repo import batch_influence_for_pubkeys
 from app.routers.open_ranking.availability import ensure_pov_available
 from app.routers.open_ranking.capabilities import (
     algorithm_requires_topic,

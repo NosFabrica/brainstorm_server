@@ -113,14 +113,14 @@ def test_sampled_estimate_never_exceeds_the_dense_seconds(monkeypatch):
 
 
 def test_expected_set_uses_the_publishers_rounding(monkeypatch):
-    from app.repos import user_repo
+    from app.repos import scorecard_repo
 
     async def stored(observer, floor):
         assert observer == OBSERVER and floor == pytest.approx(0.04)
         return [("in", 0.0496), ("out", 0.0449)]
 
-    monkeypatch.setattr(user_repo, "observees_at_or_above", stored)
-    got = asyncio.run(user_repo.get_ta_observees_for_observer(OBSERVER, 0.05))
+    monkeypatch.setattr(scorecard_repo, "observees_at_or_above", stored)
+    got = asyncio.run(scorecard_repo.get_ta_observees_for_observer(OBSERVER, 0.05))
     assert got == {"in"}
 
 

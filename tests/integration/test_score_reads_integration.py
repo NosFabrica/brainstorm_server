@@ -8,15 +8,15 @@ import asyncio
 import secrets
 
 import pytest
-from neo4j import AsyncGraphDatabase
-from sqlalchemy import text
 
 from app.core.config import settings
-from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
+from app.core.scorecard_database import dispose_scorecard_engine
 from app.core.tier_thresholds import TIER_NAMES, classify_tier
-from app.repos import user_repo
+from app.repos import scorecard_repo, user_repo
 from app.repos.scorecard_repo import MissingUserIds
 from app.repos.user_id_repo import ids_for
+from tests.integration.preset_graph import fresh_driver
+from tests.integration.scorecards import forget_scorecards, seed_scorecard_rows
 from tests.integration.test_user_ids_integration import migrated  # noqa: F401
 
 pytestmark = [
@@ -47,6 +47,7 @@ SCORES = {
     "edge_high": 0.5,
     "edge_medium_high": 0.2,
     "edge_medium": 0.07,
+    "medium_low": 0.065,
     "edge_line": 0.0625,
     # Network alerts: five reporters above the cutoff, on a reachable target.
     "r3": 0.5,
@@ -67,6 +68,7 @@ PAGED = (
     "edge_high",
     "edge_medium_high",
     "edge_medium",
+    "medium_low",
     "edge_line",
 )
 VERIFIED_LINE = 0.0625
@@ -90,12 +92,17 @@ SUBJECT_EDGES = [
     ("b", "MUTES", "out"),
     ("d", "REPORTS", "out"),
 ]
-# Who reports whom among the people, by name; "subject" is the subject (0.25).
+# Who reports whom, by name; `_seed` builds the REPORTS edges from this.
+# "subject" is the subject (0.25); c is below the reporter cutoff.
 REPORTERS = {
     **{target: ["r1", "r2", "c"] for target in ("a", "unscored", "below_flagged")},
     "d": ["r1", "r2", "c", "subject"],
     "b": ["r1"],
     "once_reported": ["r1"],
+    **{
+        target: ["r1", "r2", "r3", "r4", "r5", "c"]
+        for target in ("alerted", "alerted_scored", "alerted_unreached")
+    },
 }
 
 
@@ -150,35 +157,12 @@ async def _seed(g: Graph, driver) -> None:
             src=g.no_id,
             dst=g.subject,
         )
-        # Two trusted reporters on a verified, an unverified and an unscored
-        # user; c is below the reporter cutoff, so its report never counts.
-        for reporter in ("r1", "r2", "c"):
-            for target in ("a", "d", "unscored", "below_flagged"):
+        for target, reporters in REPORTERS.items():
+            for reporter in reporters:
                 await s.run(
                     "MATCH (x:NostrUser {pubkey: $src}), (y:NostrUser {pubkey: $dst})"
                     " MERGE (x)-[:REPORTS]->(y)",
-                    src=g.people[reporter],
-                    dst=g.people[target],
-                )
-        await s.run(
-            "MATCH (x:NostrUser {pubkey: $src}), (y:NostrUser {pubkey: $dst})"
-            " MERGE (x)-[:REPORTS]->(y)",
-            src=g.people["r1"],
-            dst=g.people["b"],
-        )
-        await s.run(
-            "MATCH (x:NostrUser {pubkey: $src}), (y:NostrUser {pubkey: $dst})"
-            " MERGE (x)-[:REPORTS]->(y)",
-            src=g.people["r1"],
-            dst=g.people["once_reported"],
-        )
-        # c is below the reporter cutoff: six reporters, five of them live.
-        for reporter in ("r1", "r2", "r3", "r4", "r5", "c"):
-            for target in ("alerted", "alerted_scored", "alerted_unreached"):
-                await s.run(
-                    "MATCH (x:NostrUser {pubkey: $src}), (y:NostrUser {pubkey: $dst})"
-                    " MERGE (x)-[:REPORTS]->(y)",
-                    src=g.people[reporter],
+                    src=g.subject if reporter == "subject" else g.people[reporter],
                     dst=g.people[target],
                 )
         await s.run(
@@ -187,18 +171,13 @@ async def _seed(g: Graph, driver) -> None:
             src=g.observer,
             dst=g.people["alerted"],
         )
-    async with scorecard_session() as db:
-        for pk, value in [
-            *((g.people[name], value) for name, value in SCORES.items()),
-            (g.subject, 0.25),
-        ]:
-            await db.execute(
-                text(
-                    "INSERT INTO scorecard VALUES (:o, :e, :influence, 2, 0)"
-                    " ON CONFLICT DO NOTHING"
-                ),
-                {"o": ids[g.observer], "e": ids[pk], "influence": value},
-            )
+    await seed_scorecard_rows(
+        g.observer,
+        [
+            *((g.people[name], value, 2, 0) for name, value in SCORES.items()),
+            (g.subject, 0.25, 2, 0),
+        ],
+    )
 
 
 async def _cleanup(g: Graph, driver) -> None:
@@ -207,27 +186,14 @@ async def _cleanup(g: Graph, driver) -> None:
             "MATCH (n:NostrUser) WHERE n.pubkey IN $pks DETACH DELETE n",
             pks=[*g.all, g.no_id],
         )
-    async with scorecard_session() as db:
-        await db.execute(
-            text(
-                "DELETE FROM scorecard s USING nostr_user u"
-                " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
-            ),
-            {"p": g.all},
-        )
-        await db.execute(
-            text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"), {"p": g.all}
-        )
+    await forget_scorecards(g.all)
 
 
 def _read(g: Graph, read):
     """`read(session)` over the seeded graph."""
 
     async def _run():
-        driver = AsyncGraphDatabase.driver(
-            settings.neo4j_db_url,
-            auth=(settings.neo4j_db_username, settings.neo4j_db_password),
-        )
+        driver = fresh_driver()
         try:
             await _seed(g, driver)
             async with driver.session() as session:
@@ -281,7 +247,7 @@ def test_batch_influence(graph):
     wanted = [*graph.people.values(), graph.no_id, graph.unknown]
 
     async def read(session):
-        return await user_repo.batch_influence_for_pubkeys(wanted, graph.observer)
+        return await scorecard_repo.batch_influence_for_pubkeys(wanted, graph.observer)
 
     by_pubkey = {pk: name for name, pk in graph.people.items()}
     assert _read(graph, read) == {
@@ -293,7 +259,7 @@ def test_qualifying_asserters(graph):
     wanted = [*graph.people.values(), graph.unknown]
 
     async def read(session):
-        return await user_repo.get_qualifying_asserters_for_observer(
+        return await scorecard_repo.get_qualifying_asserters_for_observer(
             wanted, graph.observer, 0.125
         )
 
@@ -595,8 +561,12 @@ def test_graph_data(graph):
     assert answer[0]["influence"] == 0.25
     for kind, rel, direction in user_repo._STATS_KINDS:
         members = _members(graph, rel, direction)
-        assert {row["pubkey"]: row["influence"] for row in answer[0][kind]} == {
-            pk: SCORES.get(name or "") for pk, name in members.items()
+        assert {
+            row["pubkey"]: (row["influence"], row["trusted_reporters"])
+            for row in answer[0][kind]
+        } == {
+            pk: (SCORES.get(name or ""), _live_reporters(name))
+            for pk, name in members.items()
         }, kind
     assert answer[1]["followed_by"] == [] and answer[1]["influence"] is None
 
@@ -711,7 +681,7 @@ def test_capped_follower_counts(graph, cap):
 
 def test_ta_observees(graph):
     async def read(session):
-        return await user_repo.get_ta_observees_for_observer(graph.observer, 0.3)
+        return await scorecard_repo.get_ta_observees_for_observer(graph.observer, 0.3)
 
     answer = _read(graph, read)
     assert answer == {

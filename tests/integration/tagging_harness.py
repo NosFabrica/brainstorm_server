@@ -24,6 +24,7 @@ from app.db_models import (
     NostrTaggingHeader,
     NostrUserTagging,
 )
+from tests.integration.preset_graph import fresh_driver
 from tests.integration.scorecards import forget_scorecards, seed_scorecards
 
 # Every table the tagging tests write, story 1's and story 2's.
@@ -80,7 +81,7 @@ def run_with_db_and_graph(work, nodes: dict[str, float | None], observer: str):
             auth=(settings.neo4j_db_username, settings.neo4j_db_password),
         )
         try:
-            await seed_influence(nodes, observer)
+            await seed_scored_users(nodes, observer)
             async with factory() as db:
                 await clean_tagging_tables(db)
             async with factory() as db:
@@ -103,20 +104,12 @@ def run_with_db_and_graph(work, nodes: dict[str, float | None], observer: str):
     return asyncio.run(_go())
 
 
-def neo_driver():
-    """A fresh Neo4j driver bound to whatever loop calls this."""
-    return AsyncGraphDatabase.driver(
-        settings.neo4j_db_url,
-        auth=(settings.neo4j_db_username, settings.neo4j_db_password),
-    )
-
-
-async def seed_influence(nodes: dict[str, float | None], observer: str) -> None:
+async def seed_scored_users(nodes: dict[str, float | None], observer: str) -> None:
     """Make each pubkey a user with its id, and give `observer` a Scorecard for
     the ones with an influence. Awaited inside the caller's own loop so it
     composes with end-to-end service tests."""
     ids = await seed_scorecards(observer, nodes)
-    driver = neo_driver()
+    driver = fresh_driver()
     try:
         async with driver.session() as session:
             for pk in nodes:

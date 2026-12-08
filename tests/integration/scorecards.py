@@ -1,10 +1,16 @@
 """Scorecards for integration fixtures. Call inside the test's own loop."""
 
+import pytest
 from sqlalchemy import text
 
+from app.core.config import settings
 from app.core.scorecard_database import scorecard_session
 from app.repos.scorecard_repo import set_observer_scores_on_db
 from app.repos.user_id_repo import ids_for
+
+needs_scorecard_db = pytest.mark.skipif(
+    not settings.scorecard_db_url, reason="SCORECARD_DB_URL is not set"
+)
 
 
 async def seed_scorecard_rows(
