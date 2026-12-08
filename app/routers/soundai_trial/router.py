@@ -15,11 +15,13 @@ from typing import Any
 
 import anyio
 import httpx
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from starlette.types import Receive, Scope, Send
 
 from app.core.config import settings
+from app.core.database import get_db
 from app.core.loggr import loggr
 from app.routers.soundai_trial import client as soundai
 
@@ -49,6 +51,8 @@ _PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
 SLOT_LEAK_SECONDS = 15 * 60
 RETRY_AFTER_SECONDS = "30"
 UNREACHABLE_REASON = "soundai-unreachable"
+# On this route's own 429, so it can't be taken for SoundAI's.
+BUSY_REASON = "soundai-trial-busy"
 
 
 class Slot:
@@ -89,10 +93,10 @@ class _RepeatedField(ValueError):
 
 
 def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    keys = [k for k, _ in pairs]
-    if len(set(keys)) != len(keys):
+    built = dict(pairs)
+    if len(built) != len(pairs):
         raise _RepeatedField
-    return dict(pairs)
+    return built
 
 
 def checked(raw: bytes) -> tuple[dict[str, Any], None] | tuple[None, str]:
@@ -109,11 +113,6 @@ def checked(raw: bytes) -> tuple[dict[str, Any], None] | tuple[None, str]:
         return None, "the body must be JSON"
     why = _breaks_a_rule(body)
     return (None, why) if why is not None else (body, None)
-
-
-def refusal(raw: bytes) -> str | None:
-    """Why SoundAI would refuse this chat body; None when it may go."""
-    return checked(raw)[1]
 
 
 def _breaks_a_rule(body: Any) -> str | None:
@@ -214,11 +213,18 @@ async def models() -> Response:
     "/v1/chat/completions",
     summary="One chat completion from SoundAI, checked against its rules first",
 )
-async def chat_completions(request: Request) -> Response:
+async def chat_completions(
+    request: Request, db: AsyncDBSession = Depends(get_db)
+) -> Response:
     raw = await request.body()
     body, why = checked(raw)
     if body is None:
         return JSONResponse(status_code=422, content={"detail": why})
+    # The sign-in check's session (the same one, cached for the request) would
+    # otherwise stay checked out, idle in a transaction, until the answer has
+    # streamed: get_db commits only after the response. Closed, it holds no
+    # connection, and that commit takes none.
+    await db.close()
     return await forward_chat(raw, body["model"])
 
 
@@ -232,14 +238,20 @@ async def forward_chat(raw: bytes, model: str) -> Response:
         "POST",
         soundai.url("/chat/completions"),
         content=raw,
-        headers={**soundai.auth_headers(), "Content-Type": "application/json"},
+        headers={
+            **soundai.auth_headers(),
+            "Content-Type": "application/json",
+            # Uncompressed: a proxy compressing the event stream would hold
+            # tokens back to fill a block, and skew the timings measured.
+            "Accept-Encoding": "identity",
+        },
     )
     token = slot.take()
     if token is None:
         return JSONResponse(
             status_code=429,
             content={"detail": "a SoundAI call is already running here"},
-            headers={"Retry-After": RETRY_AFTER_SECONDS},
+            headers={"Retry-After": RETRY_AFTER_SECONDS, "X-Reason": BUSY_REASON},
         )
     started = time.monotonic()
     try:

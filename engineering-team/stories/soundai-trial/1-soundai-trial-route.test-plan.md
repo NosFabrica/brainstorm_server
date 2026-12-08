@@ -130,6 +130,20 @@ send never yielded, now it does, as a real server's does), the slot checked as h
 nested past the recursion limit (422, not 500), and an unexpected mid-stream error logged as "failed", not as the
 caller leaving. After the fix: 72 passed. The body is also parsed once per call now (`checked`), not twice.
 
+### At the second audit
+
+Six minor findings, fixed. Red first (`/tmp/claude-0/s/929944404090/scratchpad/audit/red2.log`: 3 failed, 70
+passed), then green (73 passed):
+
+- **S8 — the request's database session is closed before SoundAI is called.**
+  `test_db_session_is_closed_before_soundai_is_called`: the upstream sees the session already closed. (Checked
+  separately that `get_db`'s commit after `close()` takes no connection.)
+- U6 also asserts `Accept-Encoding: identity` on the forwarded call; U8 asserts `X-Reason: soundai-trial-busy` on the
+  route's own 429.
+- Not behaviour, so no new handle: the unused `refusal()` removed, the duplicate-field check made cheaper (one
+  `dict` and a size compare per object), and the package's CLAUDE.md says why the `SOUNDAI_*` variables are not in
+  `docker-compose.yml`.
+
 ## Error paths per external dependency
 
 | Dependency | Path | Handle |

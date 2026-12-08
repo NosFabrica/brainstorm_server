@@ -125,6 +125,16 @@ def trial(monkeypatch):
     return upstream
 
 
+class FakeSession:
+    """Stands in for the request's database session; records `close()`."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 def mounted_app(
     as_pubkey: str | None = ADMIN, real_token_check: bool = False
 ) -> FastAPI:
@@ -135,10 +145,13 @@ def mounted_app(
     app = FastAPI()
     app.include_router(target)
 
-    async def _no_db():
-        yield None
+    session = FakeSession()
+    app.state.fake_session = session
 
-    app.dependency_overrides[get_db] = _no_db
+    async def _db():
+        yield session
+
+    app.dependency_overrides[get_db] = _db
     if not real_token_check:
 
         async def _as(request: Request) -> None:
@@ -346,6 +359,25 @@ def test_valid_call_is_forwarded_as_sent_with_the_servers_key(trial):  # U6
     assert trial.bodies[0] == raw
     assert sent.headers["authorization"] == f"Bearer {KEY}"
     assert sent.headers["content-type"] == "application/json"
+    # Uncompressed, so no proxy holds tokens back to fill a gzip block.
+    assert sent.headers["accept-encoding"] == "identity"
+
+
+def test_db_session_is_closed_before_soundai_is_called(trial):  # S8
+    """The sign-in check's session would otherwise stay checked out, idle in
+    a transaction, for the whole streamed answer."""
+    app = mounted_app()
+    session = app.state.fake_session
+    answer_as_default = trial.reply
+    closed_when_sent: list[bool] = []
+
+    def watching(request: httpx.Request) -> Any:
+        closed_when_sent.append(session.closed)
+        return answer_as_default(request)
+
+    trial.reply = watching
+    assert post(TestClient(app), chat_body()).status_code == 200
+    assert closed_when_sent == [True]
 
 
 def test_callers_authorization_and_headers_are_not_forwarded(trial):  # S1
@@ -510,6 +542,8 @@ def test_second_call_while_one_runs_gets_429(trial):  # U8
     answer = post(TestClient(mounted_app()), chat_body())
     assert answer.status_code == 429
     assert answer.headers["retry-after"] == "30"
+    # Told apart from SoundAI's own 429, whose Retry-After passes through.
+    assert answer.headers["x-reason"] == "soundai-trial-busy"
     assert trial.requests == []
 
 
