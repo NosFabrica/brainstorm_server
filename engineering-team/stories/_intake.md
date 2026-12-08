@@ -91,3 +91,22 @@ OAuth 2.1 authorization server, consent at Brainstorm-UI, a hand-written JSON-RP
 and the ADR classification approved together. Gate-command deviation, as for the dictionary story: `poe check_all`
 with integration tests deselected; this story's own integration tests were run against a local PostgreSQL 16 and
 Redis.
+
+---
+
+## 2026-12-08 — A switched-off trial route to SoundAI's model, for staging
+
+**Raw request (operator, in the session that benchmarked the Observer's writer):** "should we add an easy to remove
+module to the brainstorm-server so that we can deploy to staging for testing and remove if SouindAI is not a good
+plan?"
+
+**Classification:** Feature (new behavior). Light profile; no irreversibility trigger found (the closest,
+content-type, judged not to apply to a new admin-only route off by default), so a **Design note**.
+
+**Story:** `stories/soundai-trial/1-soundai-trial-route.md`.
+
+**Epic:** none (a trial, to be reverted or replaced).
+
+**Gate A (2026-12-08, operator):** scope, approach (an admin-only pass-through behind a flag, checking SoundAI's
+rules first, one call at a time) and the Design-note classification approved ("yes, go ahead"). Gate-command
+deviation as for the dictionary and MCP stories: `poe check_all` with integration tests deselected.
