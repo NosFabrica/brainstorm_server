@@ -7,18 +7,26 @@ from app.repos.scorecard_repo import set_observer_scores_on_db
 from app.repos.user_id_repo import ids_for
 
 
+async def seed_scorecard_rows(
+    observer: str, rows: list[tuple[str, float, int, int | None]]
+) -> dict[str, int]:
+    """Give `observer` and every pubkey a User id, and `observer` these Scorecards:
+    (pubkey, influence, hops, verified followers or None). Returns the ids."""
+    ids = await ids_for([observer, *(row[0] for row in rows)])
+    async with scorecard_session() as db:
+        await set_observer_scores_on_db(db, ids[observer], rows)
+    return ids
+
+
 async def seed_scorecards(
     observer: str, scores: dict[str, float | None]
 ) -> dict[str, int]:
-    """Give `observer` and every pubkey a User id, and `observer` a Scorecard for
-    each pubkey with an Influence. Returns the ids."""
+    """As `seed_scorecard_rows`, at one hop with no verified followers; a pubkey
+    with no Influence gets its id and no Scorecard."""
     ids = await ids_for([observer, *scores])
-    async with scorecard_session() as db:
-        await set_observer_scores_on_db(
-            db,
-            ids[observer],
-            [(pk, inf, 1, 0) for pk, inf in scores.items() if inf is not None],
-        )
+    await seed_scorecard_rows(
+        observer, [(pk, inf, 1, 0) for pk, inf in scores.items() if inf is not None]
+    )
     return ids
 
 

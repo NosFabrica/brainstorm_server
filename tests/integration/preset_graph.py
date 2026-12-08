@@ -16,9 +16,7 @@ from nostr_sdk import Keys
 import app.services.user_service as user_service_module
 from app.api import app
 from app.core.config import settings
-from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
-from app.repos.scorecard_repo import set_observer_scores_on_db
-from app.repos.user_id_repo import ids_for
+from app.core.scorecard_database import dispose_scorecard_engine
 from app.routers.user.dependencies import get_verified_cutoffs
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
@@ -62,49 +60,6 @@ def seed_scores(observer: str, scores: dict[str, float]) -> None:
             await dispose_scorecard_engine()
 
     asyncio.run(_seed())
-
-
-def scorecards_from_props(observer: str, pubkeys: list[str]) -> None:
-    """For fixtures still written as node properties: give each of `pubkeys` its
-    User id, and `observer` a Scorecard from the node's `influence_<observer>`,
-    `hops_<observer>` and `trusted_followers_<observer>`. A node without the
-    influence property gets no Scorecard."""
-
-    async def _mirror() -> None:
-        driver = fresh_driver()
-        try:
-            ids = await ids_for([observer, *pubkeys])
-            async with driver.session() as session:
-                result = await session.run(
-                    """
-                    UNWIND $rows AS row
-                    MATCH (u:NostrUser {pubkey: row.pubkey})
-                    SET u.user_id = row.id
-                    RETURN u.pubkey AS pubkey, u[$influence] AS influence,
-                        u[$hops] AS hops, u[$followers] AS followers
-                    """,
-                    rows=[{"pubkey": pk, "id": ids[pk]} for pk in pubkeys],
-                    influence=f"influence_{observer}",
-                    hops=f"hops_{observer}",
-                    followers=f"trusted_followers_{observer}",
-                )
-                rows = [
-                    (
-                        r["pubkey"],
-                        r["influence"],
-                        1 if r["hops"] is None else r["hops"],
-                        r["followers"],
-                    )
-                    async for r in result
-                    if r["influence"] is not None
-                ]
-            async with scorecard_session() as db:
-                await set_observer_scores_on_db(db, ids[observer], rows)
-        finally:
-            await driver.close()
-            await dispose_scorecard_engine()
-
-    asyncio.run(_mirror())
 
 
 def forget_users(pubkeys: list[str]) -> None:

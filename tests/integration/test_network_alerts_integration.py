@@ -1,6 +1,6 @@
-"""Integration tests for GET /networkAlerts against a real Neo4j.
+"""Integration tests for GET /networkAlerts against a real Neo4j and Scorecard database.
 
-Requires Neo4j reachable at ``settings.neo4j_db_url``. Run explicitly with::
+Requires Neo4j at ``settings.neo4j_db_url`` and ``SCORECARD_DB_URL``. Run explicitly with::
 
     poetry run pytest tests/integration/test_network_alerts_integration.py -m integration
 
@@ -8,10 +8,9 @@ These cover what the mocked suite structurally cannot: that the Cypher parses,
 that REPORTS anchoring and live-edge section membership behave as intended, and
 that the capped follower count truncates where it should.
 
-Fixture graph — all per-observer properties are set from alice's perspective
-(``influence_<alice>``, ``trusted_followers_<alice>``, ...). ``tf`` is the
-stored verified-follower count, and ``None`` means the property is absent, which
-is what forces the counted fallback. ``tr`` is the number of REPORTS edges from
+Fixture graph — every score is one of alice's Scorecards. ``tf`` is the stored
+verified-follower count, and ``None`` means the Scorecard carries none, which is
+what forces the counted fallback. ``tr`` is the number of REPORTS edges from
 verified reporters (influence 0.8); ``weak`` adds edges from reporters below the
 0.1 reporter cutoff. ``N`` is ``4 + floor(tf / 500)``; a row alerts when its
 verified reporter count is strictly greater than N.
@@ -59,7 +58,8 @@ from app.core import scorecard_database
 from app.core.config import settings
 from app.repos.user_repo import count_above_cutoff_followers_capped
 from app.services.verified_cutoffs import VerifiedCutoffs
-from tests.integration.preset_graph import forget_users, scorecards_from_props
+from tests.integration.preset_graph import forget_users
+from tests.integration.scorecards import seed_scorecard_rows
 
 pytestmark = pytest.mark.integration
 
@@ -97,6 +97,26 @@ def _fresh_driver():
     )
 
 
+def _score(observer: str, rows: list[tuple[str, float, int, int | None]]) -> None:
+    """Store the observer's Scorecards and put each user's id on its node."""
+
+    async def _go():
+        driver = _fresh_driver()
+        try:
+            ids = await seed_scorecard_rows(observer, rows)
+            async with driver.session() as s:
+                await s.run(
+                    "UNWIND $rows AS row MATCH (u:NostrUser {pubkey: row.pk})"
+                    " SET u.user_id = row.id",
+                    rows=[{"pk": pk, "id": ids[pk]} for pk, *_ in rows],
+                )
+        finally:
+            await driver.close()
+            await scorecard_database.dispose_scorecard_engine()
+
+    asyncio.run(_go())
+
+
 @pytest.fixture(scope="module")
 def graph():
     """Seed the fixture graph; yield {name: hex_pubkey}; clean up after."""
@@ -111,9 +131,8 @@ def graph():
     pks = {name: Keys.generate().public_key().to_hex() for name in names}
     alice = pks["alice"]
 
-    inf_key = f"influence_{alice}"
-    hops_key = f"hops_{alice}"
-    tf_key = f"trusted_followers_{alice}"
+    # (pubkey, influence, hops, verified followers) as alice scores each.
+    scores: list[tuple[str, float, int, int | None]] = []
 
     async def _report(s, reporters, target):
         await s.run(
@@ -134,26 +153,13 @@ def graph():
                 for name, finf in [(r, 0.8) for r in _VERIFIED_REPORTERS] + [
                     (r, 0.05) for r in _WEAK_REPORTERS
                 ]:
-                    await s.run(
-                        f"MERGE (r:NostrUser {{pubkey: $pk}}) SET r.`{inf_key}` = $inf",
-                        pk=pks[name],
-                        inf=finf,
-                    )
+                    await s.run("MERGE (r:NostrUser {pubkey: $pk})", pk=pks[name])
+                    scores.append((pks[name], finf, 1, None))
                 for name, (inf, tf, tr, followed, weak) in _FIXTURE.items():
-                    # tf is set only when not None — absent means "no GrapeRank
-                    # run has written trusted_followers for this observer yet".
-                    tf_clause = f", n.`{tf_key}` = $tf" if tf is not None else ""
-                    await s.run(
-                        f"""
-                        MERGE (n:NostrUser {{pubkey: $pk}})
-                        SET n.`{inf_key}` = $inf,
-                            n.`{hops_key}` = 2
-                            {tf_clause}
-                        """,
-                        pk=pks[name],
-                        inf=inf,
-                        tf=tf,
-                    )
+                    # tf None means no GrapeRank run has stored a verified
+                    # follower count for this observer yet.
+                    await s.run("MERGE (n:NostrUser {pubkey: $pk})", pk=pks[name])
+                    scores.append((pks[name], inf, 2, tf))
                     if followed:
                         await s.run(
                             """
@@ -169,21 +175,20 @@ def graph():
 
                 # Followers of `fallback_counted`, straddling the cutoff.
                 for fname, finf in _FALLBACK_FOLLOWERS + _FALLBACK_WEAK_FOLLOWERS:
+                    scores.append((pks[fname], finf, 1, None))
                     await s.run(
-                        f"""
-                        MERGE (f:NostrUser {{pubkey: $fpk}})
-                        SET f.`{inf_key}` = $finf
-                        MERGE (b:NostrUser {{pubkey: $target}})
+                        """
+                        MERGE (f:NostrUser {pubkey: $fpk})
+                        MERGE (b:NostrUser {pubkey: $target})
                         MERGE (f)-[:FOLLOWS]->(b)
                         """,
                         fpk=pks[fname],
-                        finf=finf,
                         target=pks["fallback_counted"],
                     )
                     await s.run(
-                        f"""
-                        MERGE (f:NostrUser {{pubkey: $fpk}})
-                        MERGE (b:NostrUser {{pubkey: $target}})
+                        """
+                        MERGE (f:NostrUser {pubkey: $fpk})
+                        MERGE (b:NostrUser {pubkey: $target})
                         MERGE (f)-[:FOLLOWS]->(b)
                         """,
                         fpk=pks[fname],
@@ -192,21 +197,18 @@ def graph():
 
                 # Alice is above the bar and follows several fixtures, so she
                 # counts toward their verified-follower totals.
-                await s.run(
-                    f"""
-                    MERGE (a:NostrUser {{pubkey: $alice}})
-                    SET a.`{inf_key}` = 0.99, a.`{tf_key}` = 0
-                    """,
-                    alice=alice,
-                )
+                await s.run("MERGE (a:NostrUser {pubkey: $alice})", alice=alice)
+                scores.append((alice, 0.99, 1, 0))
                 await _report(s, _VERIFIED_REPORTERS, "alice")
 
                 # Two muters on direct_flagged: only the above-cutoff one counts.
+                scores.append((pks["muter_verified"], 0.60, 1, None))
+                scores.append((pks["muter_weak"], 0.001, 1, None))
                 await s.run(
-                    f"""
-                    MERGE (mv:NostrUser {{pubkey: $mv}}) SET mv.`{inf_key}` = 0.60
-                    MERGE (mw:NostrUser {{pubkey: $mw}}) SET mw.`{inf_key}` = 0.001
-                    MERGE (b:NostrUser {{pubkey: $target}})
+                    """
+                    MERGE (mv:NostrUser {pubkey: $mv})
+                    MERGE (mw:NostrUser {pubkey: $mw})
+                    MERGE (b:NostrUser {pubkey: $target})
                     MERGE (mv)-[:MUTES]->(b)
                     MERGE (mw)-[:MUTES]->(b)
                     """,
@@ -229,7 +231,7 @@ def graph():
             await driver.close()
 
     asyncio.run(_seed())
-    scorecards_from_props(alice, list(pks.values()))
+    _score(alice, scores)
     yield pks
     asyncio.run(_cleanup())
     forget_users(list(pks.values()))
@@ -405,14 +407,13 @@ def test_retracting_reports_drops_the_alert_on_the_next_request(graph):
 
     asyncio.run(
         _run(
-            f"""
-            MATCH (a:NostrUser {{pubkey: $alice}})
-            MERGE (b:NostrUser {{pubkey: $target}})
-            SET b.`influence_{alice}` = 0.4, b.`trusted_followers_{alice}` = 0
+            """
+            MATCH (a:NostrUser {pubkey: $alice})
+            MERGE (b:NostrUser {pubkey: $target})
             MERGE (a)-[:FOLLOWS]->(b)
             WITH b
             UNWIND $reporters AS rpk
-            MATCH (r:NostrUser {{pubkey: rpk}})
+            MATCH (r:NostrUser {pubkey: rpk})
             MERGE (r)-[:REPORTS]->(b)
             """,
             alice=alice,
@@ -420,7 +421,7 @@ def test_retracting_reports_drops_the_alert_on_the_next_request(graph):
             reporters=reporters,
         )
     )
-    scorecards_from_props(alice, [target])
+    _score(alice, [(target, 0.4, 1, 0)])
     try:
         before = _fetch(alice)
         assert target in {i["pubkey"] for i in before["directFollows"]}
@@ -464,7 +465,7 @@ def test_verified_muter_count_excludes_below_cutoff_muters(graph):
 
 
 # ---------------------------------------------------------------------------
-# Counted-fallback path (no stored trusted_followers_<observer>)
+# Counted-fallback path (no stored verified follower count)
 # ---------------------------------------------------------------------------
 def test_missing_stored_count_is_counted_from_the_graph(graph):
     """fallback_counted has no stored property; 3 of its 4 seeded followers
@@ -480,7 +481,7 @@ def test_stored_and_counted_paths_agree(graph):
     """The regression this ticket exists for.
 
     `stored_twin` and `fallback_counted` have identical follower sets; only the
-    first has `trusted_followers_<alice>` written. Under the preset the stored
+    first has a stored verified follower count. Under the preset the stored
     value was computed at, both paths must return the same number — otherwise an
     alert depends on whether a run happened to have landed.
     """
