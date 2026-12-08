@@ -35,6 +35,7 @@ here. To wire a brand-new endpoint, add the subdir + register it in this file.
 | `/user` | `user/` | `verify_token` — **except** the `/user/{pubkey}*` lookups (see below) which are public, optional-auth |
 | `/user/graperank` | `graperank/` | `verify_token` |
 | `/user/support` | `support/` | `verify_token`. **Must be included before `public_user_router`** — otherwise `/{pubkey}` answers `GET /user/support` as a profile, 200 with the wrong body (pinned in `tests/test_support.py`). `GET ''` the state, `POST /tickets` to file, `GET /tickets/{id}` the thread (404 when absent *or* not the caller's), `POST /tickets/{id}/messages` to reply (rate-limited per pubkey; reopens a closed ticket), `POST /tickets/{id}/resolve` to close. The listing answers **304** to a matching `If-None-Match` — see the conditional-GET note below |
+| `/admin/soundaiTrial` | `soundai_trial/` | `verify_token` + `verify_admin_access`. **A trial, staging only; mounted only when `SOUNDAI_TRIAL_ENABLED`**, before `admin_router`. Pass-through to GetSoundAI's model server: `GET /v1/models`, `POST /v1/chat/completions` (SoundAI's rules checked first, one call at a time). Raw shapes, SoundAI's own. See [`soundai_trial/CLAUDE.md`](soundai_trial/CLAUDE.md), which also says how to remove it |
 | `/admin` | `admin/` | `verify_token` + `verify_admin_access` |
 | `/admin/brainstormPubkey` | `brainstorm_pubkey/` | (admin, included from `admin/router.py`) |
 | `/admin/brainstormRequest` | `brainstorm_request/` | (admin, included from `admin/router.py`) |

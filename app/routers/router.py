@@ -24,6 +24,7 @@ from app.routers.passkey_vault.router import (
 from app.routers.passkey_vault.router import router as passkey_vault_router
 from app.routers.setup.router import router as setup_router
 from app.routers.shorturl.router import router as shorturl_router
+from app.routers.soundai_trial import include_soundai_trial_router
 from app.routers.support.router import router as support_router
 from app.routers.user.router import public_router as public_user_router
 from app.routers.user.router import router as user_router
@@ -82,6 +83,11 @@ def include_billing_routers(target: APIRouter) -> None:
 
 
 include_billing_routers(router)
+
+# The SoundAI trial (stories/soundai-trial/1): an admin-only pass-through to
+# GetSoundAI's model server, mounted only where SOUNDAI_TRIAL_ENABLED (staging).
+# Before admin_router, like /admin/billing.
+include_soundai_trial_router(router)
 
 # Always mounted: an instance with no billing answers an empty plans list, which
 # is how the UI knows to hide the pricing surface.

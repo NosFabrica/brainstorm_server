@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -265,6 +267,35 @@ class Settings(BaseSettings):
     # (scheme://host[:port]); "*" allows any well-formed origin (the escape
     # hatch). A request with no Origin is always allowed.
     mcp_allowed_origins: str = Field(default="")
+    # --- SoundAI trial (stories/soundai-trial/1) ------------------------------
+    # A staging-only, admin-only pass-through to GetSoundAI's OpenAI-compatible
+    # model server, to benchmark it. Off by default; never on in production.
+    # Remove these with app/routers/soundai_trial/ when the trial ends.
+    soundai_trial_enabled: bool = Field(default=False)
+    # The server's /v1 root; https only.
+    soundai_base_url: str = Field(
+        default="https://brainstorm-nostr-observer.getsoundai.ai/v1"
+    )
+    # The observer key GetSoundAI issued for this deployment. A secret; required
+    # when SOUNDAI_TRIAL_ENABLED.
+    soundai_observer_key: str = Field(default="", repr=False)
+    # Model names a call may ask for, comma-separated.
+    soundai_trial_models: str = Field(default="brainstorm-observer")
+
+    @model_validator(mode="after")
+    def _soundai_trial_needs_a_key_and_https(self) -> "Settings":
+        # Checked only when on, so a deployment without the trial needs neither.
+        if not self.soundai_trial_enabled:
+            return self
+        if not self.soundai_observer_key.strip():
+            raise ValueError("SOUNDAI_TRIAL_ENABLED needs SOUNDAI_OBSERVER_KEY")
+        if not self.soundai_observer_key.isascii():
+            # It goes in a header: a request that can't be built is a 500.
+            raise ValueError("SOUNDAI_OBSERVER_KEY must be ASCII")
+        base = urlsplit(self.soundai_base_url)
+        if base.scheme != "https" or not base.hostname:
+            raise ValueError("SOUNDAI_BASE_URL must be an https:// URL with a host")
+        return self
 
     @model_validator(mode="after")
     def _mcp_needs_a_signing_key_and_an_origin(self) -> "Settings":
