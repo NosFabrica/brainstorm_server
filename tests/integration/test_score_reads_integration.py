@@ -1,9 +1,9 @@
-"""Every converted score read returns the same answer from Neo4j properties
-and from the Scorecard database.
+"""Score reads over one small seeded graph: the graph says who, the Scorecard
+database gives the scores.
 
-Needs Neo4j, and a Postgres at SCORECARD_DB_URL. One small graph is seeded with
-the same scores in both stores; each read runs with the setting off, then on.
+Needs Neo4j, and a Postgres at SCORECARD_DB_URL.
 """
+
 import asyncio
 import secrets
 
@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
+from app.core.tier_thresholds import TIER_NAMES
 from app.repos import user_repo
 from app.repos.scorecard_repo import MissingUserIds
 from app.repos.user_id_repo import ids_for
@@ -79,7 +80,6 @@ def graph():
 
 async def _seed(g: Graph, driver) -> None:
     ids = await ids_for(g.all)
-    key = f"influence_{g.observer}"
     async with driver.session() as s:
         for pk in g.all:
             await s.run(
@@ -88,21 +88,6 @@ async def _seed(g: Graph, driver) -> None:
                 id=ids[pk],
             )
         await s.run("MERGE (n:NostrUser {pubkey: $pk})", pk=g.no_id)
-        for name, value in SCORES.items():
-            await s.run(
-                "MATCH (n:NostrUser {pubkey: $pk})"
-                " SET n[$key] = $value, n[$hops] = 2, n[$followers] = 0",
-                pk=g.people[name],
-                key=key,
-                value=value,
-                hops=f"hops_{g.observer}",
-                followers=f"trusted_followers_{g.observer}",
-            )
-        await s.run(
-            "MATCH (n:NostrUser {pubkey: $pk}) SET n[$key] = 0.25",
-            pk=g.subject,
-            key=key,
-        )
         edges = [
             *((name, "FOLLOWS", "in") for name in (*PAGED, "once_reported")),
             ("t1", "MUTES", "in"),
@@ -206,8 +191,8 @@ async def _cleanup(g: Graph, driver) -> None:
         )
 
 
-def _both(g: Graph, monkeypatch, read):
-    """`read(session)` with the setting off, then on, over the seeded graph."""
+def _read(g: Graph, read):
+    """`read(session)` over the seeded graph."""
 
     async def _run():
         driver = AsyncGraphDatabase.driver(
@@ -216,12 +201,8 @@ def _both(g: Graph, monkeypatch, read):
         )
         try:
             await _seed(g, driver)
-            answers = []
-            for on in (False, True):
-                monkeypatch.setattr(user_repo.settings, "scores_in_postgres", on)
-                async with driver.session() as session:
-                    answers.append(await read(session))
-            return answers
+            async with driver.session() as session:
+                return await read(session)
         finally:
             await _cleanup(g, driver)
             await driver.close()
@@ -245,18 +226,17 @@ LISTS = [
 
 
 @pytest.mark.parametrize("name", LISTS)
-def test_the_connection_lists_agree(graph, monkeypatch, name):
+def test_the_connection_lists_agree(graph, name):
     async def read(session):
         return _by_pubkey(
             await getattr(user_repo, name)(session, graph.subject, graph.observer)
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    assert neo4j
+    answer = _read(graph, read)
+    assert answer
 
 
-def test_followers_include_the_unscored_and_the_node_without_an_id(graph, monkeypatch):
+def test_followers_include_the_unscored_and_the_node_without_an_id(graph):
     async def read(session):
         return _by_pubkey(
             await user_repo.get_list_of_pubkeys_following_user(
@@ -264,14 +244,13 @@ def test_followers_include_the_unscored_and_the_node_without_an_id(graph, monkey
             )
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    assert postgres[graph.people["a"]] == SCORES["a"]
-    assert postgres[graph.people["unscored"]] is None
-    assert postgres[graph.no_id] is None
+    answer = _read(graph, read)
+    assert answer[graph.people["a"]] == SCORES["a"]
+    assert answer[graph.people["unscored"]] is None
+    assert answer[graph.no_id] is None
 
 
-def test_a_list_with_no_observer_reads_the_subjects_own_scores(graph, monkeypatch):
+def test_a_list_with_no_observer_reads_the_subjects_own_scores(graph):
     async def read(session):
         return _by_pubkey(
             await user_repo.get_list_of_pubkeys_that_user_follows(
@@ -279,11 +258,11 @@ def test_a_list_with_no_observer_reads_the_subjects_own_scores(graph, monkeypatc
             )
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres == {graph.people["alerted"]: None}
+    answer = _read(graph, read)
+    assert answer == {graph.people["alerted"]: None}
 
 
-def test_single_influence_agrees(graph, monkeypatch):
+def test_single_influence_agrees(graph):
     async def read(session):
         return [
             await user_repo.get_influence_for_observer(session, pk, graph.observer)
@@ -295,11 +274,11 @@ def test_single_influence_agrees(graph, monkeypatch):
             )
         ]
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres == [SCORES["a"], None, None, None]
+    answer = _read(graph, read)
+    assert answer == [SCORES["a"], None, None, None]
 
 
-def test_batch_influence_agrees(graph, monkeypatch):
+def test_batch_influence_agrees(graph):
     wanted = [*graph.people.values(), graph.no_id, graph.unknown]
 
     async def read(session):
@@ -307,13 +286,12 @@ def test_batch_influence_agrees(graph, monkeypatch):
             session, wanted, graph.observer
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    assert set(postgres) == set(wanted)
-    assert postgres[graph.people["d"]] == SCORES["d"]
+    answer = _read(graph, read)
+    assert set(answer) == set(wanted)
+    assert answer[graph.people["d"]] == SCORES["d"]
 
 
-def test_qualifying_asserters_agree(graph, monkeypatch):
+def test_qualifying_asserters_agree(graph):
     wanted = [*graph.people.values(), graph.unknown]
 
     async def read(session):
@@ -321,18 +299,17 @@ def test_qualifying_asserters_agree(graph, monkeypatch):
             session, wanted, graph.observer, 0.125
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     # Inclusive floor, weight quantized to the Rank quantum.
-    assert postgres == {
+    assert answer == {
         graph.people[name]: round(value * 100) / 100
         for name, value in SCORES.items()
         if value >= 0.125
     }
-    assert postgres[graph.people["c"]] == 0.12
+    assert answer[graph.people["c"]] == 0.12
 
 
-def test_counts_and_influence_agree(graph, monkeypatch):
+def test_counts_and_influence_agree(graph):
     async def read(session):
         key = f"influence_{graph.observer}"
         return [
@@ -340,17 +317,16 @@ def test_counts_and_influence_agree(graph, monkeypatch):
             await user_repo.get_counts_and_influence(session, graph.unknown, key),
         ]
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     # Inbound: the paged followers, once_reported, a, b, unscored and the
     # follower without an id; three muters; two reporters.
-    assert postgres[0] == user_repo.CountsAndInfluence(
+    assert answer[0] == user_repo.CountsAndInfluence(
         0.25, 2, 1, 1, len(PAGED) + 5, 3, 2
     )
-    assert postgres[1] == user_repo.CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
+    assert answer[1] == user_repo.CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
 
 
-def test_trust_signals_agree(graph, monkeypatch):
+def test_trust_signals_agree(graph):
     wanted = [*graph.people.values(), graph.subject, graph.no_id, graph.unknown]
 
     async def read(session):
@@ -362,20 +338,19 @@ def test_trust_signals_agree(graph, monkeypatch):
             reporter_cutoff=REPORTER_CUTOFF,
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     row = user_repo.TrustSignalRow
     people = graph.people
-    assert postgres[people["a"]] == row(
+    assert answer[people["a"]] == row(
         SCORES["a"], True, False
     )  # verified, never flagged
-    assert postgres[people["d"]] == row(SCORES["d"], False, True)
-    assert postgres[people["unscored"]] == row(None, False, True)
-    assert postgres[people["b"]] == row(0.5, True, False)
-    assert postgres[graph.unknown] == row(None, False, False)
+    assert answer[people["d"]] == row(SCORES["d"], False, True)
+    assert answer[people["unscored"]] == row(None, False, True)
+    assert answer[people["b"]] == row(0.5, True, False)
+    assert answer[graph.unknown] == row(None, False, False)
 
 
-def test_the_overview_agrees(graph, monkeypatch):
+def test_the_overview_agrees(graph):
     async def read(session):
         return [
             await user_repo.get_subject_overview(
@@ -393,9 +368,8 @@ def test_the_overview_agrees(graph, monkeypatch):
             )
         ]
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    subject, reported, reporter, unknown = postgres
+    answer = _read(graph, read)
+    subject, reported, reporter, unknown = answer
     # Around the subject: d, unscored and below_flagged; a is reported but verified.
     assert subject.flagged_count == 3
     assert (subject.influence, subject.tier) == (0.25, "medium_high")
@@ -407,14 +381,10 @@ def test_the_overview_agrees(graph, monkeypatch):
         3,
         2,
     )
-    assert unknown == user_repo.SubjectOverview(
-        None, 0, 0, 0, 0, 0, 0, False, 0, None
-    )
+    assert unknown == user_repo.SubjectOverview(None, 0, 0, 0, 0, 0, 0, False, 0, None)
 
 
-def test_a_score_exactly_on_the_line_is_not_verified_in_either_store(
-    graph, monkeypatch
-):
+def test_a_score_exactly_on_the_line_is_not_verified_in_either_store(graph):
     """d's Influence equals the line; verified is strictly above it."""
 
     async def read(session):
@@ -427,7 +397,7 @@ def test_a_score_exactly_on_the_line_is_not_verified_in_either_store(
         )
         return rows[graph.people["d"]].verified
 
-    assert _both(graph, monkeypatch, read) == [False, False]
+    assert _read(graph, read) is False
 
 
 SECTIONS = [
@@ -438,7 +408,7 @@ SECTIONS = [
     ("REPORTS", "in"),
     ("REPORTS", "out"),
 ]
-TIERS = [None, *user_repo._TIER_PREDICATES]
+TIERS = [None, *TIER_NAMES]
 
 
 def _walk(read_page):
@@ -458,7 +428,7 @@ def _walk(read_page):
 
 @pytest.mark.parametrize("rel_type,direction", SECTIONS)
 @pytest.mark.parametrize("order", ["desc", "asc"])
-def test_connection_pages_agree(graph, monkeypatch, rel_type, direction, order):
+def test_connection_pages_agree(graph, rel_type, direction, order):
     """Every tier filter, with and without verified_only, two rows a page."""
 
     def pages_for(tier, verified_only):
@@ -490,16 +460,15 @@ def test_connection_pages_agree(graph, monkeypatch, rel_type, direction, order):
             for verified_only in (False, True)
         }
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     if (rel_type, direction) == ("FOLLOWS", "in"):
-        everyone = [item for items, _, _ in postgres[(None, False)] for item in items]
+        everyone = [item for items, _, _ in answer[(None, False)] for item in items]
         influences = [-1.0 if i.influence is None else i.influence for i in everyone]
         assert influences == sorted(influences, reverse=order == "desc")
         tied = [i.pubkey for i in everyone if i.influence == 0.3]
         assert tied == sorted(tied) and len(tied) == 3
-        assert postgres[(None, False)][0][2] == len(everyone) == 13
-        flagged = postgres[(user_repo.FLAGGED_TIER, False)]
+        assert answer[(None, False)][0][2] == len(everyone) == 13
+        flagged = answer[(user_repo.FLAGGED_TIER, False)]
         assert {i.pubkey for items, _, _ in flagged for i in items} == {
             graph.people["unscored"],
             graph.people["below_flagged"],
@@ -508,7 +477,7 @@ def test_connection_pages_agree(graph, monkeypatch, rel_type, direction, order):
         assert (once.trusted_reporters, once.tier) == (1, "low")
 
 
-def test_a_page_without_a_total_agrees(graph, monkeypatch):
+def test_a_page_without_a_total_agrees(graph):
     async def read(session):
         return await user_repo.get_paginated_section_connections(
             session,
@@ -524,13 +493,12 @@ def test_a_page_without_a_total_agrees(graph, monkeypatch):
             reporter_cutoff=REPORTER_CUTOFF,
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    assert postgres[1] is None and postgres[2] is None
+    answer = _read(graph, read)
+    assert answer[1] is None and answer[2] is None
 
 
 @pytest.mark.parametrize("order", ["desc", "asc"])
-def test_flagged_pages_agree(graph, monkeypatch, order):
+def test_flagged_pages_agree(graph, order):
     async def read_page(session, cursor_inf, cursor_pk):
         return await user_repo.get_paginated_flagged_connections(
             session,
@@ -545,17 +513,14 @@ def test_flagged_pages_agree(graph, monkeypatch, order):
             with_total=True,
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, _walk(read_page))
-    assert neo4j == postgres
-    assert postgres[0][2] == 3
+    answer = _read(graph, _walk(read_page))
+    assert answer[0][2] == 3
     assert all(
-        item.tier == user_repo.FLAGGED_TIER
-        for items, _, _ in postgres
-        for item in items
+        item.tier == user_repo.FLAGGED_TIER for items, _, _ in answer for item in items
     )
 
 
-def test_section_stats_agree(graph, monkeypatch):
+def test_section_stats_agree(graph):
     kinds = [name for name, _, _ in user_repo._STATS_KINDS]
 
     async def read(session):
@@ -571,21 +536,20 @@ def test_section_stats_agree(graph, monkeypatch):
             for pk in (graph.subject, graph.unknown)
         ]
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    followed_by = postgres[0]["followed_by"]
+    answer = _read(graph, read)
+    followed_by = answer[0]["followed_by"]
     assert followed_by.total == 13
     assert sum(followed_by.tier_counts.model_dump().values()) == 13
     assert getattr(followed_by.tier_counts, user_repo.FLAGGED_TIER) == 2
-    assert postgres[1]["followed_by"].total == 0
+    assert answer[1]["followed_by"].total == 0
 
 
-def test_graph_data_agrees(graph, monkeypatch):
+def test_graph_data_agrees(graph):
     def _sorted(data):
         return {
-            name: sorted(rows, key=lambda r: r["pubkey"])
-            if name != "influence"
-            else rows
+            name: (
+                sorted(rows, key=lambda r: r["pubkey"]) if name != "influence" else rows
+            )
             for name, rows in data.model_dump().items()
         }
 
@@ -602,28 +566,26 @@ def test_graph_data_agrees(graph, monkeypatch):
             for pk in (graph.subject, graph.unknown)
         ]
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    assert postgres[0]["influence"] == 0.25
-    assert len(postgres[0]["followed_by"]) == 13
-    assert postgres[1]["followed_by"] == [] and postgres[1]["influence"] is None
+    answer = _read(graph, read)
+    assert answer[0]["influence"] == 0.25
+    assert len(answer[0]["followed_by"]) == 13
+    assert answer[1]["followed_by"] == [] and answer[1]["influence"] is None
 
 
 @pytest.mark.parametrize("relation", ["FOLLOWS", "MUTES", "REPORTS"])
 @pytest.mark.parametrize("limit", [1, 4, 50])
-def test_top_inbound_agrees(graph, monkeypatch, relation, limit):
+def test_top_inbound_agrees(graph, relation, limit):
     async def read(session):
         return await user_repo.get_top_inbound_by_influence(
             session, graph.subject, graph.observer, relation, limit
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     if relation == "FOLLOWS":
-        assert postgres[0].pubkey == graph.people["high"]
+        assert answer[0].pubkey == graph.people["high"]
 
 
-def test_inbound_count_is_every_edge_into_the_subject(graph, monkeypatch):
+def test_inbound_count_is_every_edge_into_the_subject(graph):
     async def read(session):
         return [
             await user_repo.get_inbound_count(session, pubkey, relation)
@@ -631,11 +593,11 @@ def test_inbound_count_is_every_edge_into_the_subject(graph, monkeypatch):
             for relation in ("FOLLOWS", "MUTES", "REPORTS")
         ]
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres == [len(PAGED) + 5, 3, 2, 0, 0, 0]
+    answer = _read(graph, read)
+    assert answer == [len(PAGED) + 5, 3, 2, 0, 0, 0]
 
 
-def test_a_self_follow_counts_as_a_follower(graph, monkeypatch):
+def test_a_self_follow_counts_as_a_follower(graph):
     async def read(session):
         await session.run(
             "MATCH (n:NostrUser {pubkey: $pk}) MERGE (n)-[:FOLLOWS]->(n)",
@@ -647,11 +609,11 @@ def test_a_self_follow_counts_as_a_follower(graph, monkeypatch):
         total = await user_repo.get_inbound_count(session, graph.no_id, "FOLLOWS")
         return counts.followed_by, total
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres == (1, 1)
+    answer = _read(graph, read)
+    assert answer == (1, 1)
 
 
-def test_network_alert_candidates_agree(graph, monkeypatch):
+def test_network_alert_candidates_agree(graph):
     async def read(session):
         rows = await user_repo.get_network_alert_candidates(
             session,
@@ -664,9 +626,8 @@ def test_network_alert_candidates_agree(graph, monkeypatch):
         )
         return sorted(rows, key=lambda r: r["pubkey"])
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    by_pubkey = {row["pubkey"]: row for row in postgres}
+    answer = _read(graph, read)
+    by_pubkey = {row["pubkey"]: row for row in answer}
     # Reached by a direct follow, and by score; the unreached one is left out.
     assert set(by_pubkey) == {
         graph.people["alerted"],
@@ -683,7 +644,7 @@ def test_network_alert_candidates_agree(graph, monkeypatch):
     )
 
 
-def test_a_reporter_cutoff_above_every_reporter_leaves_no_candidate(graph, monkeypatch):
+def test_a_reporter_cutoff_above_every_reporter_leaves_no_candidate(graph):
     async def read(session):
         return await user_repo.get_network_alert_candidates(
             session,
@@ -695,10 +656,10 @@ def test_a_reporter_cutoff_above_every_reporter_leaves_no_candidate(graph, monke
             reporter_cutoff=0.5,
         )
 
-    assert _both(graph, monkeypatch, read) == [[], []]
+    assert _read(graph, read) == []
 
 
-def test_verified_muter_counts_agree(graph, monkeypatch):
+def test_verified_muter_counts_agree(graph):
     wanted = [graph.subject, graph.people["a"], graph.unknown]
 
     async def read(session):
@@ -706,14 +667,13 @@ def test_verified_muter_counts_agree(graph, monkeypatch):
             session, wanted, f"influence_{graph.observer}", 0.2
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     # Muted by c (0.125), t1 (0.3) and below (0.01): one above the line.
-    assert postgres == {graph.subject: 1, graph.people["a"]: 0}
+    assert answer == {graph.subject: 1, graph.people["a"]: 0}
 
 
 @pytest.mark.parametrize("cap", [4, 50])
-def test_capped_follower_counts_agree(graph, monkeypatch, cap):
+def test_capped_follower_counts_agree(graph, cap):
     wanted = [graph.subject, graph.people["quiet"], graph.unknown]
 
     async def read(session):
@@ -721,29 +681,25 @@ def test_capped_follower_counts_agree(graph, monkeypatch, cap):
             session, wanted, f"influence_{graph.observer}", 0.25, cap
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
+    answer = _read(graph, read)
     # a, b, t1, t2, t3 and high follow the subject above 0.25.
-    assert postgres == {graph.subject: min(6, cap), graph.people["quiet"]: 0}
+    assert answer == {graph.subject: min(6, cap), graph.people["quiet"]: 0}
 
 
-def test_ta_observees_agree(graph, monkeypatch):
+def test_ta_observees_agree(graph):
     async def read(session):
         return await user_repo.get_ta_observees_for_observer(
             session, graph.observer, 0.3
         )
 
-    neo4j, postgres = _both(graph, monkeypatch, read)
-    assert neo4j == postgres
-    assert postgres == {
+    answer = _read(graph, read)
+    assert answer == {
         graph.people[name] for name, value in SCORES.items() if value >= 0.3
     }
 
 
-def test_a_graph_id_missing_from_the_table_fails_the_read(graph, monkeypatch):
+def test_a_graph_id_missing_from_the_table_fails_the_read(graph):
     async def read(session):
-        if not user_repo.settings.scores_in_postgres:
-            return None
         await session.run(
             "MATCH (n:NostrUser {pubkey: $pk}) SET n.user_id = 2147483000",
             pk=graph.people["a"],
@@ -754,4 +710,4 @@ def test_a_graph_id_missing_from_the_table_fails_the_read(graph, monkeypatch):
             )
         return "raised"
 
-    assert _both(graph, monkeypatch, read) == [None, "raised"]
+    assert _read(graph, read) == "raised"

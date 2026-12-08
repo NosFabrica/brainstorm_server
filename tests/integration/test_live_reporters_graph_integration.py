@@ -21,10 +21,12 @@ from app.utils.observer import default_observer_pubkey
 from tests.integration.preset_graph import (
     DEFAULT_CUTOFFS,
     PERMISSIVE_CUTOFFS,
+    POOL_REPORTER_INFLUENCE,
     RESTRICTIVE_CUTOFFS,
     api,
     fresh_driver,
     seed_graph,
+    seed_scores,
 )
 from tests.test_verified_cutoffs import saved_presets  # noqa: F401
 
@@ -63,17 +65,14 @@ _LIVE = {
 }
 
 
-async def _set_props_as_observer(graph: dict[str, str], observer: str) -> None:
-    """Mirror each node's default-observer influence under `observer`, and plant
-    a stale stored reporter count the reads must ignore."""
-    default_key = f"influence_{default_observer_pubkey()}"
+async def _plant_stale_reporter_count(graph: dict[str, str], observer: str) -> None:
+    """A stored reporter count the reads must ignore."""
     driver = fresh_driver()
     try:
         async with driver.session() as session:
             await session.run(
                 "MATCH (u:NostrUser) WHERE u.pubkey IN $pks "
-                f"SET u.`influence_{observer}` = u.`{default_key}`, "
-                f"u.`trusted_reporters_{observer}` = 99",
+                f"SET u.`trusted_reporters_{observer}` = 99",
                 pks=list(graph.values()),
             )
     finally:
@@ -83,8 +82,18 @@ async def _set_props_as_observer(graph: dict[str, str], observer: str) -> None:
 @pytest.fixture(scope="module")
 def graph():
     for pks in seed_graph(_NODES, _EDGES):
-        asyncio.run(_set_props_as_observer(pks, default_observer_pubkey()))
-        asyncio.run(_set_props_as_observer(pks, pks["subject"]))
+        asyncio.run(_plant_stale_reporter_count(pks, default_observer_pubkey()))
+        asyncio.run(_plant_stale_reporter_count(pks, pks["subject"]))
+        # The subject sees everyone as the default Observer does.
+        seed_scores(
+            pks["subject"],
+            {
+                pk: influence
+                for name, pk in pks.items()
+                if (influence := _NODES.get(name, (POOL_REPORTER_INFLUENCE, 0))[0])
+                is not None
+            },
+        )
         yield pks
 
 
@@ -138,9 +147,7 @@ def test_user_graph_rows_carry_the_live_count_under_the_preset(graph, cutoffs, p
 @pytest.fixture
 def signed_in_as_subject(graph, monkeypatch):
     async def _fake_verify_token(request: Request) -> None:
-        request.state.jwt_data = JWTData(
-            nostr_pubkey=graph["subject"]
-        )
+        request.state.jwt_data = JWTData(nostr_pubkey=graph["subject"])
 
     async def _no_history(_db, pubkey):
         now = datetime.now()

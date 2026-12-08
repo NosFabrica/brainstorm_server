@@ -116,7 +116,7 @@ Smoke test for `POST /admin/trustedLists/{observer}`. `--seed` pushes a tag
 element, a pubkey tagging and an event tagging (an article by coordinate, so no
 lookup relay is needed) through the real redis ingest; `--verify-relay` reads
 the Observer's 30392/30393/30394 lists back. The asserters' Influence is seeded where the
-server reads it: the Scorecard database with `SCORES_IN_POSTGRES`, else Neo4j.
+server reads it: the Scorecard database.
 
 ### `clean_trusted_reporters_props.py`
 
@@ -211,14 +211,15 @@ Held by `tests/test_copy_scores_parsing.py` and `tests/integration/test_copy_sco
 
 ### `compare_reads.py`
 
-The cutover read comparison: the same Scorecards must answer the same reads before and after
-`SCORES_IN_POSTGRES` flips. Take both records with ingest held (`ingest:hold`, see
+A before/after read comparison for any change that must not move an answer (a store migration,
+Neo4j maintenance): the same Scorecards must answer the same reads before and after. A new read
+endpoint is added to it. Take both records with ingest held (`ingest:hold`, see
 `app/message_queue_tasks/CLAUDE.md`).
 
 Reads in-process, no HTTP and no tokens: it calls the services the routers call
 (`user_service`, `network_alerts_service`, `graph_service`, `resolve_verified_cutoffs`) with the
 Observer passed explicitly, and serialises each answer through the route's response model, so it
-compares what the API would return and honours `SCORES_IN_POSTGRES` as the server does. Runs in a
+compares what the API would return. Runs in a
 server pod (same env); an `HTTPException` is recorded as its status and detail.
 
 - `record (--sample N | --observers FILE) --out DIR [--raw]`: per Observer its overview and stats,

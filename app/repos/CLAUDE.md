@@ -116,64 +116,41 @@ in `brainstorm_nsec.py` are the only safe entry points.
 
 ### `user_repo.py` (Neo4j)
 
-30 async functions, raw Cypher. Patterned around three relations (`FOLLOWS`,
+Raw Cypher for "who"; scores come from `scorecard_repo`. Patterned around three relations (`FOLLOWS`,
 `MUTES`, `REPORTS`) × two directions (in/out). For each (rel, direction) there
 are `get_list_of_pubkeys_*` and `count_*` helpers. Plus the bigger composite
 queries:
 
-- `get_trust_signals_for_pubkeys(session, pubkeys, influence_key, *, verified_line, reporter_cutoff) → {pubkey: TrustSignalRow(influence, verified, flagged)}` — `/overview`'s verdicts for many subjects in one UNWIND, expanding the same `_VERIFIED_LINE` / flagged predicates onto `user`.
-- `get_subject_overview(session, pubkey, influence_key, *, verified_line, reporter_cutoff) → SubjectOverview(influence, following, muting, reporting, followed_by, muted_by, reported_by, flagged_by_observer, flagged_count, tier)` — single round-trip vs four sequential. The inbound counts are the node's stored degree (no label on the far end), so a hub costs the same as anyone. `verified`/`tier` are the subject's *own* verdict, off the same `_TIER_PREDICATES` table the section rows use.
+- `get_trust_signals_for_pubkeys(session, pubkeys, influence_key, *, verified_line, reporter_cutoff) → {pubkey: TrustSignalRow(influence, verified, flagged)}` — `/overview`'s verdicts for many subjects: one UNWIND for their reporters, then `classify_tier`.
+- `get_subject_overview(session, pubkey, influence_key, *, verified_line, reporter_cutoff) → SubjectOverview(influence, following, muting, reporting, followed_by, muted_by, reported_by, flagged_by_observer, flagged_count, tier)` — single round-trip vs four sequential. The inbound counts are the node's stored degree (no label on the far end), so a hub costs the same as anyone. `tier` is the subject's *own* verdict, by `classify_tier`.
 - `get_paginated_section_connections(session, pubkey, influence_key, rel_type, direction, limit, cursor_inf, cursor_pk, …)` → `(items, next_cursor, total)` — cursor = `(influence, pubkey)`; ordered influence DESC, pubkey ASC. **Drives `/user/{pubkey}/connections`**. `verified_cutoff` is that section's preset cutoff — every row reports whether it clears it (`verified`) and which bucket it lands in (`tier`), and `verified_only` narrows the page to the verified rows. `verified_line` is the tier fallthrough boundary. There is no client-supplied `min_influence`.
 - `get_all_section_stats(...)` — one query covering all 6 sections; ~20 % faster than firing them in parallel.
-- `get_user_graph_data(session, pubkey, influence_key, *, reporter_cutoff)` — unpaginated full graph; row `trusted_reporters` is the live `_live_reporters` count.
+- `get_user_graph_data(session, pubkey, influence_key, *, reporter_cutoff)` — unpaginated full graph; row `trusted_reporters` is the live count of reporters above the cutoff.
 - `get_network_alert_candidates(...)` / `count_above_cutoff_followers_capped(...)` / `count_verified_muters(...)` — the three bounded steps behind **`/networkAlerts`** (orchestrated by `network_alerts_service`). Things to preserve if you touch them:
-  - Candidates are anchored *through* the `REPORTS` edge, never a `:NostrUser` label scan. No index can substitute — the influence properties are per-observer, so indexing them would mean one index per observer.
+  - Candidates are anchored *through* the `REPORTS` edge, never a `:NostrUser` label scan. The scores are not in the graph, so the graph can only narrow by edges.
   - `verified_reporter_count` is live: `REPORTS` edges from raters above the observer's preset reporter cutoff (strict `>`). `>= MIN_ALERT_REPORTERS` (5) prefilters before any arithmetic. Valid because `N = 4 + floor(tf/500) >= 4` for everyone. `BASE_REPORTER_THRESHOLD` (4) and `FOLLOWERS_PER_EXTRA_REPORT` (500) both live in `user_repo.py` so the prefilter and the service's arithmetic can't drift; raise the base without the prefilter and the cap below turns into a zero-or-negative Cypher LIMIT.
   - The capped count's `cap` is **not** an arbitrary page size. A row alerts only when its verified follower count is below `500 * (reporters - 4)`, so a count reaching the cap belongs to a row that fails. That's why a count *below* the cap is exact and safe to publish, and why the service drops rows that hit it.
-  - Step 2 runs only for candidates with no stored `trusted_followers_<observer>`, and goes quiet as observers backfill. `write_neo4j_results.py` persists that property, making it a **third** per-observer property — note the cost: Neo4j walks a linked list of property records to resolve a key, and every distinct property *name* permanently consumes a global property-key token that is never reclaimed. Both scale with observer count.
+  - Step 2 runs only for candidates whose Scorecard has no `verified_followers`.
 
-**Per-observer node properties** written by `write_neo4j_results.py`, all suffixed
-with the observer's hex pubkey: `influence_`, `hops_`, `trusted_followers_`.
-Reporter counts are not stored; reads count `REPORTS` edges live. All three are GrapeRank-run-fresh, NOT ingest-fresh — the
-`FOLLOWS`/`MUTES`/`REPORTS` edges update within seconds of a kind 3/10000/1984
-event, but these properties only change when that observer's GrapeRank job
-lands. Prefer an edge match over `hops_<observer> = 1` when you need "does X
-currently follow Y".
+**Neo4j holds no scores.** A run's scores are Scorecards in the Scorecard database;
+the graph holds who follows, mutes, reports and designates whom, with each node's `user_id`.
+The edges update within seconds of a kind 3/10000/1984 event; Scorecards change only when
+that Observer's GrapeRank run lands.
 
-**One tier table, three expanders.** `_TIER_PREDICATES` is expanded by
-`get_all_section_stats` (the `/stats` bucket counts), by `_build_tier_predicate`
-(the `/connections?tier=…` filter), and by `_tier_case` (the per-row `tier` on
-`/connections` items and the subject's own `tier` on `/overview`), so none of
-them can disagree about which subject sits in which bucket. The flagged bucket
-counts verified reporters live off `REPORTS` edges (`_live_reporters`: reporter
-influence strictly above the preset's `reporter_cutoff`), never a stored count. The same fallthrough
-is also written in Python (`tier_thresholds.classify_tier`) for the GrapeRank
-result writer, which buckets scorecards before they reach the graph and so has
-no query to run; `tests/integration/test_tier_classifier_matches_cypher.py`
-asserts the two agree. The band bounds come
-from `_tier_band_params()` — the `TIER_*` constants, bound the same way by every
-expander. No endpoint takes band overrides: a client that could move a band could
-make `/connections?tier=…` return rows `/stats` counted in a different bucket.
-Verified is strict `>` the
-verified line, so `_VERIFIED_LINE` / `_UNVERIFIED_LINE` are exact complements;
-`_UNVERIFIED_LINE` includes "no stored influence" (out of reach, or at or below
-the worker's persist floor), so a reported near-zero account is still flagged.
-Let them drift and a subject sitting exactly on the line lands in no
-bucket. `get_subject_overview` and
-`get_paginated_flagged_connections` share the same reading of "flagged", which
-is why `/overview`'s `flagged_count` matches `/connections?kind=flagged`.
+**One tier rule, two statements of it.** `tier_thresholds.classify_tier` (Python: the
+subject's own tier, trust signals, the result writer's bucket counts) and
+`scorecard_repo._TIER_SQL` (the paged and counted reads) must agree: verified is strict `>`
+the verified line; at or below it, or with no Scorecard, a subject is `low`, or flagged with
+2+ reporters above the preset's reporter cutoff, counted live off `REPORTS` edges. No endpoint
+takes band overrides: a client that could move a band could make `/connections?tier=…` return
+rows `/stats` counted in a different bucket. `get_subject_overview` and
+`get_paginated_flagged_connections` share one reading of "flagged", which is why `/overview`'s
+`flagged_count` matches `/connections?kind=flagged`.
 
-Dynamic property access uses `user[$influence_key]` parameterization so
-`influence_<observer>` columns don't get string-interpolated into Cypher.
-Don't write the property name into the query string — a per-observer name in the
-query text gives every observer its own Neo4j plan-cache entry.
-
-**Score reads from the Scorecard database (`SCORES_IN_POSTGRES`, default off).** Reads are
-graph first: Cypher answers "who" by `user_id` and never touches a score property, then
+**Score reads are graph first.** Cypher answers "who" by `user_id` and never touches a score property, then
 `scorecard_repo.scores_by_id` / `scores_by_pubkey` (the one read helper, opening its own session)
 give pubkeys and scores, and the verdicts (`verified`, `tier`, flagged, live reporter counts) are
-computed in Python with `tier_thresholds.classify_tier`. Each converted function keeps its Neo4j
-form behind the setting; the Scorecard form lives beside it as `_…_from_scorecards`. A graph id
+computed in Python with `tier_thresholds.classify_tier`. A graph id
 missing from `nostr_user` raises rather than returning a partial answer.
 The paged and counted reads (`/connections`, flagged, `/stats`, top inbound) take ids only from the
 graph, in one collected list per section plus the reporters of the few members anyone reports, and
@@ -183,9 +160,7 @@ Live counts (alert reporters, verified muters, the capped follower fallback) are
 graph returns each subject's raters as maps (`_raters`, `{id}` today, room for a report's reason),
 `scorecard_repo.ids_above` says which sit above the Observer's cutoff. Observer-wide reads
 (`get_ta_observees_for_observer`) are one indexed range over the Observer's rows, no graph read.
-`tests/test_score_reads_go_through_scorecards.py` fails on a new score read that is not switched
-(its not-converted list is empty);
-`tests/integration/test_score_reads_equivalence_integration.py` holds both forms to the same answer.
+`tests/integration/test_score_reads_integration.py` holds the reads to their answers on a seeded graph.
 
 **The whitelist** (an Observer's Valid users) has no stored snapshot:
 `user_service.get_whitelisted_pubkeys_of_observer` derives the list from Scorecards: Influence
@@ -198,16 +173,14 @@ order. A changed cutoff therefore applies at read time, not at the Observer's ne
 |---|---|
 | Add a new SQL table | Add the SQLAlchemy model in `app/db_models/`, run `alembic revision --autogenerate -m "…"`, then a new repo module here |
 | Add a query over an existing SQL table | New function in the matching `*_repo.py`. Pattern: `async def <verb>_<noun>_<by_what>_on_db(db, ...) → …` |
-| Add a new Cypher query | Append to `user_repo.py`. Parametrize with `$pubkey` etc., never f-string the values. Dynamic prop names go via `user[$key]`. |
+| Add a new Cypher query | Append to `user_repo.py`. Parametrize with `$pubkey` etc., never f-string the values. Read scores through `scorecard_repo`, never off a node. |
 | Paginate a new list | SQL → `build_*_stmt` returning a `Select`, the router calls `apaginate(db, stmt, …)`. Graph → cursor tuple pattern from `get_paginated_section_connections`. |
 | Audit changes to a config table | Mirror the `graperank_preset_history` pattern (history table + repo append + `change_type` + `changed_by`) |
 
 ## Gotchas
 
 - **No commits in repos** (except the one noted above). If your DB writes mysteriously don't persist, you forgot `async with db_session() as db:` around the call.
-- **Read a node's Influence once per row.** Every `node[$influence_key]` walks the node's whole property list, and a scored node carries thousands of properties. Bind it with `_bind_score` and use `_score(node)` afterwards; `tests/test_score_read_once.py` holds the tier fragments to that.
 - **Never alias a Cypher value as `inf`, `infinity` or `nan`.** They are float literals: `WITH x AS inf RETURN inf` returns Infinity on every row.
-- **`InvalidParameterError` on Cypher with dynamic property keys** means you string-interpolated when you should've parametrized — use `user[$key]`.
 - **`fastapi_pagination`'s `apaginate` requires a `Select`**, not a coroutine. Build the statement in the repo, hand the statement (not the result) to the router.
 
 ## `tagging_repo.py`

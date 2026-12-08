@@ -16,10 +16,8 @@ import asyncio
 
 import pytest
 
-from app.repos.user_repo import (
-    get_counts_and_influence,
-    get_subject_overview,
-)
+from app.core.scorecard_database import dispose_scorecard_engine
+from app.repos.user_repo import get_counts_and_influence, get_subject_overview
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
 from tests.integration.preset_graph import (
@@ -28,9 +26,9 @@ from tests.integration.preset_graph import (
     api,
     fetch_connections,
     fetch_overview,
+    fetch_stats,
     fresh_driver,
     seed_graph,
-    fetch_stats,
 )
 
 pytestmark = pytest.mark.integration
@@ -200,6 +198,7 @@ def test_lean_counts_query_agrees_with_the_full_overview_query(graph):
                 )
         finally:
             await driver.close()
+            await dispose_scorecard_engine()
 
         assert lean.influence == full.influence
         assert (lean.following, lean.muting, lean.reporting) == (

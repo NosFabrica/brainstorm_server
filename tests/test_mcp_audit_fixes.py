@@ -623,6 +623,14 @@ class _FakeNeo4jSession:
         return False
 
 
+@pytest.fixture
+def no_scores(monkeypatch):
+    from app.repos import user_repo
+
+    monkeypatch.setattr(user_repo, "scores_by_pubkey", AsyncMock(return_value={}))
+    monkeypatch.setattr(user_repo, "scores_by_id", AsyncMock(return_value={}))
+
+
 class _EmptyResult:
     def __aiter__(self):
         return self
@@ -634,7 +642,7 @@ class _EmptyResult:
         return None
 
 
-def test_a_tools_graph_reads_carry_a_server_side_timeout(monkeypatch, ready):
+def test_a_tools_graph_reads_carry_a_server_side_timeout(monkeypatch, ready, no_scores):
     from neo4j import Query
 
     from app.services import user_service
@@ -652,7 +660,7 @@ def test_a_tools_graph_reads_carry_a_server_side_timeout(monkeypatch, ready):
     assert 35.0 < 40.0  # under the tool's own deadline, so Neo4j stops first
 
 
-def test_the_http_routes_graph_reads_are_unchanged(monkeypatch):
+def test_the_http_routes_graph_reads_are_unchanged(monkeypatch, no_scores):
     from app.services import user_service
 
     seen: list = []

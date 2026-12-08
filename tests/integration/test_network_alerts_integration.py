@@ -55,9 +55,11 @@ from nostr_sdk import Keys
 import app.services.network_alerts_service as alerts_service_module
 from app.api import app
 from app.routers.network_alerts.dependencies import get_alert_cutoffs
+from app.core import scorecard_database
 from app.core.config import settings
 from app.repos.user_repo import count_above_cutoff_followers_capped
 from app.services.verified_cutoffs import VerifiedCutoffs
+from tests.integration.preset_graph import forget_users, scorecards_from_props
 
 pytestmark = pytest.mark.integration
 
@@ -227,8 +229,18 @@ def graph():
             await driver.close()
 
     asyncio.run(_seed())
+    scorecards_from_props(alice, list(pks.values()))
     yield pks
     asyncio.run(_cleanup())
+    forget_users(list(pks.values()))
+
+
+@pytest.fixture(autouse=True)
+def _no_engine_from_another_loop():
+    # Each test body runs in its own loop; the Scorecard engine must not outlive one.
+    scorecard_database._engine = None
+    yield
+    scorecard_database._engine = None
 
 
 # DEFAULT's seeded values — what the fixture numbers assume.
@@ -245,8 +257,8 @@ async def _async_client(cutoffs: VerifiedCutoffs):
     duration or every request through the app raises "attached to a different
     loop".
 
-    The preset comes from a dependency override, so these tests need Neo4j but
-    never Postgres.
+    The preset comes from a dependency override; scores come from the Scorecard
+    database.
     """
     driver = _fresh_driver()
     original = alerts_service_module.neo4j_driver
@@ -266,11 +278,10 @@ async def _async_client(cutoffs: VerifiedCutoffs):
         app.dependency_overrides.pop(get_alert_cutoffs, None)
         alerts_service_module.neo4j_driver = original
         await driver.close()
+        await scorecard_database.dispose_scorecard_engine()
 
 
-def _fetch(
-    observer: str, cutoffs: VerifiedCutoffs = DEFAULT_CUTOFFS, **params
-) -> dict:
+def _fetch(observer: str, cutoffs: VerifiedCutoffs = DEFAULT_CUTOFFS, **params) -> dict:
     """`cutoffs` pins the observer's resolved preset, DEFAULT unless overridden."""
 
     async def _go():
@@ -417,6 +428,7 @@ def test_retracting_reports_drops_the_alert_on_the_next_request(graph):
             reporters=reporters,
         )
     )
+    scorecards_from_props(alice, [target])
     try:
         before = _fetch(alice)
         assert target in {i["pubkey"] for i in before["directFollows"]}
@@ -442,6 +454,7 @@ def test_retracting_reports_drops_the_alert_on_the_next_request(graph):
                 target=target,
             )
         )
+        forget_users([target])
 
 
 def test_observer_is_never_alerted_about_themselves(graph):

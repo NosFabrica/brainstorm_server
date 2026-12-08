@@ -6,15 +6,19 @@ pool to the loop that created it, so a second `asyncio.run` inherits a pool
 whose connections belong to a closed loop ("Event loop is closed"). A per-test
 engine that is disposed inside the same loop avoids that entirely.
 """
+
 from __future__ import annotations
 
 import asyncio
 
 from neo4j import AsyncGraphDatabase
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
+from app.repos.scorecard_repo import set_observer_scores_on_db
+from app.repos.user_id_repo import ids_for
 from app.db_models import (
     NostrEventTagging,
     NostrTaggedEvent,
@@ -65,8 +69,8 @@ def run_with_db_and_graph(work, nodes: dict[str, float | None], observer: str):
     """As `run_with_db`, plus a seeded Neo4j graph.
 
     `nodes` maps pubkey -> influence under `observer`. A value of None leaves the
-    property ABSENT, which is a distinct case from 0.0 — "never scored" must not
-    be read as "scored zero".
+    user without a Scorecard, which is a distinct case from 0.0 — "never scored"
+    must not be read as "scored zero".
     """
 
     async def _go():
@@ -76,19 +80,8 @@ def run_with_db_and_graph(work, nodes: dict[str, float | None], observer: str):
             settings.neo4j_db_url,
             auth=(settings.neo4j_db_username, settings.neo4j_db_password),
         )
-        influence_key = f"influence_{observer}"
         try:
-            async with neo.session() as s:
-                for pk, influence in nodes.items():
-                    if influence is None:
-                        await s.run("MERGE (u:NostrUser {pubkey: $pk})", pk=pk)
-                    else:
-                        await s.run(
-                            f"MERGE (u:NostrUser {{pubkey: $pk}}) "
-                            f"SET u.`{influence_key}` = $inf",
-                            pk=pk,
-                            inf=influence,
-                        )
+            await seed_influence(nodes, observer)
             async with factory() as db:
                 await clean_tagging_tables(db)
             async with factory() as db:
@@ -102,6 +95,8 @@ def run_with_db_and_graph(work, nodes: dict[str, float | None], observer: str):
                         "MATCH (u:NostrUser {pubkey: $pk}) DETACH DELETE u", pk=pk
                     )
             await neo.close()
+            await forget_scores(list(nodes))
+            await dispose_scorecard_engine()
             async with factory() as db:
                 await clean_tagging_tables(db)
             await engine.dispose()
@@ -117,19 +112,40 @@ def neo_driver():
     )
 
 
-async def seed_influence(nodes: dict[str, float], observer: str) -> None:
-    """Set `influence_<observer>` on each pubkey. Awaited inside the caller's
-    own loop so it composes with end-to-end service tests."""
-    influence_key = f"influence_{observer}"
+async def seed_influence(nodes: dict[str, float | None], observer: str) -> None:
+    """Make each pubkey a user with its id, and give `observer` a Scorecard for
+    the ones with an influence. Awaited inside the caller's own loop so it
+    composes with end-to-end service tests."""
+    ids = await ids_for([observer, *nodes])
     driver = neo_driver()
     try:
         async with driver.session() as session:
-            for pk, influence in nodes.items():
+            for pk in nodes:
                 await session.run(
-                    f"MERGE (u:NostrUser {{pubkey: $pk}}) "
-                    f"SET u.`{influence_key}` = $inf",
+                    "MERGE (u:NostrUser {pubkey: $pk}) SET u.user_id = $id",
                     pk=pk,
-                    inf=influence,
+                    id=ids[pk],
                 )
     finally:
         await driver.close()
+    async with scorecard_session() as db:
+        await set_observer_scores_on_db(
+            db,
+            ids[observer],
+            [(pk, inf, 1, 0) for pk, inf in nodes.items() if inf is not None],
+        )
+
+
+async def forget_scores(pubkeys: list[str]) -> None:
+    """Remove the users' Scorecards (either side) and their ids."""
+    async with scorecard_session() as db:
+        await db.execute(
+            text(
+                "DELETE FROM scorecard s USING nostr_user u"
+                " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
+            ),
+            {"p": pubkeys},
+        )
+        await db.execute(
+            text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"), {"p": pubkeys}
+        )

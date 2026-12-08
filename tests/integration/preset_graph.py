@@ -12,10 +12,14 @@ from contextlib import asynccontextmanager
 import httpx
 from neo4j import AsyncGraphDatabase
 from nostr_sdk import Keys
+from sqlalchemy import text
 
 import app.services.user_service as user_service_module
 from app.api import app
 from app.core.config import settings
+from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
+from app.repos.scorecard_repo import set_observer_scores_on_db
+from app.repos.user_id_repo import ids_for
 from app.routers.user.dependencies import get_verified_cutoffs
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
@@ -47,6 +51,84 @@ def fresh_driver():
     )
 
 
+def seed_scores(observer: str, scores: dict[str, float]) -> None:
+    """Give `observer` a Scorecard for each pubkey in `scores`. The users must be
+    seeded already; `seed_graph`'s teardown removes the rows with them."""
+
+    async def _seed() -> None:
+        try:
+            ids = await ids_for([observer])
+            async with scorecard_session() as db:
+                await set_observer_scores_on_db(
+                    db, ids[observer], [(pk, inf, 1, 0) for pk, inf in scores.items()]
+                )
+        finally:
+            await dispose_scorecard_engine()
+
+    asyncio.run(_seed())
+
+
+def scorecards_from_props(observer: str, pubkeys: list[str]) -> None:
+    """For fixtures still written as node properties: give each of `pubkeys` its
+    User id, and `observer` a Scorecard from the node's `influence_<observer>`,
+    `hops_<observer>` and `trusted_followers_<observer>`. A node without the
+    influence property gets no Scorecard."""
+
+    async def _mirror() -> None:
+        driver = fresh_driver()
+        try:
+            ids = await ids_for([observer, *pubkeys])
+            async with driver.session() as session:
+                result = await session.run(
+                    """
+                    UNWIND $rows AS row
+                    MATCH (u:NostrUser {pubkey: row.pubkey})
+                    SET u.user_id = row.id
+                    RETURN u.pubkey AS pubkey, u[$influence] AS influence,
+                        u[$hops] AS hops, u[$followers] AS followers
+                    """,
+                    rows=[{"pubkey": pk, "id": ids[pk]} for pk in pubkeys],
+                    influence=f"influence_{observer}",
+                    hops=f"hops_{observer}",
+                    followers=f"trusted_followers_{observer}",
+                )
+                rows = [
+                    (r["pubkey"], r["influence"], r["hops"] or 1, r["followers"])
+                    async for r in result
+                    if r["influence"] is not None
+                ]
+            async with scorecard_session() as db:
+                await set_observer_scores_on_db(db, ids[observer], rows)
+        finally:
+            await driver.close()
+            await dispose_scorecard_engine()
+
+    asyncio.run(_mirror())
+
+
+def forget_users(pubkeys: list[str]) -> None:
+    """Remove the users' Scorecards (either side) and their ids."""
+
+    async def _forget() -> None:
+        try:
+            async with scorecard_session() as db:
+                await db.execute(
+                    text(
+                        "DELETE FROM scorecard s USING nostr_user u"
+                        " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
+                    ),
+                    {"p": pubkeys},
+                )
+                await db.execute(
+                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"),
+                    {"p": pubkeys},
+                )
+        finally:
+            await dispose_scorecard_engine()
+
+    asyncio.run(_forget())
+
+
 def seed_graph(
     nodes: dict[str, tuple[float | None, int]],
     edges: list[tuple[str, str, str]],
@@ -54,13 +136,12 @@ def seed_graph(
     """Generator body for a `graph` fixture: seed, yield {name: hex_pubkey}, clean up.
 
     `nodes` maps a fixture name to (influence, verified_reporters); an influence
-    of None leaves the property absent, which is a distinct case from 0.
+    of None leaves the user without a Scorecard, which is a distinct case from 0.
     `verified_reporters` becomes that many REPORTS edges from a shared pool of
     reporters (`pool_reporter_<i>`) at `POOL_REPORTER_INFLUENCE`, connected to
     nothing else.
     """
     observer = default_observer_pubkey()
-    influence_key = f"influence_{observer}"
     pool_size = max((n for _, n in nodes.values()), default=0)
     pool = [f"pool_reporter_{i}" for i in range(pool_size)]
     nodes = {**nodes, **{name: (POOL_REPORTER_INFLUENCE, 0) for name in pool}}
@@ -77,17 +158,23 @@ def seed_graph(
     async def _seed() -> None:
         driver = fresh_driver()
         try:
+            ids = await ids_for([observer, *pks.values()])
+            async with scorecard_session() as db:
+                await set_observer_scores_on_db(
+                    db,
+                    ids[observer],
+                    [
+                        (pks[name], influence, 1, 0)
+                        for name, (influence, _) in nodes.items()
+                        if influence is not None
+                    ],
+                )
             async with driver.session() as session:
-                for name, (influence, _) in nodes.items():
+                for name in nodes:
                     await session.run(
-                        "MERGE (u:NostrUser {pubkey: $pk}) "
-                        + (
-                            f"SET u.`{influence_key}` = $inf"
-                            if influence is not None
-                            else ""
-                        ),
+                        "MERGE (u:NostrUser {pubkey: $pk}) SET u.user_id = $id",
                         pk=pks[name],
-                        inf=influence,
+                        id=ids[pks[name]],
                     )
                 for src, rel, dst in edges:
                     await session.run(
@@ -98,6 +185,7 @@ def seed_graph(
                     )
         finally:
             await driver.close()
+            await dispose_scorecard_engine()
 
     async def _teardown() -> None:
         driver = fresh_driver()
@@ -107,8 +195,21 @@ def seed_graph(
                     "MATCH (u:NostrUser) WHERE u.pubkey IN $pubkeys DETACH DELETE u",
                     pubkeys=list(pks.values()),
                 )
+            async with scorecard_session() as db:
+                await db.execute(
+                    text(
+                        "DELETE FROM scorecard s USING nostr_user u"
+                        " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
+                    ),
+                    {"p": list(pks.values())},
+                )
+                await db.execute(
+                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"),
+                    {"p": list(pks.values())},
+                )
         finally:
             await driver.close()
+            await dispose_scorecard_engine()
 
     asyncio.run(_seed())
     try:
@@ -142,6 +243,7 @@ async def api(cutoffs: VerifiedCutoffs | None):
     finally:
         app.dependency_overrides.pop(get_verified_cutoffs, None)
         user_service_module.neo4j_driver = original_driver
+        await dispose_scorecard_engine()
         await driver.close()
 
 

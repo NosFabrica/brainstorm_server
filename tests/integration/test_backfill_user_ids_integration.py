@@ -2,9 +2,10 @@
 
 It reads and writes every NostrUser, so it only runs on an empty graph::
 
-    SCORECARD_DB_URL=… USER_IDS_ENABLED=true NEO4J_DB_URL=… \\
+    SCORECARD_DB_URL=… NEO4J_DB_URL=… \\
         poetry run pytest tests/integration/test_backfill_user_ids_integration.py -m integration
 """
+
 import asyncio
 import secrets
 
@@ -22,8 +23,7 @@ from tests.integration.test_user_ids_integration import migrated  # noqa: F401
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        not (settings.scorecard_db_url and settings.user_ids_enabled),
-        reason="needs SCORECARD_DB_URL and USER_IDS_ENABLED=true",
+        not settings.scorecard_db_url, reason="SCORECARD_DB_URL is not set"
     ),
 ]
 
@@ -33,7 +33,9 @@ def _pk() -> str:
 
 
 async def _graph_ids(session) -> dict[str, int | None]:
-    result = await session.run("MATCH (u:NostrUser) RETURN u.pubkey AS pk, u.user_id AS id")
+    result = await session.run(
+        "MATCH (u:NostrUser) RETURN u.pubkey AS pk, u.user_id AS id"
+    )
     return {r["pk"]: r["id"] async for r in result}
 
 
@@ -130,9 +132,7 @@ def test_verify_fails_on_a_missing_id_and_on_a_disagreeing_one():
             "MATCH (u:NostrUser {pubkey: $p}) SET u.user_id = 9000", p=nodes[0]
         )
         unknown = _pk()
-        await session.run(
-            "CREATE (:NostrUser {pubkey: $p, user_id: 9001})", p=unknown
-        )
+        await session.run("CREATE (:NostrUser {pubkey: $p, user_id: 9001})", p=unknown)
         verdict = await script.verify(session, page=4)
         assert not verdict.ok
         assert sorted(verdict.disagree) == sorted(

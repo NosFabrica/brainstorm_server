@@ -19,7 +19,7 @@ DEFAULT_VERIFIED_THRESHOLD = 0.02
 
 FLAGGED_TIER = "low_and_reported_by_2_or_more_trusted_pubkeys"
 
-# Cypher CASE arm order (`user_repo._TIER_PREDICATES`); also the `count_values` keys.
+# In fallthrough order; also the `count_values` keys.
 TIER_NAMES: tuple[str, ...] = (
     "high",
     "medium_high",
@@ -37,10 +37,8 @@ def classify_tier(
 ) -> str:
     """A subject's tier bucket.
 
-    Bucketing lives here as well as in Cypher (`user_repo._TIER_PREDICATES`)
-    because the GrapeRank result writer buckets scorecards that aren't in the
-    graph yet. Keep the two in step —
-    tests/integration/test_tier_classifier_matches_cypher.py fails otherwise.
+    The paged reads restate this in SQL (`scorecard_repo._TIER_SQL`); keep the
+    two in step.
 
     Fallthrough: bands apply only strictly above `verified_line`; at or below it,
     or with no influence (out of reach, or at or below the persist floor), a

@@ -1,9 +1,10 @@
 """Ids at ingest against a real Neo4j and a real Scorecard database.
 
-Needs ``SCORECARD_DB_URL``, ``USER_IDS_ENABLED=true`` and the local Neo4j::
+Needs ``SCORECARD_DB_URL`` and the local Neo4j::
 
     poetry run pytest tests/integration -m integration
 """
+
 import asyncio
 import secrets
 
@@ -21,8 +22,7 @@ from tests.integration.test_user_ids_integration import migrated  # noqa: F401
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        not (settings.scorecard_db_url and settings.user_ids_enabled),
-        reason="needs SCORECARD_DB_URL and USER_IDS_ENABLED=true",
+        not settings.scorecard_db_url, reason="SCORECARD_DB_URL is not set"
     ),
 ]
 
@@ -57,12 +57,14 @@ def _run(scenario):
         finally:
             async with driver.session() as session:
                 await session.run(
-                    "MATCH (u:NostrUser) WHERE u.pubkey IN $p DETACH DELETE u", p=created
+                    "MATCH (u:NostrUser) WHERE u.pubkey IN $p DETACH DELETE u",
+                    p=created,
                 )
             await driver.close()
             async with scorecard_session() as db:
                 await db.execute(
-                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"), {"p": created}
+                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"),
+                    {"p": created},
                 )
             await dispose_scorecard_engine()
 

@@ -54,7 +54,7 @@ events; events wait in the queue. Nothing in the server sets or clears it. Used 
 graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DEL ingest:hold` to resume
 (consumers recheck each second). A Redis restart in the window loses it unless persisted.
 
-**With `SCORES_IN_POSTGRES` the worker's result names users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites it into the pubkey form in `result_queue.handle_one`, with one batched lookup, so every consumer still sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A pubkey-named result (failure results, a worker with the switch off) passes through untouched.
+**The worker's result names users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites it into the pubkey form in `result_queue.handle_one`, with one batched lookup, so every consumer still sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A pubkey-named result (failure results, a worker with the switch off) passes through untouched.
 
 **Redis holds no copy of the graph.** The worker reads follows, mutes, reports, designations and zap signers from Neo4j (its graph snapshot), and every count the API serves comes from Neo4j too.
 
