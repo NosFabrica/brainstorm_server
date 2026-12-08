@@ -64,7 +64,7 @@ use `build_*_stmt`:
 `select_brainstorm_nsec_history_fields_on_db` defers the binary
 `last_published_pubkeys` column. Reach for `.options(defer(...))` whenever a
 row's large enough to matter. (The old ~100MB `brainstorm_request.result` blob
-was removed — the per-observer whitelist now lives in `observer_whitelist_repo`.)
+was removed — the per-observer whitelist is read from Scorecards.)
 
 ### Encrypted nsec
 
@@ -122,10 +122,9 @@ are `get_list_of_pubkeys_*` and `count_*` helpers. Plus the bigger composite
 queries:
 
 - `get_trust_signals_for_pubkeys(session, pubkeys, influence_key, *, verified_line, reporter_cutoff) → {pubkey: TrustSignalRow(influence, verified, flagged)}` — `/overview`'s verdicts for many subjects in one UNWIND, expanding the same `_VERIFIED_LINE` / flagged predicates onto `user`.
-- `get_outbound_counts_and_influence(session, pubkey, influence_key, *, verified_line, reporter_cutoff) → OutboundOverview(influence, following, muting, reporting, flagged_by_observer, flagged_count, verified, tier)` — single round-trip vs four sequential. `verified`/`tier` are the subject's *own* verdict, off the same `_TIER_PREDICATES` table the section rows use.
+- `get_subject_overview(session, pubkey, influence_key, *, verified_line, reporter_cutoff) → SubjectOverview(influence, following, muting, reporting, followed_by, muted_by, reported_by, flagged_by_observer, flagged_count, tier)` — single round-trip vs four sequential. The inbound counts are the node's stored degree (no label on the far end), so a hub costs the same as anyone. `verified`/`tier` are the subject's *own* verdict, off the same `_TIER_PREDICATES` table the section rows use.
 - `get_paginated_section_connections(session, pubkey, influence_key, rel_type, direction, limit, cursor_inf, cursor_pk, …)` → `(items, next_cursor, total)` — cursor = `(influence, pubkey)`; ordered influence DESC, pubkey ASC. **Drives `/user/{pubkey}/connections`**. `verified_cutoff` is that section's preset cutoff — every row reports whether it clears it (`verified`) and which bucket it lands in (`tier`), and `verified_only` narrows the page to the verified rows. `verified_line` is the tier fallthrough boundary. There is no client-supplied `min_influence`.
 - `get_all_section_stats(...)` — one query covering all 6 sections; ~20 % faster than firing them in parallel.
-- `set_observer_scores(session, rows)` / `clear_observer_scores(session, pubkeys, keys)` / `get_pubkeys_scored_by_observer(session, keys)` — the GrapeRank result writer's side (`write_neo4j_results.py`). The two writes run in a managed transaction (retried on transient errors); the read is a `:NostrUser` label scan, so the writer runs it only for cleanup.
 - `get_user_graph_data(session, pubkey, influence_key, *, reporter_cutoff)` — unpaginated full graph; row `trusted_reporters` is the live `_live_reporters` count.
 - `get_network_alert_candidates(...)` / `count_above_cutoff_followers_capped(...)` / `count_verified_muters(...)` — the three bounded steps behind **`/networkAlerts`** (orchestrated by `network_alerts_service`). Things to preserve if you touch them:
   - Candidates are anchored *through* the `REPORTS` edge, never a `:NostrUser` label scan. No index can substitute — the influence properties are per-observer, so indexing them would mean one index per observer.
@@ -160,16 +159,14 @@ verified line, so `_VERIFIED_LINE` / `_UNVERIFIED_LINE` are exact complements;
 `_UNVERIFIED_LINE` includes "no stored influence" (out of reach, or at or below
 the worker's persist floor), so a reported near-zero account is still flagged.
 Let them drift and a subject sitting exactly on the line lands in no
-bucket. `get_outbound_counts_and_influence` and
+bucket. `get_subject_overview` and
 `get_paginated_flagged_connections` share the same reading of "flagged", which
 is why `/overview`'s `flagged_count` matches `/connections?kind=flagged`.
 
 Dynamic property access uses `user[$influence_key]` parameterization so
 `influence_<observer>` columns don't get string-interpolated into Cypher.
 Don't write the property name into the query string — a per-observer name in the
-query text gives every observer its own Neo4j plan-cache entry. The write side
-follows the same rule from the other direction: `write_neo4j_results.py` builds
-the `{name: value}` map in Python and `set_observer_scores` does `SET n += row.props`.
+query text gives every observer its own Neo4j plan-cache entry.
 
 **Score reads from the Scorecard database (`SCORES_IN_POSTGRES`, default off).** Reads are
 graph first: Cypher answers "who" by `user_id` and never touches a score property, then
@@ -190,9 +187,8 @@ graph returns each subject's raters as maps (`_raters`, `{id}` today, room for a
 (its not-converted list is empty);
 `tests/integration/test_score_reads_equivalence_integration.py` holds both forms to the same answer.
 
-**The whitelist** (an Observer's Valid users) is a stored JSON snapshot in `observerwhitelist`
-(`observer_whitelist_repo.py`) until `SCORES_IN_POSTGRES`; with it on, nothing writes the snapshot
-and `user_service.get_whitelisted_pubkeys_of_observer` derives the list from Scorecards: Influence
+**The whitelist** (an Observer's Valid users) has no stored snapshot:
+`user_service.get_whitelisted_pubkeys_of_observer` derives the list from Scorecards: Influence
 rounded to two decimals in Python (as the snapshot was), at or above the validity cutoff, in pubkey
 order. A changed cutoff therefore applies at read time, not at the Observer's next run.
 

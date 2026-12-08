@@ -11,7 +11,6 @@ from app.core.database import get_db
 
 @pytest.fixture
 def graph(monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
     state = {"ids": {}, "follows": 0, "ids_error": None, "follows_error": None}
 
     async def _ids_for(pubkeys, create=True):
@@ -84,20 +83,6 @@ def test_id_without_follows_is_409(trigger, graph, caller):
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "FOLLOWS_NOT_READY"
     assert trigger["create"].await_count == 0
-
-
-def test_ids_off_skips_the_id_step(trigger, graph, monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", False)
-    graph["ids_error"] = AssertionError("ids_for called with ids off")
-    graph["follows"] = 1
-
-    assert trigger["post"]().status_code == 200
-
-
-def test_ids_off_still_needs_follows(trigger, graph, monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", False)
-
-    assert trigger["post"]().status_code == 409
 
 
 @pytest.mark.parametrize("failing", ["ids_error", "follows_error"])

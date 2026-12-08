@@ -17,14 +17,6 @@ def _driver(monkeypatch):
     monkeypatch.setattr(mod.neo4j_driver, "session", MagicMock(return_value=_Ctx()))
 
 
-def test_it_does_not_run_while_ids_are_off(monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", False)
-    check = AsyncMock()
-    monkeypatch.setattr(mod, "check_user_ids", check)
-    asyncio.run(asyncio.wait_for(mod.user_id_check_cronjob(), timeout=1))
-    check.assert_not_awaited()
-
-
 def test_nodes_without_an_id_are_warned_about_with_the_number(monkeypatch):
     _driver(monkeypatch)
     monkeypatch.setattr(

@@ -30,7 +30,7 @@ The unit of work is a **Brainstorm request**: one full GrapeRank lifecycle for o
 
 **Admission and lanes.** The **Scheduler** — a leader-locked loop — admits overdue Observers as scheduled requests up to an in-flight target, counting in-flight scheduled requests as backpressure and yielding to interactive (manual/admin) runs. Admitted requests are `rpush`ed onto Redis **lanes** ([`app/services/scheduler_lanes.py`](app/services/scheduler_lanes.py)): with the scheduler off, everything shares `message_queue`; with it on, requests split by source — `sched:admin`, `sched:house` (periodic), `sched:{priority}` (scheduled; "priority is the lane") — while manual keeps `message_queue`.
 
-**Calculation.** The Java worker ([`brainstorm_graperank_algorithm`](https://github.com/NosFabrica/brainstorm_graperank_algorithm)) pops a lane, fetches the Observer's neighborhood (hop-limited follow graph, previous influences) and the assertion edges (from the Redis reverse-set caches this server maintains), and runs the GrapeRank iteration exactly as [the spec](https://github.com/NosFabrica/protocols/blob/main/specs/graperank.md) describes. It returns a `GrapeRankResult` — scorecards keyed by Observee, plus the `changedScorePubkeys` incremental hint — on the `nostr_results_message_queue`. The request is *Waiting* until a worker pops it, *Ongoing* while calculating and publishing.
+**Calculation.** The Java worker ([`brainstorm_graperank_algorithm`](https://github.com/NosFabrica/brainstorm_graperank_algorithm)) pops a lane, fetches the Observer's neighborhood (hop-limited follow graph, previous influences) and the assertion edges (from Neo4j, through its graph snapshot), and runs the GrapeRank iteration exactly as [the spec](https://github.com/NosFabrica/protocols/blob/main/specs/graperank.md) describes. It returns a `GrapeRankResult` — scorecards keyed by Observee, plus the `changedScorePubkeys` incremental hint — on the `nostr_results_message_queue`. The request is *Waiting* until a worker pops it, *Ongoing* while calculating and publishing.
 
 **The publish run** ([`app/message_queue_tasks/upload_nostr_events.py`](app/message_queue_tasks/upload_nostr_events.py)) turns the result into relay state:
 
@@ -51,7 +51,7 @@ The unit of work is a **Brainstorm request**: one full GrapeRank lifecycle for o
 | **nostr relays** (strfry/neofry) | The published record: signed TAs, and the incoming assertion events | **Source of truth for published scores.** The publish is the act; everything else mirrors it |
 | **PostgreSQL** | Domain state: requests and their lifecycle, encrypted assistant nsecs, presets and their history, the published-pubkeys baseline | Source of truth for the *process* (what ran, what was published, with which keys and parameters) |
 | **Neo4j** | The social graph (`FOLLOWS`/`MUTES`/`REPORTS` per pubkey) + per-observer scorecard properties | Source of truth for the *input graph* |
-| **Redis** | The lanes and result queues, plus reverse-set caches (`followed_by:` / `muted_by:` / `reported_by:`) and the forward designation sets (`designates:` / `zaps_via:`) | Transport and cache — rebuildable: an empty Redis is refilled from Neo4j at startup (`backfill_redis_relationships`) |
+| **Redis** | The lanes and result queues | Transport — no copy of the graph |
 
 One invariant follows, and code review should enforce it: **graph/Postgres writes must succeed** — they are source of truth for their domain.
 
@@ -63,7 +63,7 @@ The assistant is also given a public face: a kind-0 profile published on request
 
 ## 5. Ingestion and search
 
-**Ingestion** is the strfry-plugin path: events land on the `strfry:events` queue and dispatch by kind — 3/10000/1984 → Neo4j relationship upserts + Redis reverse-sets (user-level reports only, per NIP-56), 10040 → `DESIGNATES` edges + the forward `designates:` set every Observer's run reads (ADR 0007), 5 → reconcile the deleting author's report edges. Details: [`app/message_queue_tasks/CLAUDE.md`](app/message_queue_tasks/CLAUDE.md).
+**Ingestion** is the strfry-plugin path: events land on the `strfry:events` queue and dispatch by kind — 3/10000/1984 → Neo4j relationship upserts (user-level reports only, per NIP-56), 10040 → `DESIGNATES` edges every Observer's run reads (ADR 0007), 5 → reconcile the deleting author's report edges. Details: [`app/message_queue_tasks/CLAUDE.md`](app/message_queue_tasks/CLAUDE.md).
 
 **Taggings** (kind 39999: tag elements, pubkey taggings, and, from ADR trusted-lists/0002, event taggings and their tagging headers) reach this server through neofry, not through the transferer. In production (brainstorm-k8s `charts/brainstorm/prod-values.yaml`, `neofry` section): clients publish taggings to the tag hub `wss://dcosl.brainstorm.world`; neofry's router `dcosl` stream pulls kind 39999 down from it live; and because 39999 is in neofry's `redisKinds`, each stored event is forwarded onto `strfry:events` and dispatched to `process_event_kind_39999`. neofry forwards an event only when it first stores it, so taggings it already held before a parser existed are never re-delivered: replay them once by piping `strfry scan '{"kinds":[39999]}'` from the neofry pod into `scripts/backfill_event_taggings.py --scan -` (ADR trusted-lists/0002 D10). The transferer's own 39999 backfill (`tagging_ev_kinds`) is one-time and stops once marked complete.
 

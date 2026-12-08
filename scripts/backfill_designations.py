@@ -1,4 +1,4 @@
-"""Backfill: build `DESIGNATES` edges + `designates:` sets from the relay's kind-10040s.
+"""Backfill: build `DESIGNATES` edges from the relay's kind-10040s.
 
 Live ingest (`process_event_kind_10040`) only sees 10040s that arrive after it
 shipped; this replays the ones the relay already holds through the same handler,

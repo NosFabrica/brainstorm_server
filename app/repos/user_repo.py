@@ -357,16 +357,19 @@ def _observer_of(influence_key: str) -> str:
     return influence_key[len(_INFLUENCE_PREFIX) :]
 
 
-class OutboundCounts(NamedTuple):
-    """A subject's own influence plus its three outbound counts."""
+class CountsAndInfluence(NamedTuple):
+    """A subject's own influence plus its six connection counts."""
 
     influence: float | None
     following: int
     muting: int
     reporting: int
+    followed_by: int
+    muted_by: int
+    reported_by: int
 
 
-class OutboundOverview(NamedTuple):
+class SubjectOverview(NamedTuple):
     """What `/overview` needs about one subject, from one query — the counts
     plus everything the observer's verified line decides."""
 
@@ -374,6 +377,9 @@ class OutboundOverview(NamedTuple):
     following: int
     muting: int
     reporting: int
+    followed_by: int
+    muted_by: int
+    reported_by: int
     flagged_by_observer: bool
     flagged_count: int
     tier: str | None
@@ -381,20 +387,47 @@ class OutboundOverview(NamedTuple):
 
 # Shared by the lean and the full query so they can't drift. Single braces: both
 # callers interpolate this into an f-string that has already doubled its own.
-_OUTBOUND_COUNT_BLOCKS = """
+# Inbound: no label on the far end, so a hub's count is its stored degree.
+_COUNT_BLOCKS = """
     CALL (user) { MATCH (user)-[:FOLLOWS]->(o:NostrUser)  RETURN count(o) AS following }
     CALL (user) { MATCH (user)-[:MUTES]->(o:NostrUser)    RETURN count(o) AS muting }
-    CALL (user) { MATCH (user)-[:REPORTS]->(o:NostrUser)  RETURN count(o) AS reporting }"""
+    CALL (user) { MATCH (user)-[:REPORTS]->(o:NostrUser)  RETURN count(o) AS reporting }
+    WITH user, following, muting, reporting,
+        COUNT { (user)<-[:FOLLOWS]-() } AS followed_by,
+        COUNT { (user)<-[:MUTES]-() } AS muted_by,
+        COUNT { (user)<-[:REPORTS]-() } AS reported_by"""
+
+_COUNT_NAMES = (
+    "following",
+    "muting",
+    "reporting",
+    "followed_by",
+    "muted_by",
+    "reported_by",
+)
+_COUNTS = ", ".join(_COUNT_NAMES)
+_INBOUND_RELATIONS = ("FOLLOWS", "MUTES", "REPORTS")
+_NO_SUBJECT = SubjectOverview(
+    influence=None,
+    **dict.fromkeys(_COUNT_NAMES, 0),
+    flagged_by_observer=False,
+    flagged_count=0,
+    tier=None,
+)
+
+
+def _counts(record) -> dict[str, int]:
+    return {name: int(record[name] or 0) for name in _COUNT_NAMES}
 
 
 async def get_counts_and_influence(
     session: AsyncNeoSession,
     pubkey: str,
     influence_key: str,
-) -> OutboundCounts:
-    """Influence + outbound counts, and nothing the verified line touches.
+) -> CountsAndInfluence:
+    """Influence + the six counts, and nothing the verified line touches.
 
-    The lean half of `get_outbound_counts_and_influence`, for callers surfacing
+    The lean half of `get_subject_overview`, for callers surfacing
     neither the flagged fields nor verified/tier — currently ORE-02. Skips the
     flagged DISTINCT scan over every inbound edge, and takes no line, so the
     caller needs no preset read. Need a line-driven field? Use the full query.
@@ -402,34 +435,29 @@ async def get_counts_and_influence(
     in_postgres = settings.scores_in_postgres
     influence = "null" if in_postgres else "user[$influence_key]"
     query = f"""
-    MATCH (user:NostrUser {{pubkey: $pubkey}}){_OUTBOUND_COUNT_BLOCKS}
-    RETURN {influence} AS influence, following, muting, reporting
+    MATCH (user:NostrUser {{pubkey: $pubkey}}){_COUNT_BLOCKS}
+    RETURN {influence} AS influence, {_COUNTS}
     """
     result = await session.run(timed(query), pubkey=pubkey, influence_key=influence_key)
     record = await result.single()
     if not record:
-        return OutboundCounts(None, 0, 0, 0)
+        return CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
     stored = record["influence"]
     if in_postgres:
         scored = await scores_by_pubkey(_observer_of(influence_key), [pubkey])
         stored = scored[pubkey].influence if pubkey in scored else None
-    return OutboundCounts(
-        influence=stored,
-        following=int(record["following"] or 0),
-        muting=int(record["muting"] or 0),
-        reporting=int(record["reporting"] or 0),
-    )
+    return CountsAndInfluence(influence=stored, **_counts(record))
 
 
-async def get_outbound_counts_and_influence(
+async def get_subject_overview(
     session: AsyncNeoSession,
     pubkey: str,
     influence_key: str,
     *,
     verified_line: float,
     reporter_cutoff: float,
-) -> OutboundOverview:
-    """One round-trip: the user's own influence and tier, plus outbound counts,
+) -> SubjectOverview:
+    """One round-trip: the user's own influence and tier, plus the six counts,
     flagged_by_observer and a DISTINCT flagged_count across all relationships.
 
     The user's own tier uses the same predicates the section rows do, against
@@ -440,7 +468,7 @@ async def get_outbound_counts_and_influence(
     complement of the strict `>` used everywhere else) AND reported by 2+ accounts
     above `reporter_cutoff`, counted live."""
     if settings.scores_in_postgres:
-        return await _outbound_overview_from_scorecards(
+        return await _subject_overview_from_scorecards(
             session,
             pubkey,
             _observer_of(influence_key),
@@ -448,19 +476,17 @@ async def get_outbound_counts_and_influence(
             reporter_cutoff=reporter_cutoff,
         )
     query = f"""
-    MATCH (user:NostrUser {{pubkey: $pubkey}}){_OUTBOUND_COUNT_BLOCKS}
+    MATCH (user:NostrUser {{pubkey: $pubkey}}){_COUNT_BLOCKS}
     CALL (user) {{
         MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)
         {_bind_score()}
         WHERE {_expand(_TIER_PREDICATES[FLAGGED_TIER])}
         RETURN count(DISTINCT other) AS flagged_count
     }}
-    {_bind_score("user", "following", "muting", "reporting", "flagged_count")}
+    {_bind_score("user", *_COUNT_NAMES, "flagged_count")}
     RETURN
         {_score("user")} AS influence,
-        following,
-        muting,
-        reporting,
+        {_COUNTS},
         flagged_count,
         {_tier_case("user")} AS tier,
         {_expand(_TIER_PREDICATES[FLAGGED_TIER], "user")} AS flagged_by_observer
@@ -475,12 +501,10 @@ async def get_outbound_counts_and_influence(
     )
     record = await result.single()
     if not record:
-        return OutboundOverview(None, 0, 0, 0, False, 0, None)
-    return OutboundOverview(
+        return _NO_SUBJECT
+    return SubjectOverview(
         influence=record["influence"],
-        following=int(record["following"] or 0),
-        muting=int(record["muting"] or 0),
-        reporting=int(record["reporting"] or 0),
+        **_counts(record),
         flagged_by_observer=bool(record["flagged_by_observer"]),
         flagged_count=int(record["flagged_count"] or 0),
         tier=record["tier"],
@@ -517,18 +541,18 @@ def _ids(*lists: list[dict]) -> list[int]:
     return [r["id"] for raters in lists for r in raters if r["id"] is not None]
 
 
-async def _outbound_overview_from_scorecards(
+async def _subject_overview_from_scorecards(
     session: AsyncNeoSession,
     pubkey: str,
     observer: str,
     *,
     verified_line: float,
     reporter_cutoff: float,
-) -> OutboundOverview:
-    """`get_outbound_counts_and_influence`, graph first. Only a neighbour with
+) -> SubjectOverview:
+    """`get_subject_overview`, graph first. Only a neighbour with
     2+ reporters can be flagged, so only those leave the graph."""
     query = f"""
-    MATCH (user:NostrUser {{pubkey: $pubkey}}){_OUTBOUND_COUNT_BLOCKS}
+    MATCH (user:NostrUser {{pubkey: $pubkey}}){_COUNT_BLOCKS}
     CALL (user) {{
         MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)
         WITH DISTINCT other
@@ -536,13 +560,13 @@ async def _outbound_overview_from_scorecards(
         WHERE size(reporters) >= 2
         RETURN collect({{id: other.user_id, reporters: reporters}}) AS candidates
     }}
-    RETURN following, muting, reporting, candidates,
+    RETURN {_COUNTS}, candidates,
         {_reporter_ids("user")} AS own_reporters
     """
     result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     if not record:
-        return OutboundOverview(None, 0, 0, 0, False, 0, None)
+        return _NO_SUBJECT
     candidates = record["candidates"]
     own_reporters = record["own_reporters"]
     scored = await scores_by_id(
@@ -564,11 +588,9 @@ async def _outbound_overview_from_scorecards(
         _live_reporter_count(own_reporters, scored, reporter_cutoff),
         verified_line,
     )
-    return OutboundOverview(
+    return SubjectOverview(
         influence=influence,
-        following=int(record["following"] or 0),
-        muting=int(record["muting"] or 0),
-        reporting=int(record["reporting"] or 0),
+        **_counts(record),
         flagged_by_observer=tier == FLAGGED_TIER,
         flagged_count=flagged_count,
         tier=tier,
@@ -1514,6 +1536,23 @@ async def get_ta_observees_for_observer(
     }
 
 
+async def get_inbound_count(
+    session: AsyncNeoSession, pubkey: str, relation: str
+) -> int:
+    """How many users have a `relation` edge into `pubkey`."""
+    if relation not in _INBOUND_RELATIONS:
+        raise ValueError(f"Unsupported relation: {relation}")
+    result = await session.run(
+        timed(f"""
+        MATCH (user:NostrUser {{pubkey: $pubkey}})
+        RETURN COUNT {{ (user)<-[:{relation}]-() }} AS total
+        """),
+        pubkey=pubkey,
+    )
+    record = await result.single()
+    return int(record["total"]) if record else 0
+
+
 async def get_top_inbound_by_influence(
     session: AsyncNeoSession,
     pubkey: str,
@@ -1527,7 +1566,7 @@ async def get_top_inbound_by_influence(
 
     Used by ORE-06 (relation=FOLLOWS) and ORE-07 (relation=MUTES).
     """
-    if relation not in ("FOLLOWS", "MUTES", "REPORTS"):
+    if relation not in _INBOUND_RELATIONS:
         raise ValueError(f"Unsupported relation: {relation}")
 
     if settings.scores_in_postgres:
@@ -1975,56 +2014,6 @@ async def count_verified_muters(
     }
 
 
-async def set_observer_scores(session: AsyncNeoSession, rows: list[dict]) -> None:
-    """`rows`: `{pubkey, props}`, props keyed `<field>_<observer>` (built by the caller).
-    Managed transaction: retried on transient errors (ingest can deadlock on the same nodes).
-    """
-
-    async def work(tx: AsyncManagedTransaction) -> None:
-        result = await tx.run(
-            """
-            UNWIND $rows AS row
-            MATCH (n:NostrUser {pubkey: row.pubkey})
-            SET n += row.props
-            """,
-            rows=rows,
-        )
-        await result.consume()
-
-    await session.execute_write(work)
-
-
-async def get_pubkeys_scored_by_observer(
-    session: AsyncNeoSession, keys: list[str]
-) -> list[str]:
-    """Every node holding any of the observer's score properties. A label scan."""
-    result = await session.run(
-        timed(
-            "MATCH (n:NostrUser) WHERE any(k IN $keys WHERE n[k] IS NOT NULL) "
-            "RETURN n.pubkey AS pubkey"
-        ),
-        keys=keys,
-    )
-    return [r["pubkey"] async for r in result]
-
-
-# The per-observer score properties the results writer stores (`PERSISTED_FIELDS`).
-SCORE_PROPERTY_PREFIXES = ("influence_", "hops_", "trusted_followers_")
-
-
-async def get_score_keys_on_node(session: AsyncNeoSession, pubkey: str) -> list[str]:
-    """Every observer's score property names one node holds. Read by keys, so
-    no label scan."""
-    result = await session.run(
-        timed("MATCH (n:NostrUser {pubkey: $pubkey}) RETURN keys(n) AS keys"),
-        pubkey=pubkey,
-    )
-    record = await result.single()
-    if record is None:
-        return []
-    return [k for k in record["keys"] if k.startswith(SCORE_PROPERTY_PREFIXES)]
-
-
 # The edges a user's own events write: kind 3, 10000, 1984 and 10040.
 OUTGOING_RATING_RELATIONSHIPS = ("FOLLOWS", "MUTES", "REPORTS", "DESIGNATES")
 
@@ -2033,7 +2022,7 @@ async def delete_outgoing_ratings(
     session: AsyncNeoSession, pubkey: str
 ) -> dict[str, list[str]]:
     """Delete the user's outgoing FOLLOWS / MUTES / REPORTS / DESIGNATES edges;
-    the targets, by relationship type, so the Redis copies can follow."""
+    the targets, by relationship type."""
 
     async def work(tx: AsyncManagedTransaction) -> dict[str, list[str]]:
         result = await tx.run(
@@ -2048,26 +2037,6 @@ async def delete_outgoing_ratings(
         return {record["kind"]: list(record["targets"]) async for record in result}
 
     return await session.execute_write(work)
-
-
-async def clear_observer_scores(
-    session: AsyncNeoSession, pubkeys: list[str], keys: list[str]
-) -> None:
-    """Remove the observer's score properties; the nodes and edges stay."""
-
-    async def work(tx: AsyncManagedTransaction) -> None:
-        result = await tx.run(
-            """
-            UNWIND $pubkeys AS pubkey
-            MATCH (n:NostrUser {pubkey: pubkey})
-            SET n += $nulls
-            """,
-            pubkeys=pubkeys,
-            nulls=dict.fromkeys(keys),
-        )
-        await result.consume()
-
-    await session.execute_write(work)
 
 
 async def count_nodes_without_user_id(session) -> tuple[int, int]:

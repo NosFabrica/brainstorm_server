@@ -3,7 +3,6 @@
 import pytest
 from nostr_sdk import Keys
 
-from app.core.config import settings
 from app.services import auth_service
 from tests.test_login_rate_limit import _login, observers, redis  # noqa: F401
 
@@ -18,7 +17,6 @@ def table(monkeypatch) -> dict[str, int]:
             rows.setdefault(pk, len(rows) + 1)
         return {pk: rows[pk] for pk in pubkeys}
 
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
     monkeypatch.setattr(auth_service, "ids_for", ids_for)
     return rows
 
@@ -37,16 +35,6 @@ def test_a_scorecard_error_does_not_fail_the_login(client, monkeypatch):
     async def broken(pubkeys, create=True):
         raise OSError("scorecard database unreachable")
 
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
     monkeypatch.setattr(auth_service, "ids_for", broken)
 
     assert _login(client, Keys.generate()).status_code == 200
-
-
-@pytest.mark.usefixtures("redis", "observers")
-def test_no_user_id_is_made_while_ids_are_off(client, table, monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", False)
-
-    assert _login(client, Keys.generate()).status_code == 200
-
-    assert table == {}

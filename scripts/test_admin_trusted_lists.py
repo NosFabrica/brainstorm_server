@@ -37,28 +37,8 @@ from get_admin_token import fetch_admin_token  # noqa: E402
 
 
 def seed_influence(observer_hex: str, influences: dict[str, float]) -> None:
-    """Asserter Influence where the server reads it: the Scorecard database
-    with SCORES_IN_POSTGRES, else `influence_<observer>` on the Neo4j node."""
-    from app.core.config import settings
-
-    if settings.scores_in_postgres:
-        asyncio.run(_seed_scorecard(observer_hex, influences))
-        return
-    from neo4j import GraphDatabase
-
-    drv = GraphDatabase.driver(
-        settings.neo4j_db_url,
-        auth=(settings.neo4j_db_username, settings.neo4j_db_password),
-    )
-    with drv.session() as s:
-        for pubkey, influence in influences.items():
-            s.run(
-                "MERGE (u:NostrUser {pubkey: $pk}) SET u[$key] = $influence",
-                pk=pubkey,
-                key=f"influence_{observer_hex}",
-                influence=influence,
-            )
-    drv.close()
+    """Asserter Influence where the server reads it: the Scorecard database."""
+    asyncio.run(_seed_scorecard(observer_hex, influences))
 
 
 async def _seed_scorecard(observer_hex: str, influences: dict[str, float]) -> None:
@@ -109,44 +89,61 @@ def seed(observer_hex: str) -> dict:
     element = (
         EventBuilder(
             Kind(39999),
-            json.dumps({"tag": {"slug": slug, "name": slug.title(),
-                                "description": "seeded by test_admin_trusted_lists"}}),
+            json.dumps(
+                {
+                    "tag": {
+                        "slug": slug,
+                        "name": slug.title(),
+                        "description": "seeded by test_admin_trusted_lists",
+                    }
+                }
+            ),
         )
         .tags([Tag.parse(["d", slug]), Tag.parse(["z", TAG_Z_TAG])])
         .sign_with_keys(tag_author)
     )
     tagging = (
         EventBuilder(Kind(39999), "")
-        .tags([
-            Tag.parse(["d", f"profile-tag-{slug}-x"]),
-            Tag.parse(["z", NOSTR_USER_TAG_Z_TAG]),
-            Tag.parse(["p", target.public_key().to_hex()]),
-            Tag.parse(["e", element.id().to_hex()]),
-            Tag.parse(["polarity", "1"]),
-        ])
+        .tags(
+            [
+                Tag.parse(["d", f"profile-tag-{slug}-x"]),
+                Tag.parse(["z", NOSTR_USER_TAG_Z_TAG]),
+                Tag.parse(["p", target.public_key().to_hex()]),
+                Tag.parse(["e", element.id().to_hex()]),
+                Tag.parse(["polarity", "1"]),
+            ]
+        )
         .sign_with_keys(asserter)
     )
 
     header_d = f"tagging:{slug}-tagging"
     header = (
         EventBuilder(Kind(39999), "")
-        .tags([
-            Tag.parse(["d", header_d]),
-            Tag.parse(["z", f"39998:{LEGACY_Z_TAG_PUBKEY}:{TAGGING_HEADER_CONCEPT}"]),
-            Tag.parse(["a", f"39999:{tag_author.public_key().to_hex()}:{slug}"]),
-        ])
+        .tags(
+            [
+                Tag.parse(["d", header_d]),
+                Tag.parse(
+                    ["z", f"39998:{LEGACY_Z_TAG_PUBKEY}:{TAGGING_HEADER_CONCEPT}"]
+                ),
+                Tag.parse(["a", f"39999:{tag_author.public_key().to_hex()}:{slug}"]),
+            ]
+        )
         .sign_with_keys(tag_author)
     )
     article = f"30023:{target.public_key().to_hex()}:seeded-article"
     event_tagging = (
         EventBuilder(Kind(39999), "")
-        .tags([
-            Tag.parse(["d", f"event-tag-{slug}-x"]),
-            Tag.parse(["a", article]),
-            Tag.parse(["z", f"39998:{LEGACY_Z_TAG_PUBKEY}:{EVENT_TAG_CONCEPT}"]),
-            Tag.parse(["z", f"39999:{tag_author.public_key().to_hex()}:{header_d}"]),
-            Tag.parse(["polarity", "1"]),
-        ])
+        .tags(
+            [
+                Tag.parse(["d", f"event-tag-{slug}-x"]),
+                Tag.parse(["a", article]),
+                Tag.parse(["z", f"39998:{LEGACY_Z_TAG_PUBKEY}:{EVENT_TAG_CONCEPT}"]),
+                Tag.parse(
+                    ["z", f"39999:{tag_author.public_key().to_hex()}:{header_d}"]
+                ),
+                Tag.parse(["polarity", "1"]),
+            ]
+        )
         .sign_with_keys(asserter)
     )
 
@@ -157,8 +154,10 @@ def seed(observer_hex: str) -> dict:
     r.rpush("strfry:events", event_tagging.as_json())
 
     seed_influence(observer_hex, {asserter.public_key().to_hex(): 0.9})
-    print(f"seeded: tag '{slug}' on a person and on article {article[:24]}…, "
-          "asserter rank 90 under this observer")
+    print(
+        f"seeded: tag '{slug}' on a person and on article {article[:24]}…, "
+        "asserter rank 90 under this observer"
+    )
     print("  (waiting 3s for the queue consumer to ingest)")
     time.sleep(3)
     return {"slug": slug, "target": target.public_key().to_hex()}
@@ -202,8 +201,15 @@ def seed_weighted(observer_hex: str) -> dict:
     element = (
         EventBuilder(
             Kind(39999),
-            json.dumps({"tag": {"slug": slug, "name": slug.title(),
-                                "description": "D12 weighted-certainty scenario"}}),
+            json.dumps(
+                {
+                    "tag": {
+                        "slug": slug,
+                        "name": slug.title(),
+                        "description": "D12 weighted-certainty scenario",
+                    }
+                }
+            ),
         )
         .tags([Tag.parse(["d", slug]), Tag.parse(["z", TAG_Z_TAG])])
         .sign_with_keys(tag_author)
@@ -221,13 +227,15 @@ def seed_weighted(observer_hex: str) -> dict:
             asserter = Keys.generate()
             tagging = (
                 EventBuilder(Kind(39999), "")
-                .tags([
-                    Tag.parse(["d", f"profile-tag-{slug}-{label}-{i}"]),
-                    Tag.parse(["z", NOSTR_USER_TAG_Z_TAG]),
-                    Tag.parse(["p", target.public_key().to_hex()]),
-                    Tag.parse(["e", element.id().to_hex()]),
-                    Tag.parse(["polarity", str(polarity)]),
-                ])
+                .tags(
+                    [
+                        Tag.parse(["d", f"profile-tag-{slug}-{label}-{i}"]),
+                        Tag.parse(["z", NOSTR_USER_TAG_Z_TAG]),
+                        Tag.parse(["p", target.public_key().to_hex()]),
+                        Tag.parse(["e", element.id().to_hex()]),
+                        Tag.parse(["polarity", str(polarity)]),
+                    ]
+                )
                 .sign_with_keys(asserter)
             )
             r.rpush("strfry:events", tagging.as_json())
@@ -238,9 +246,7 @@ def seed_weighted(observer_hex: str) -> dict:
     total = sum(len(a) for _, a, _ in WEIGHTED_SCENARIO)
     print(f"seeded: tag '{slug}', {len(WEIGHTED_SCENARIO)} targets, {total} taggings")
     print("  expected, in published order:")
-    for label, _, want in sorted(
-        WEIGHTED_SCENARIO, key=lambda x: (-(x[2] or 0), x[0])
-    ):
+    for label, _, want in sorted(WEIGHTED_SCENARIO, key=lambda x: (-(x[2] or 0), x[0])):
         print(f"    {label:<26} {'EXCLUDED' if want is None else want}")
     print("  (waiting 5s for the queue consumer to ingest)")
     time.sleep(5)
@@ -268,16 +274,26 @@ async def read_relay(signing_pubkey: str) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate /admin/trustedLists")
-    parser.add_argument("--observer", required=True, help="Observer pubkey (hex or npub)")
+    parser.add_argument(
+        "--observer", required=True, help="Observer pubkey (hex or npub)"
+    )
     parser.add_argument("--base-url", default="http://localhost:8000")
-    parser.add_argument("--seed", action="store_true",
-                        help="Push a synthetic tagging through the real ingest first")
-    parser.add_argument("--seed-weighted", action="store_true",
-                        help="Seed the D12 scenario: one tag, six targets, "
-                             "asserters of differing rank — shows mass beating count")
-    parser.add_argument("--verify-relay", action="store_true",
-                        help="Read the observer's kind-30392/30393/30394s back off "
-                             "the relay after")
+    parser.add_argument(
+        "--seed",
+        action="store_true",
+        help="Push a synthetic tagging through the real ingest first",
+    )
+    parser.add_argument(
+        "--seed-weighted",
+        action="store_true",
+        help="Seed the D12 scenario: one tag, six targets, "
+        "asserters of differing rank — shows mass beating count",
+    )
+    parser.add_argument(
+        "--verify-relay",
+        action="store_true",
+        help="Read the observer's kind-30392/30393/30394s back off " "the relay after",
+    )
     args = parser.parse_args()
 
     observer = PublicKey.parse(args.observer).to_hex()
@@ -311,31 +327,43 @@ def main() -> None:
         print("\n!! Taggings exist but no asserter clears the rank threshold under")
         print("   this observer — is the observer scored (influence_* in Neo4j)?")
     elif data.get("published", 0) > 0:
-        print(f"\nOK: published {data['published']} list(s), "
-              f"retracted {data['retracted']}, failed {data['failed']}")
+        print(
+            f"\nOK: published {data['published']} list(s), "
+            f"retracted {data['retracted']}, failed {data['failed']}"
+        )
 
-    if weighted and not any(t["slug"] == weighted["slug"] for t in data.get("tags", [])):
-        print(f"\n!! Seeded tag '{weighted['slug']}' missing from the run — "
-              "ingest may not have caught up; re-run without --seed-weighted.")
+    if weighted and not any(
+        t["slug"] == weighted["slug"] for t in data.get("tags", [])
+    ):
+        print(
+            f"\n!! Seeded tag '{weighted['slug']}' missing from the run — "
+            "ingest may not have caught up; re-run without --seed-weighted."
+        )
 
     if seeded and not any(t["slug"] == seeded["slug"] for t in data.get("tags", [])):
-        print(f"\n!! Seeded tag '{seeded['slug']}' missing from the run — "
-              "ingest may not have caught up; re-run without --seed.")
+        print(
+            f"\n!! Seeded tag '{seeded['slug']}' missing from the run — "
+            "ingest may not have caught up; re-run without --seed."
+        )
 
     if args.verify_relay and data.get("signing_pubkey"):
         events = asyncio.run(read_relay(data["signing_pubkey"]))
-        print(f"\nOn the relay, signed by {data['signing_pubkey'][:8]}…: "
-              f"{len(events)} Trusted List event(s)")
+        print(
+            f"\nOn the relay, signed by {data['signing_pubkey'][:8]}…: "
+            f"{len(events)} Trusted List event(s)"
+        )
         for ev in sorted(events, key=lambda e: e["kind"]):
             tags = {t[0]: t[1:] for t in ev["tags"]}
             member_tag = {30392: "p", 30393: "e", 30394: "a"}[ev["kind"]]
             p_tags = [t for t in ev["tags"] if t[0] == member_tag]
             retracted = ["status", "retracted"] in ev["tags"]
             rigor = tags.get("rigor", ["-"])[0]
-            print(f"  kind={ev['kind']}  d={tags.get('d', ['?'])[0]}  "
-                  f"title={tags.get('title', ['?'])[0]!r}  "
-                  f"members={len(p_tags)}  rigor={rigor}"
-                  f"{'  RETRACTED' if retracted else ''}")
+            print(
+                f"  kind={ev['kind']}  d={tags.get('d', ['?'])[0]}  "
+                f"title={tags.get('title', ['?'])[0]!r}  "
+                f"members={len(p_tags)}  rigor={rigor}"
+                f"{'  RETRACTED' if retracted else ''}"
+            )
             # D12: the score is the 3rd element of the p tag, after an empty
             # relay slot. Printed in wire order, which IS score-descending.
             for t in p_tags:

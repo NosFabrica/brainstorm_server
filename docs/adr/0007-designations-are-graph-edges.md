@@ -18,7 +18,8 @@ designation as a rating:
 
 ## Status
 
-accepted
+accepted. Since 2026-12 the edges are the only copy: the worker reads `DESIGNATES` and
+`ZAPS_VIA` from Neo4j, and the `designates:` / `zaps_via:` Redis sets below no longer exist.
 
 ## Considered Options
 

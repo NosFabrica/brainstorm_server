@@ -10,7 +10,6 @@ from nostr_sdk import Keys
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
-from app.core.redis_db import redis_client
 
 # Tier boundaries match the FE (high ≥ 0.5, trusted ≥ 0.2, neutral ≥ 0.07).
 # The verified line separating "low" from "unverified" is preset-driven on all
@@ -24,11 +23,6 @@ from app.core.tier_thresholds import (  # noqa: E402,F401
     TIER_MEDIUM_HIGH,
 )
 from app.db_models import BrainstormNsec, BrainstormRequestStatus
-from app.message_queue_tasks.process_strfry_event import (
-    FOLLOWED_BY_KEY_PREFIX,
-    MUTED_BY_KEY_PREFIX,
-    REPORTED_BY_KEY_PREFIX,
-)
 from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.brainstorm_nsec import select_brainstorm_nsec_history_fields_on_db
 from app.repos.brainstorm_request_repo import (
@@ -36,19 +30,15 @@ from app.repos.brainstorm_request_repo import (
     select_latest_blocking_manual_request_at_on_db,
     select_latest_brainstorm_request_on_db,
 )
-from app.repos.observer_whitelist_repo import (
-    select_observer_whitelist_updated_at,
-    select_whitelisted_pubkeys_of_observer,
-)
 from app.repos.scorecard_repo import observees_at_or_above, observer_written_at
 from app.repos.user_repo import (
-    OutboundCounts,
-    OutboundOverview,
+    CountsAndInfluence,
+    SubjectOverview,
     get_all_section_stats,
     get_counts_and_influence,
-    get_outbound_counts_and_influence,
     get_paginated_flagged_connections,
     get_paginated_section_connections,
+    get_subject_overview,
     get_trust_signals_for_pubkeys,
 )
 from app.repos.user_repo import get_user_graph_data as _repo_get_user_graph_data
@@ -67,7 +57,6 @@ from app.services.brainstorm_request_service import (
     brainstorm_request_db_obj_to_schema_converter,
 )
 from app.services.compromised_authors import compromised_authors
-from app.services.relationship_sets import set_name
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.datetimes import utc_now
 from app.utils.neo4j_values import safe_float
@@ -108,22 +97,15 @@ def _decode_cursor(cursor: str) -> tuple[float, str]:
     return float(payload["i"]), str(payload["p"])
 
 
-async def _redis_inbound_count(prefix: str, pubkey: str) -> int:
-    name = await set_name(pubkey)
-    if name is None:
-        return 0
-    return int(await redis_client.scard(f"{prefix}{name}"))  # type: ignore[misc]
-
-
-async def _neo4j_outbound_counts_and_influence(
+async def _neo4j_overview(
     pubkey: str,
     influence_key: str,
     *,
     verified_line: float,
     reporter_cutoff: float,
-) -> OutboundOverview:
+) -> SubjectOverview:
     async with neo4j_driver.session() as session:
-        overview = await get_outbound_counts_and_influence(
+        overview = await get_subject_overview(
             session,
             pubkey,
             influence_key,
@@ -136,7 +118,7 @@ async def _neo4j_outbound_counts_and_influence(
 async def _neo4j_counts_and_influence(
     pubkey: str,
     influence_key: str,
-) -> OutboundCounts:
+) -> CountsAndInfluence:
     async with neo4j_driver.session() as session:
         counts = await get_counts_and_influence(session, pubkey, influence_key)
     return counts._replace(influence=safe_float(counts.influence))
@@ -225,13 +207,8 @@ async def get_user_overview(
     """The preset cutoffs decide the flagged fields and the subject's `tier`."""
     influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
 
-    # Redis SCARD for inbound + one Neo4j query for outbound counts + influence +
-    # flagged_by_observer, all in parallel.
-    followed_by, muted_by, reported_by, neo, compromised = await asyncio.gather(
-        _redis_inbound_count(FOLLOWED_BY_KEY_PREFIX, pubkey),
-        _redis_inbound_count(MUTED_BY_KEY_PREFIX, pubkey),
-        _redis_inbound_count(REPORTED_BY_KEY_PREFIX, pubkey),
-        _neo4j_outbound_counts_and_influence(
+    neo, compromised = await asyncio.gather(
+        _neo4j_overview(
             pubkey,
             influence_key,
             verified_line=verified_line,
@@ -247,11 +224,11 @@ async def get_user_overview(
         flagged_by_observer=neo.flagged_by_observer,
         flagged_count=neo.flagged_count,
         counts=UserConnectionCounts(
-            followed_by=followed_by,
+            followed_by=neo.followed_by,
             following=neo.following,
-            muted_by=muted_by,
+            muted_by=neo.muted_by,
             muting=neo.muting,
-            reported_by=reported_by,
+            reported_by=neo.reported_by,
             reporting=neo.reporting,
         ),
     )
@@ -302,21 +279,16 @@ async def get_user_rank_and_counts(
     """
     influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
 
-    followed_by, muted_by, reported_by, neo = await asyncio.gather(
-        _redis_inbound_count(FOLLOWED_BY_KEY_PREFIX, pubkey),
-        _redis_inbound_count(MUTED_BY_KEY_PREFIX, pubkey),
-        _redis_inbound_count(REPORTED_BY_KEY_PREFIX, pubkey),
-        _neo4j_counts_and_influence(pubkey, influence_key),
-    )
+    neo = await _neo4j_counts_and_influence(pubkey, influence_key)
 
     return UserRankAndCounts(
         influence=neo.influence,
         counts=UserConnectionCounts(
-            followed_by=followed_by,
+            followed_by=neo.followed_by,
             following=neo.following,
-            muted_by=muted_by,
+            muted_by=neo.muted_by,
             muting=neo.muting,
-            reported_by=reported_by,
+            reported_by=neo.reported_by,
             reporting=neo.reporting,
         ),
     )
@@ -433,11 +405,9 @@ async def get_whitelisted_pubkeys_of_observer(
 ) -> list[str]:
     """The Observer's Valid users at or above `threshold`, in pubkey order.
 
-    With Scorecards in Postgres there is no stored snapshot: the list is the
-    Observer's Scorecards, filtered the way the snapshot was built (Influence
-    rounded to two decimals, at or above the validity cutoff)."""
-    if not settings.scores_in_postgres:
-        return await select_whitelisted_pubkeys_of_observer(db, pubkey, threshold)
+    There is no stored snapshot: the list is the Observer's Scorecards,
+    filtered the way the snapshot was built (Influence rounded to two decimals,
+    at or above the validity cutoff)."""
     line = max(threshold, settings.cutoff_of_valid_graperank_scores)
     # Rounded here, not in SQL: Postgres rounds a half up, Python to even on the
     # float's own value, and the snapshot was rounded by Python.
@@ -449,6 +419,4 @@ async def get_whitelisted_pubkeys_of_observer(
 
 async def whitelist_updated_at(db: AsyncDBSession, pubkey: str) -> datetime | None:
     """When the Observer's whitelist last changed; None if it has none."""
-    if settings.scores_in_postgres:
-        return await observer_written_at(pubkey)
-    return await select_observer_whitelist_updated_at(db, pubkey)
+    return await observer_written_at(pubkey)

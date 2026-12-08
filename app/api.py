@@ -28,9 +28,6 @@ from app.cronjobs.periodic_graperank_trigger import periodic_graperank_trigger_c
 from app.cronjobs.retry_compromised_zeroing import retry_compromised_zeroing_cronjob
 from app.cronjobs.scheduler import scheduler_cronjob
 from app.cronjobs.user_id_check import user_id_check_cronjob
-from app.message_queue_tasks.backfill_redis_relationships import (
-    backfill_redis_relationships_if_needed,
-)
 from app.message_queue_tasks.message_queue_consumer import (
     consume_job_started_messages,
     consume_messages,
@@ -113,10 +110,6 @@ async def lifespan(app: FastAPI):
 
     # test connectivity with Neo4j
     await test_neo4j_driver()
-
-    # one-shot backwards-compat backfill: populate Redis follow/mute/report sets
-    # from Neo4j on machines whose graph DB was populated before Redis was wired in.
-    await backfill_redis_relationships_if_needed()
 
     background = BackgroundTasks()
     background.start("ingest consumer", consume_strfry_plugin_messages())

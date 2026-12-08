@@ -95,18 +95,7 @@ def run(monkeypatch):
         AsyncMock(side_effect=lambda db, pk: state["last_cleanup"]),
     )
     monkeypatch.setattr(writer_module, "mark_neo4j_cleanup_on_db", AsyncMock())
-    monkeypatch.setattr(writer_module.settings, "scores_in_postgres", True)
     monkeypatch.setattr(writer_module.settings, "neo4j_full_write", False)
-    for name in (
-        "set_observer_scores",
-        "clear_observer_scores",
-        "get_pubkeys_scored_by_observer",
-    ):
-        monkeypatch.setattr(
-            writer_module,
-            name,
-            AsyncMock(side_effect=AssertionError(f"{name} wrote to Neo4j")),
-        )
     return state
 
 
@@ -193,6 +182,48 @@ def test_a_missing_write_set_writes_every_scorecard_above_the_floor(run):
             assert set(await _stored(observer)) == {a}
         finally:
             await _forget([observer, a, b])
+
+    _go(_test)
+
+
+def test_a_single_scorecard_run_stores_it(run):
+    async def _test():
+        observer, a = _pk(), _pk()
+        await ids_for([observer, a])
+        try:
+            await process_neo4j_write_message(_message([_card(observer, a)]))
+            assert set(await _stored(observer)) == {a}
+        finally:
+            await _forget([observer, a])
+
+    _go(_test)
+
+
+def test_a_worker_that_sends_no_floor_stores_every_scorecard(run):
+    async def _test():
+        observer, tail = _pk(), _pk()
+        await ids_for([observer, tail])
+        try:
+            cards = [_card(observer, tail, 0.00005, followers=0)]
+            await process_neo4j_write_message(_message(cards))
+            assert (await _stored(observer))[tail] == (0.0001, 2, 0)
+        finally:
+            await _forget([observer, tail])
+
+    _go(_test)
+
+
+def test_an_unforced_full_write_keeps_scores_no_longer_reached(run):
+    async def _test():
+        observer, a, gone = _pk(), _pk(), _pk()
+        await ids_for([observer, a, gone])
+        try:
+            first = [_card(observer, a), _card(observer, gone)]
+            await process_neo4j_write_message(_message(first))
+            await process_neo4j_write_message(_message([_card(observer, a)]))
+            assert set(await _stored(observer)) == {a, gone}
+        finally:
+            await _forget([observer, a, gone])
 
     _go(_test)
 
@@ -353,9 +384,6 @@ def test_a_compromised_account_loses_every_observers_score(run, monkeypatch):
                         write_set=[victim, other],
                     )
                 )
-            monkeypatch.setattr(
-                compromised_service.settings, "scores_in_postgres", True
-            )
             assert await compromised_service.clear_stored_scores(victim) == 2
             assert set(await _stored(one)) == {other}
             assert set(await _stored(two)) == {other}

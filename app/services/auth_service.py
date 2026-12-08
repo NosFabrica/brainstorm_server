@@ -56,8 +56,6 @@ async def generate_nostr_auth_challenge(pubkey: str) -> str:
 
 async def _ensure_user_id(pubkey: str) -> None:
     # Best-effort: the follow-list write gives the id too.
-    if not settings.user_ids_enabled:
-        return
     try:
         await ids_for([pubkey], create=True)
     except Exception:

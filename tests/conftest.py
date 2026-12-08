@@ -355,3 +355,18 @@ def app_logs() -> list[str]:
     yield lines
     for logger in loggers:
         logger.removeHandler(handler)
+
+
+@pytest.fixture
+def user_ids(monkeypatch) -> dict[str, int]:
+    """Ingest with the id table faked: a pubkey's id is 100 + its first-seen order."""
+    table: dict[str, int] = {}
+
+    async def ids_for(pubkeys, create=True):
+        pubkeys = list(pubkeys)
+        for pk in pubkeys:
+            table.setdefault(pk, 100 + len(table))
+        return {pk: table[pk] for pk in pubkeys}
+
+    monkeypatch.setattr("app.message_queue_tasks.process_strfry_event.ids_for", ids_for)
+    return table

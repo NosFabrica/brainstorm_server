@@ -1,7 +1,7 @@
 """Compromised accounts: the pure parts of `compromised_service`, the published
 baseline check, the zeroing selection and signing, and `/admin/compromised`.
 The pipeline's hold is in test_publish_run.py (TAs), test_run_tier_counts.py
-(whitelist) and the Neo4j writer's integration suite."""
+(tier counts) and the score writer's integration suite."""
 
 import asyncio
 import json
@@ -161,9 +161,6 @@ def zeroing(monkeypatch):
     monkeypatch.setattr(svc, "publish_events", _publish)
     monkeypatch.setattr(svc, "clear_stored_scores", AsyncMock(return_value=3))
     monkeypatch.setattr(svc, "cut_outgoing_ratings", AsyncMock(return_value=4))
-    monkeypatch.setattr(
-        svc, "remove_pubkey_from_whitelists_on_db", AsyncMock(return_value=2)
-    )
     monkeypatch.setattr(svc, "record_zero_report_on_db", _record)
     return state
 
@@ -187,26 +184,10 @@ def test_the_relay_decides_and_only_the_holders_keys_are_decrypted(zeroing):
             "published": 1,
             "acked": 1,
             "complete": True,
-            "neo4j_cleared": 3,
-            "whitelists_updated": 2,
+            "scores_cleared": 3,
             "edges_cut": 4,
         }
     ]
-
-
-def test_with_scorecards_in_postgres_the_whitelist_snapshots_are_left_alone(
-    zeroing, monkeypatch
-):
-    """Nothing reads the snapshots then, and rewriting every Observer's is the
-    slowest step of a zeroing."""
-    monkeypatch.setattr(svc.settings, "scores_in_postgres", True)
-    zeroing.relay = set(zeroing.signer.values())
-
-    asyncio.run(svc.zero_compromised(HEX))
-
-    svc.remove_pubkey_from_whitelists_on_db.assert_not_awaited()
-    assert zeroing.recorded[0]["whitelists_updated"] == 0
-    assert zeroing.recorded[0]["neo4j_cleared"] == 3
 
 
 def test_a_failed_relay_read_falls_back_to_the_db_and_records_it(zeroing):
@@ -757,8 +738,7 @@ def test_bad_pubkeys_and_oversized_batches_are_refused(anonymous, marked):
 # --- what a compromised key rates stops existing ----------------------------------
 
 
-def test_marking_cuts_the_keys_own_ratings_everywhere_the_worker_reads(monkeypatch):
-    """Neo4j edges, the reverse sets per target and its forward `designates:` set."""
+def test_marking_cuts_the_keys_own_ratings(monkeypatch):
 
     class _Session:
         async def __aenter__(self):
@@ -773,26 +753,12 @@ def test_marking_cuts_the_keys_own_ratings_everywhere_the_worker_reads(monkeypat
         "REPORTS": ["r1"],
         "DESIGNATES": ["p1"],
     }
-    calls = []
-
-    async def _reverse(prefix, publisher, added_pubkeys=None, removed_pubkeys=None):
-        calls.append((prefix, publisher, removed_pubkeys))
-
-    redis = SimpleNamespace(delete=AsyncMock())
     monkeypatch.setattr(
         svc, "neo4j_driver", SimpleNamespace(session=lambda: _Session())
     )
     monkeypatch.setattr(svc, "delete_outgoing_ratings", AsyncMock(return_value=cut))
-    monkeypatch.setattr(svc, "update_reverse_sets", _reverse)
-    monkeypatch.setattr(svc, "redis_client", redis)
 
     assert asyncio.run(svc.cut_outgoing_ratings(HEX)) == 5
-    assert calls == [
-        ("followed_by:", HEX, ["s1", "s2"]),
-        ("muted_by:", HEX, ["m1"]),
-        ("reported_by:", HEX, ["r1"]),
-    ]
-    redis.delete.assert_awaited_once_with(f"designates:{HEX}")
 
 
 def test_ingest_ignores_what_a_compromised_key_publishes_about_others(monkeypatch):
@@ -919,9 +885,6 @@ def test_metadata_update_keeps_what_it_leaves_out_and_404s_unmarked(monkeypatch)
 def test_the_overview_says_whether_the_key_is_compromised(monkeypatch):
     from app.services import user_service
 
-    async def _count(prefix, pubkey):
-        return 0
-
     async def _neo(*a, **kw):
         return SimpleNamespace(
             influence=0.5,
@@ -931,10 +894,12 @@ def test_the_overview_says_whether_the_key_is_compromised(monkeypatch):
             following=0,
             muting=0,
             reporting=0,
+            followed_by=0,
+            muted_by=0,
+            reported_by=0,
         )
 
-    monkeypatch.setattr(user_service, "_redis_inbound_count", _count)
-    monkeypatch.setattr(user_service, "_neo4j_outbound_counts_and_influence", _neo)
+    monkeypatch.setattr(user_service, "_neo4j_overview", _neo)
     monkeypatch.setattr(
         user_service, "compromised_authors", AsyncMock(return_value=frozenset({HEX}))
     )

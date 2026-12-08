@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Iterable
 
 from app.utils.nostr import p_tag_pubkeys
 
@@ -75,41 +75,6 @@ def build_desired_reported_by(
         for target in extract_report_targets(ev):
             desired[target].add(reporter)
     return dict(desired)
-
-
-@dataclass(frozen=True)
-class ReportedByDiff:
-    """Member-level reconcile for the `reported_by:` sets. Never a whole-key
-    delete — only SADD/SREM of individual reporters, so it is safe to apply live
-    (a concurrent ingest SADD is not clobbered)."""
-
-    to_add: dict[str, set[str]]  # target -> reporters to SADD
-    to_remove: dict[str, set[str]]  # target -> reporters to SREM
-
-    @property
-    def add_count(self) -> int:
-        return sum(len(v) for v in self.to_add.values())
-
-    @property
-    def remove_count(self) -> int:
-        return sum(len(v) for v in self.to_remove.values())
-
-
-def diff_reported_by(
-    desired: Mapping[str, set[str]],
-    current: Mapping[str, set[str]],
-) -> ReportedByDiff:
-    """Per-target SADD/SREM to move `current` reported_by state to `desired`."""
-    to_add: dict[str, set[str]] = {}
-    to_remove: dict[str, set[str]] = {}
-    for target in set(desired) | set(current):
-        want = desired.get(target, set())
-        have = current.get(target, set())
-        if add := want - have:
-            to_add[target] = add
-        if remove := have - want:
-            to_remove[target] = remove
-    return ReportedByDiff(to_add=to_add, to_remove=to_remove)
 
 
 # --- live kind-5: author-scoped recompute --------------------------------------
