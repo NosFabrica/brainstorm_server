@@ -5,7 +5,7 @@ machine ``bolt://localhost:7688`` via ``.env``). Run explicitly with::
 
     poetry run pytest tests/integration/test_preset_stats_integration.py -m integration
 
-Seeds a synthetic graph around one `subject`, with `influence_<observer>` and
+Seeds a synthetic graph around one `subject`, with Scorecards and
 REPORTS edges from verified reporters, and asserts the per-section
 verified counts and tier buckets the endpoint derives from the *observer's saved
 preset* (the `get_verified_cutoffs` dependency is overridden here so the test

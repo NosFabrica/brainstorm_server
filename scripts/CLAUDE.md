@@ -118,15 +118,6 @@ lookup relay is needed) through the real redis ingest; `--verify-relay` reads
 the Observer's 30392/30393/30394 lists back. The asserters' Influence is seeded where the
 server reads it: the Scorecard database.
 
-### `clean_trusted_reporters_props.py`
-
-Strips leftover `trusted_reporters_<observer>` props from `NostrUser` nodes (the
-reporter count is computed live, so they are inert). Observer keys come from
-`db.propertyKeys()`. Dry-run by default (property + node counts); `--apply`
-removes in node-id chunks of `--batch`, one transaction each; idempotent. Space is reused, but store
-files only shrink after dump/reload. Held by
-`tests/integration/test_clean_trusted_reporters_props_integration.py`.
-
 ### `zero_compromised_ta.py`
 
 Zeroes the scores of the accounts in `compromised_pubkey` now, with no GrapeRank
@@ -161,54 +152,6 @@ second it prints, and never run it alongside a large score write. Nodes whose pu
 
 Held by `tests/integration/test_backfill_user_ids_integration.py`, which only runs on an empty graph.
 
-### `remove_malformed_nodes.py`
-
-Removes the `NostrUser` nodes whose pubkey is not 64-char lowercase hex (they can never have a
-`user_id`, and the score copy refuses while one holds a score). Those still followed come from
-uppercase `p` tags ingested before `p_tag_pubkeys` lowercased them. Dry-run by default: the nodes,
-the edges on them, the followers, and whether the relay (`nostr_transfer_to_relay`) holds each
-follower's kind 3. `--apply` puts each follower's current kind 3 on `strfry:events`, so the
-running server's ingest moves the follow to the lowercase node, waits
-(`--wait`, default 300 s) until no edge is left, then deletes the nodes that have none. Their
-score properties go with them.
-
-It writes nothing and exits 2 when an edge is not a follow from a well-formed author, when a
-follower has no kind 3 on the relay, or when ingest is held. Exit 1 if a malformed node is left.
-Needs the server's ingest running. Idempotent. Held by `tests/test_remove_malformed_nodes.py`.
-
-### `copy_scores_to_postgres.py`
-
-The one-time copy of every Observer's stored scores from Neo4j properties into the `scorecard`
-table, for the move of scores to Postgres (done on staging and prod). **Reads Neo4j and never writes it.** Needs
-`SCORECARD_DB_URL`, every node backfilled with its `user_id`, and the scheduler paused: it refuses
-to run while any run is in the pipeline (`--force` overrides). Dry-run by default.
-
-`--apply` sweeps the user nodes once in pubkey order (`--page` nodes per read, default 200),
-reading each node's whole property map, so all Observers are copied in one pass. Each page's rows,
-their per-Observer count and sums, and the cursor commit together, so an interrupted copy resumes
-where it stopped and counts nothing twice. `trusted_reporters_` properties are ignored; a NaN or
-infinite Influence is stored as none and counted; scores on a node without a `user_id` cannot be
-copied and are counted.
-
-- `--status`: Observers ever stored, nodes read of total, Observers and rows copied, the two counts above.
-- `--verify`: exit 1 with the reasons unless the copy is ready for the switch: the sweep finished;
-  it met no score on a node without a `user_id`; every Observer's stored rows have the count and
-  sums recorded while reading (an Observer with stored rows and no record fails too); no Observer
-  has a started request since the last read began; no run is under way, up to the end of its score write (a
-  request still waiting for a worker is neither). Times are the domain database's clock. Reads only Postgres, in
-  seconds. It does not compare rows with Neo4j: `compare_reads` covers what the reads return.
-- `--only <observer> --apply`: redo one Observer (its rows are replaced in one transaction).
-- `--catch-up [--apply]`: redo every Observer with a request since the last complete read of
-  Neo4j began (the sweep, or the catch-up before; `--since <UTC time>` overrides). One walk of the
-  nodes in which only those Observers' scores leave the database. This is what keeps the pause
-  short: sweep with `--force` while runs go on, pause, catch up, verify. Their rows are deleted
-  first, so run it before anything reads `scorecard`.
-- `--restart --apply`: forget progress and checksums; `scorecard` rows stay.
-
-It keeps its progress in two small tables it creates in the Scorecard database
-(`score_copy_progress`, `score_copy_checksum`); drop them once the cutover is settled.
-Held by `tests/test_copy_scores_parsing.py` and `tests/integration/test_copy_scores_integration.py`.
-
 ### `compare_reads.py`
 
 A before/after read comparison for any change that must not move an answer (a store migration,
@@ -229,7 +172,7 @@ server pod (same env); an `HTTPException` is recorded as its status and detail.
   `calls.jsonl`: per call the status, a hash of the normalised body (timestamp and request-id keys
   dropped, equal-Influence runs and `pubkeys` lists in a stable order) and the item count. `--raw`
   also keeps the bodies.
-- `--sample N` (~20) reads the Scorecard and domain databases after the copy: House, the 3
+- `--sample N` (~20) reads the Scorecard and domain databases: House, the 3
   largest, the newest scored, 2 Free and 2 paid (scheduling assigned) near the median size, the
   rest spread over sizes.
 - `diff A B [--reread]`: exit 1 on any differing or missing call; saves into `B/mismatches/` the
@@ -237,43 +180,6 @@ server pod (same env); an `HTTPException` is recorded as its status and detail.
   a transient difference shows as `now == a`.
 
 Held by `tests/test_compare_reads.py`.
-
-### `rebuild_neo4j.py`
-
-Rebuilds the Neo4j store without the per-Observer score properties, once Scorecards live in the
-Scorecard database and the gate for it is met. Deleting the properties in place frees no file
-space; exporting what is kept and importing it into a new store does. **The source database is
-only read.** Stop every writer first (ingest, graph-streamer, the profile resolver, GrapeRank
-runs): the export stops if the graph changes under it.
-
-1. `inventory`: labels, relationship types and property keys, marked kept or not. Exit 2 if the
-   export would stop on any: a label or type off the keep lists, or an unlisted property key that a
-   user node carries (one count per unlisted key; the database lists keys it no longer uses, and
-   those are reported as not on a user node). Read-only: run it a day ahead.
-2. `export --out DIR`: `nodes.csv`, `relationships.csv` and their header files in the shape
-   `neo4j-admin database import full` takes, plus `summary.json` (counts, the source's constraints
-   and indexes, a sample of user nodes) and `import-command.txt`. A user node's kept properties are read by
-   name, never as its whole property map: that decodes every score on the node (100 nodes a second
-   on a store with hundreds of scores per node). Pages are read on `--sessions` sessions at once
-   (default 8).
-3. The import: run the command in `import-command.txt` with `neo4j-admin` against an empty store,
-   with `DIR` mounted at `/import`, then start Neo4j on that store.
-4. `schema --dir DIR --apply`, with `NEO4J_DB_URL` pointing at the rebuilt database: recreates
-   the constraints and indexes the source had.
-5. `check --dir DIR`: exit 1 unless node counts per label set, relationship counts per type,
-   property counts per key (users and relationships), every non-user node, the sampled users
-   (property by property, and their degree per relationship type) and the schema all match, and
-   no score property key exists.
-
-What is kept is listed at the top of the script (`KEPT_LABELS`, `KEPT_RELATIONSHIPS`,
-`KEPT_USER_KEYS`); a label, relationship type or user property outside those lists stops the
-export until it is added or dropped on purpose. Relationships keep all their properties. An empty
-array cannot be carried and is counted. Node ids change; nothing refers to them.
-
-Fallback if a rebuild is not possible: remove the properties in place in id-range batches, as
-`clean_trusted_reporters_props.py` does. Space is then reused but the store files do not shrink.
-
-Held by `tests/test_rebuild_neo4j.py`; the whole procedure is rehearsed end to end outside this repo.
 
 ### `mcp_sdk_check/` (Node, not Python)
 

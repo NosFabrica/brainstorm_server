@@ -444,19 +444,6 @@ class GrapeRankPreset(TimestampMixin, Base):
     )
 
 
-class ObserverWhitelist(TimestampMixin, Base):
-    __tablename__ = "observerwhitelist"
-    observer_pubkey: Mapped[str] = mapped_column(String, primary_key=True)
-    # {observee_pubkey: influence} for above-cutoff observees only. Rounded
-    # influence. Overwritten each successful run (1:1 per observer).
-    scores: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, server_default=text("'{}'::jsonb")
-    )
-    last_request_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("brainstorm_request.private_id"), nullable=True
-    )
-
-
 class CompromisedPubkey(TimestampMixin, Base):
     """An account whose key is compromised. Every Observer asserts it at rank 0
     and no run stores or whitelists a score for it (app/services/compromised_service.py).
