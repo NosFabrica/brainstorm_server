@@ -5,13 +5,13 @@ then on no GrapeRank run brings its score back:
 
 - the TA publish re-asserts it at rank 0 and never deletes it
   (`upload_nostr_events.pin_compromised`);
-- the Neo4j writer never stores its score and clears it every run;
-- the results consumer leaves it out of the Observer's whitelist snapshot.
+- the Scorecard writer never stores its score and clears it every run, so the
+  whitelist, read from Scorecards, never lists it.
 
 Those act only when an Observer's next run lands. `zero_compromised` is the
 immediate half, with no GrapeRank run: it re-signs every Observer's existing TA
-about the account at rank 0, clears its stored scores in Neo4j and drops it
-from every whitelist snapshot. Adding runs it; `scripts/zero_compromised_ta.py`
+about the account at rank 0 and clears its Scorecards. Adding runs it;
+`scripts/zero_compromised_ta.py`
 runs it from a pod with per-observer output. Idempotent.
 
 What the account rated counts for nothing: every calc request carries the
@@ -264,7 +264,7 @@ async def zero_compromised(
     db_only: bool = False,
 ) -> ZeroReport:
     """Re-sign every Observer's TA about `pubkey` at rank 0, and, with `apply`,
-    clear its Neo4j scores and whitelist entries and record the outcome on its
+    clear its Scorecards and record the outcome on its
     row (`last_zero_report`). `observer` limits it to one Observer (the TA half
     only, and nothing recorded).
 
@@ -564,8 +564,8 @@ async def update_compromised_metadata(
 async def remove_compromised(pubkey: str) -> bool:
     """Stop holding the account at 0. Each Observer's rank-0 TA stays until that
     Observer re-asserts the account: its next run where the score changed, or
-    its next full sync (admin `resync` to hurry one). Neo4j and the whitelist
-    get the score back on the Observer's next run that writes it. The key's own
+    its next full sync (admin `resync` to hurry one). Its Scorecard comes back
+    on the Observer's next run that writes it. The key's own
     follows, mutes, reports and designations, cut when it was marked, come back
     only as it publishes them again."""
     async with db_session() as db:
