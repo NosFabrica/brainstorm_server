@@ -2,7 +2,6 @@
 
 import asyncio
 from collections import Counter
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -121,7 +120,7 @@ def test_expected_set_uses_the_publishers_rounding(monkeypatch):
         return [("in", 0.0496), ("out", 0.0449)]
 
     monkeypatch.setattr(user_repo, "observees_at_or_above", stored)
-    got = asyncio.run(user_repo.get_ta_observees_for_observer(None, OBSERVER, 0.05))
+    got = asyncio.run(user_repo.get_ta_observees_for_observer(OBSERVER, 0.05))
     assert got == {"in"}
 
 
@@ -143,11 +142,6 @@ def admin_client(client, monkeypatch):
         AsyncMock(return_value=["p1", "p2", "p3", "old"]),
     )
 
-    @asynccontextmanager
-    async def _session():
-        yield None
-
-    monkeypatch.setattr(svc, "neo4j_driver", SimpleNamespace(session=_session))
     monkeypatch.setattr(
         f"{svc.__name__}.get_ta_observees_for_observer",
         AsyncMock(return_value={"p1", "p2", "p3", "p4"}),

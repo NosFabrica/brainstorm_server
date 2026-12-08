@@ -26,125 +26,7 @@ from app.schemas.schemas import (
     UserGraphData,
 )
 
-# ----------------- Helper Function -----------------
-
-
-async def _get_pubkeys_with_influence(
-    session: AsyncNeoSession,
-    pubkey: str,
-    observer: str | None,
-    relation: str,
-    direction: str = "incoming",
-) -> list[UserConnection]:
-    if direction == "incoming":
-        match_clause = (
-            f"(other:NostrUser)-[:{relation}]->(user:NostrUser {{pubkey: $pubkey}})"
-        )
-    else:
-        match_clause = (
-            f"(user:NostrUser {{pubkey: $pubkey}})-[:{relation}]->(other:NostrUser)"
-        )
-
-    return await _connections_from_scorecards(
-        session, match_clause, pubkey, observer or pubkey
-    )
-
-
-async def _connections_from_scorecards(
-    session: AsyncNeoSession, match_clause: str, pubkey: str, observer: str
-) -> list[UserConnection]:
-    """Graph first: the graph says who (by User id), the Scorecard database gives
-    each one's pubkey and Influence. A node without an id keeps its pubkey and
-    has no score."""
-    result = await session.run(
-        timed(f"""
-        MATCH {match_clause}
-        RETURN other.user_id AS id,
-            CASE WHEN other.user_id IS NULL THEN other.pubkey END AS pubkey
-        """),
-        pubkey=pubkey,
-    )
-    rows = [(record["id"], record["pubkey"]) async for record in result]
-    scored = await scores_by_id(observer, [uid for uid, _ in rows if uid is not None])
-    return [
-        (
-            UserConnection(pubkey=pk, influence=None)
-            if uid is None
-            else UserConnection(
-                pubkey=scored[uid][0], influence=scored[uid][1].influence
-            )
-        )
-        for uid, pk in rows
-    ]
-
-
-# ----------------- Refactored Functions -----------------
-
-
-# Follows
-async def get_list_of_pubkeys_following_user(
-    session: AsyncNeoSession, pubkey: str, observer: str | None = None
-) -> list[UserConnection]:
-    return await _get_pubkeys_with_influence(
-        session, pubkey, observer, relation="FOLLOWS", direction="incoming"
-    )
-
-
-async def get_list_of_pubkeys_that_user_follows(
-    session: AsyncNeoSession, pubkey: str, observer: str | None = None
-) -> list[UserConnection]:
-    return await _get_pubkeys_with_influence(
-        session, pubkey, observer, relation="FOLLOWS", direction="outgoing"
-    )
-
-
-# Mutes
-async def get_list_of_pubkeys_muting_user(
-    session: AsyncNeoSession, pubkey: str, observer: str | None = None
-) -> list[UserConnection]:
-    return await _get_pubkeys_with_influence(
-        session, pubkey, observer, relation="MUTES", direction="incoming"
-    )
-
-
-async def get_list_of_pubkeys_that_user_mutes(
-    session: AsyncNeoSession, pubkey: str, observer: str | None = None
-) -> list[UserConnection]:
-    return await _get_pubkeys_with_influence(
-        session, pubkey, observer, relation="MUTES", direction="outgoing"
-    )
-
-
-# Reports
-async def get_list_of_pubkeys_reporting_user(
-    session: AsyncNeoSession, pubkey: str, observer: str | None = None
-) -> list[UserConnection]:
-    return await _get_pubkeys_with_influence(
-        session, pubkey, observer, relation="REPORTS", direction="incoming"
-    )
-
-
-async def get_list_of_pubkeys_that_user_reports(
-    session: AsyncNeoSession, pubkey: str, observer: str | None = None
-) -> list[UserConnection]:
-    return await _get_pubkeys_with_influence(
-        session, pubkey, observer, relation="REPORTS", direction="outgoing"
-    )
-
-
 # ----------------- Follows -----------------
-
-
-# Number of users following a given pubkey
-async def count_following_user(session: AsyncNeoSession, pubkey: str) -> int:
-    query = """
-    MATCH (:NostrUser)-[:FOLLOWS]->(user:NostrUser {pubkey: $pubkey})
-    RETURN COUNT(*) AS count
-    """
-
-    result = await session.run(timed(query), pubkey=pubkey)
-    record = await result.single()
-    return record["count"] if record else 0
 
 
 # Number of other users a given pubkey follows. A self-follow doesn't count: the
@@ -176,72 +58,7 @@ async def pubkeys_following_someone(
     return {record["pubkey"] async for record in result}
 
 
-# ----------------- Mutes -----------------
-
-
-# Number of users muting a given pubkey
-async def count_muting_user(session: AsyncNeoSession, pubkey: str) -> int:
-    query = """
-    MATCH (:NostrUser)-[:MUTES]->(user:NostrUser {pubkey: $pubkey})
-    RETURN COUNT(*) AS count
-    """
-
-    result = await session.run(timed(query), pubkey=pubkey)
-    record = await result.single()
-    return record["count"] if record else 0
-
-
-# Number of users that a given pubkey mutes
-async def count_user_mutes(session: AsyncNeoSession, pubkey: str) -> int:
-    query = """
-    MATCH (user:NostrUser {pubkey: $pubkey})-[:MUTES]->(:NostrUser)
-    RETURN COUNT(*) AS count
-    """
-
-    result = await session.run(timed(query), pubkey=pubkey)
-    record = await result.single()
-    return record["count"] if record else 0
-
-
-# ----------------- Reports -----------------
-
-
-# Number of users reporting a given pubkey
-async def count_reporting_user(session: AsyncNeoSession, pubkey: str) -> int:
-    query = """
-    MATCH (:NostrUser)-[:REPORTS]->(user:NostrUser {pubkey: $pubkey})
-    RETURN COUNT(*) AS count
-    """
-
-    result = await session.run(timed(query), pubkey=pubkey)
-    record = await result.single()
-    return record["count"] if record else 0
-
-
-# Number of users that a given pubkey reports
-async def count_user_reports(session: AsyncNeoSession, pubkey: str) -> int:
-    query = """
-    MATCH (user:NostrUser {pubkey: $pubkey})-[:REPORTS]->(:NostrUser)
-    RETURN COUNT(*) AS count
-    """
-
-    result = await session.run(timed(query), pubkey=pubkey)
-    record = await result.single()
-    return record["count"] if record else 0
-
-
-async def get_influence_for_observer(
-    session: AsyncNeoSession, pubkey: str, observer_pubkey: str
-) -> float | None:
-    """
-    The Observer's Influence for `pubkey`; None if it has no Scorecard.
-    """
-    scored = await scores_by_pubkey(observer_pubkey, [pubkey])
-    return scored[pubkey].influence if pubkey in scored else None
-
-
 async def get_qualifying_asserters_for_observer(
-    session: AsyncNeoSession,
     pubkeys: list[str],
     observer_pubkey: str,
     min_influence: float,
@@ -288,16 +105,6 @@ def _scoped_match_pattern(rel_type: str, direction: str) -> str:
     if direction == "in":
         return f"(other:NostrUser)-[:{rel_type}]->(user)"
     return f"(user)-[:{rel_type}]->(other:NostrUser)"
-
-
-_INFLUENCE_PREFIX = "influence_"
-
-
-def _observer_of(influence_key: str) -> str:
-    """The Observer pubkey behind an `influence_<observer>` key, the form callers still pass."""
-    if not influence_key.startswith(_INFLUENCE_PREFIX):
-        raise ValueError(f"not an influence key: {influence_key!r:.80}")
-    return influence_key[len(_INFLUENCE_PREFIX) :]
 
 
 class CountsAndInfluence(NamedTuple):
@@ -366,7 +173,7 @@ def _counts(record) -> dict[str, int]:
 async def get_counts_and_influence(
     session: AsyncNeoSession,
     pubkey: str,
-    influence_key: str,
+    observer: str,
 ) -> CountsAndInfluence:
     """Influence + the six counts, and nothing the verified line touches.
 
@@ -383,36 +190,9 @@ async def get_counts_and_influence(
     record = await result.single()
     if not record:
         return CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
-    scored = await scores_by_pubkey(_observer_of(influence_key), [pubkey])
+    scored = await scores_by_pubkey(observer, [pubkey])
     influence = scored[pubkey].influence if pubkey in scored else None
     return CountsAndInfluence(influence=influence, **_counts(record))
-
-
-async def get_subject_overview(
-    session: AsyncNeoSession,
-    pubkey: str,
-    influence_key: str,
-    *,
-    verified_line: float,
-    reporter_cutoff: float,
-) -> SubjectOverview:
-    """One round-trip: the user's own influence and tier, plus the six counts,
-    flagged_by_observer and a DISTINCT flagged_count across all relationships.
-
-    The user's own tier uses the same predicates the section rows do, against
-    the follower cutoff (`verified_line`) — the general trusted bar, since the
-    subject isn't rating anyone here.
-
-    "Flagged" is *not verified* (no stored influence, or `<= verified_line`: the
-    complement of the strict `>` used everywhere else) AND reported by 2+ accounts
-    above `reporter_cutoff`, counted live."""
-    return await _subject_overview_from_scorecards(
-        session,
-        pubkey,
-        _observer_of(influence_key),
-        verified_line=verified_line,
-        reporter_cutoff=reporter_cutoff,
-    )
 
 
 def _raters(rel_type: str, node: str) -> str:
@@ -431,7 +211,7 @@ def _live_reporter_count(
     scored: dict[int, tuple[str, Score]],
     cutoff: float,
 ) -> int:
-    """`_live_reporters` over Scorecards: raters strictly above the cutoff."""
+    """How many of `raters` the Observer scores strictly above the cutoff."""
     count = 0
     for rater in raters:
         uid = rater["id"]
@@ -445,7 +225,7 @@ def _ids(*lists: list[dict]) -> list[int]:
     return [r["id"] for raters in lists for r in raters if r["id"] is not None]
 
 
-async def _subject_overview_from_scorecards(
+async def get_subject_overview(
     session: AsyncNeoSession,
     pubkey: str,
     observer: str,
@@ -453,8 +233,15 @@ async def _subject_overview_from_scorecards(
     verified_line: float,
     reporter_cutoff: float,
 ) -> SubjectOverview:
-    """`get_subject_overview`, graph first. Only a neighbour with
-    2+ reporters can be flagged, so only those leave the graph."""
+    """What `/overview` needs about one subject: its own Influence and tier, the
+    six counts, `flagged_by_observer` and a DISTINCT `flagged_count` across all
+    its relationships.
+
+    The tier is against the follower cutoff (`verified_line`): the general
+    trusted bar, since the subject isn't rating anyone here. "Flagged" is not
+    verified (no Scorecard, or `<= verified_line`) AND reported by 2+ accounts
+    above `reporter_cutoff`, counted live. Only a neighbour with 2+ reporters can
+    be flagged, so only those leave the graph."""
     query = f"""
     MATCH (user:NostrUser {{pubkey: $pubkey}}){_COUNT_BLOCKS}
     CALL (user) {{
@@ -510,33 +297,15 @@ class TrustSignalRow(NamedTuple):
 async def get_trust_signals_for_pubkeys(
     session: AsyncNeoSession,
     pubkeys: list[str],
-    influence_key: str,
-    *,
-    verified_line: float,
-    reporter_cutoff: float,
-) -> dict[str, TrustSignalRow]:
-    """`/overview`'s verdicts for many subjects in one UNWIND; unknown pubkeys unrated."""
-    if not pubkeys:
-        return {}
-    return await _trust_signals_from_scorecards(
-        session,
-        pubkeys,
-        _observer_of(influence_key),
-        verified_line=verified_line,
-        reporter_cutoff=reporter_cutoff,
-    )
-
-
-async def _trust_signals_from_scorecards(
-    session: AsyncNeoSession,
-    pubkeys: list[str],
     observer: str,
     *,
     verified_line: float,
     reporter_cutoff: float,
 ) -> dict[str, TrustSignalRow]:
-    """`get_trust_signals_for_pubkeys`, graph first: the graph gives each
-    subject's reporters, the Scorecard database every score."""
+    """`/overview`'s verdicts for many subjects; unknown pubkeys unrated. The
+    graph gives each subject's reporters, the Scorecard database every score."""
+    if not pubkeys:
+        return {}
     result = await session.run(
         timed(f"""
         UNWIND $pubkeys AS pk
@@ -674,7 +443,7 @@ async def _section_connections_from_scorecards(
 async def get_paginated_section_connections(
     session: AsyncNeoSession,
     pubkey: str,
-    influence_key: str,
+    observer: str,
     rel_type: str,
     direction: str,
     limit: int,
@@ -704,8 +473,8 @@ async def get_paginated_section_connections(
     0.02); collapsing them is what made muter counts disagree with the TA.
 
     `order` is "desc" (highest influence first) or "asc" (lowest first).
-    When `with_total` is set, a second `CALL` subquery counts all matches for the
-    same filter (cursor-independent) in the SAME round-trip.
+    With `with_total`, the total is every match for the same filter, whatever
+    the cursor.
     Returns (items, last_record_cursor_or_none, total_or_none).
     """
     scoped_pattern = _scoped_match_pattern(rel_type, direction)
@@ -713,7 +482,7 @@ async def get_paginated_section_connections(
         session,
         f"MATCH {scoped_pattern}",
         pubkey,
-        _observer_of(influence_key),
+        observer,
         limit,
         cursor_inf,
         cursor_pk,
@@ -729,7 +498,7 @@ async def get_paginated_section_connections(
 async def get_paginated_flagged_connections(
     session: AsyncNeoSession,
     pubkey: str,
-    influence_key: str,
+    observer: str,
     limit: int,
     cursor_inf: float | None,
     cursor_pk: str | None,
@@ -754,7 +523,7 @@ async def get_paginated_flagged_connections(
         "MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)\n"
         "            WITH DISTINCT other",
         pubkey,
-        _observer_of(influence_key),
+        observer,
         limit,
         cursor_inf,
         cursor_pk,
@@ -775,32 +544,6 @@ _STATS_KINDS: list[tuple[str, str, str]] = [
     ("reported_by", "REPORTS", "in"),
     ("reporting", "REPORTS", "out"),
 ]
-
-
-async def get_all_section_stats(
-    session: AsyncNeoSession,
-    pubkey: str,
-    influence_key: str,
-    verified_cutoff_by_kind: dict[str, float],
-    *,
-    verified_line: float,
-    reporter_cutoff: float,
-) -> dict[str, ConnectionStats]:
-    """Single-query version of get_section_stats covering all 6 relationships.
-    ~20% faster than 6 parallel sessions on heavy accounts (1 round-trip).
-
-    Each section's `verified` uses its own cutoff from `verified_cutoff_by_kind`,
-    strict `>` to match GrapeRank. The tier buckets expand `_TIER_PREDICATES` —
-    the same table `/connections?tier=…` filters on — so the two endpoints can't
-    disagree about which subject sits in which bucket."""
-    return await _section_stats_from_scorecards(
-        session,
-        pubkey,
-        _observer_of(influence_key),
-        verified_cutoff_by_kind,
-        verified_line=verified_line,
-        reporter_cutoff=reporter_cutoff,
-    )
 
 
 async def _members_of_every_section(
@@ -830,7 +573,7 @@ async def _members_of_every_section(
     )
 
 
-async def _section_stats_from_scorecards(
+async def get_all_section_stats(
     session: AsyncNeoSession,
     pubkey: str,
     observer: str,
@@ -839,6 +582,9 @@ async def _section_stats_from_scorecards(
     verified_line: float,
     reporter_cutoff: float,
 ) -> dict[str, ConnectionStats]:
+    """Counts for all 6 relationship sections. Each section's `verified` uses its
+    own cutoff from `verified_cutoff_by_kind`, strict `>`; the tier buckets are
+    the ones `/connections?tier=…` filters on."""
     names = [name for name, _, _ in _STATS_KINDS]
     sections = await _members_of_every_section(
         session, pubkey, observer, reporter_cutoff
@@ -857,14 +603,16 @@ async def _section_stats_from_scorecards(
     }
 
 
-async def _graph_data_from_scorecards(
+async def get_user_graph_data(
     session: AsyncNeoSession,
     pubkey: str,
     observer: str,
     *,
     reporter_cutoff: float,
 ) -> UserGraphData:
-    """Unpaginated, so every member's pubkey and score is read."""
+    """All 6 relationship lists, unpaginated, plus the user's own Influence: used
+    by /self and /user/{pubkey}. Every member's pubkey and score is read. Row
+    `trusted_reporters` is the live count above `reporter_cutoff`."""
     names = [name for name, _, _ in _STATS_KINDS]
     sections = await _members_of_every_section(
         session, pubkey, observer, reporter_cutoff
@@ -897,31 +645,12 @@ async def _graph_data_from_scorecards(
     )
 
 
-async def get_user_graph_data(
-    session: AsyncNeoSession,
-    pubkey: str,
-    influence_key: str,
-    *,
-    reporter_cutoff: float,
-) -> UserGraphData:
-    """Single Cypher returning all 6 relationship lists (full, unpaginated) plus
-    the user's own influence — used by /self and /user/{pubkey}. Row
-    `trusted_reporters` is the live count above `reporter_cutoff`."""
-    return await _graph_data_from_scorecards(
-        session,
-        pubkey,
-        _observer_of(influence_key),
-        reporter_cutoff=reporter_cutoff,
-    )
-
-
 # ============================================================================
 # Open Ranking (ORE) helpers
 # ============================================================================
 
 
 async def batch_influence_for_pubkeys(
-    session: AsyncNeoSession,
     pubkeys: list[str],
     observer_pubkey: str,
 ) -> dict[str, float | None]:
@@ -936,7 +665,7 @@ async def batch_influence_for_pubkeys(
 
 
 async def get_ta_observees_for_observer(
-    session: AsyncNeoSession, observer_pubkey: str, cutoff: float
+    observer_pubkey: str, cutoff: float
 ) -> set[str]:
     """Observees the publisher would assert a TA for: stored influence at or above
     the publish cutoff after the same 2-decimal rounding. One indexed range over
@@ -1089,41 +818,33 @@ async def get_shortest_follow_hops(
 # because the only expensive input is the verified follower count:
 #
 #   1. get_network_alert_candidates    — live reporter count, follower count
-#                                        read off the node
+#                                        from the Scorecard
 #   2. count_above_cutoff_followers_capped — counts followers, capped; used for
 #                                        any candidate with no stored count
 #   3. count_verified_muters           — display-only, over final rows only
 #
-# Steady state is (1) + (3): `write_neo4j_results.py` persists
-# `trusted_followers_<observer>`, so step (1) reads the count straight off the
-# node. Step (2) is the fallback for any observer whose run carrying that
-# property hasn't landed yet, and goes quiet as they backfill.
-#
-# Reverting the writer is NOT a clean fallback: the reader prefers the stored
-# value and nothing deletes it, so written candidates would freeze at their last
-# run rather than return to step (2). A revert has to remove the property too.
+# Steady state is (1) + (3): the result writer stores `verified_followers` on
+# the Scorecard. Step (2) is the fallback for any observer whose run carrying
+# it hasn't landed yet.
 #
 # Two things keep step (1) off a full label scan:
 #
 #   Anchoring. Candidates are reached *through* the REPORTS edge instead of by
 #   scanning :NostrUser. Only a reported pubkey can clear N >= 4, and the
-#   reported set is orders of magnitude smaller than the node count. (There is
-#   no index that could help instead: the influence properties are
-#   per-observer, so indexing them would mean one index per observer.)
+#   reported set is orders of magnitude smaller than the node count.
 #
 #   Prefiltering. The floor term is non-negative, so N >= 4 for everyone and
 #   `verified_reporter_count >= 5` is a superset of every possible alert. It
 #   applies before any arithmetic without dropping a qualifying row.
 #
 # Retraction is fully live: the reporter count is counted off live REPORTS
-# edges under the observer's reporter cutoff, not read from a stored property.
+# edges under the observer's reporter cutoff, not read from a stored count.
 #
-# Section membership uses the live (observer)-[:FOLLOWS]->(bob) edge, NOT
-# `hops_<observer> = 1`. The edge is maintained by kind-3 ingest (seconds
-# behind the user's follow list); `hops_` is only rewritten by a GrapeRank run,
-# so it would keep alerting on people the observer already unfollowed. `hops_`
-# is still returned for display, and remains the right input for a future
-# "alert me about pubkeys X hops out" control.
+# Section membership uses the live (observer)-[:FOLLOWS]->(bob) edge, NOT the
+# Scorecard's `hops = 1`. The edge is maintained by kind-3 ingest (seconds
+# behind the user's follow list); `hops` is only rewritten by a GrapeRank run,
+# so it would keep alerting on people the observer already unfollowed. `hops`
+# is still returned for display.
 
 # Grain of the threshold: one extra tolerated report per this many verified
 # followers. Shared with the service so the two can't drift apart.
@@ -1152,10 +873,7 @@ MAX_ALERT_CANDIDATES = 5000
 
 async def get_network_alert_candidates(
     session: AsyncNeoSession,
-    observer_pubkey: str,
-    influence_key: str,
-    hops_key: str,
-    trusted_followers_key: str,
+    observer: str,
     cutoff: float,
     *,
     reporter_cutoff: float,
@@ -1163,33 +881,14 @@ async def get_network_alert_candidates(
 ) -> list[dict]:
     """Pubkeys that could be network alerts, before the report threshold applies.
 
-    Reachability is already decided here (directly followed, or above `cutoff`),
-    but the threshold is NOT — it needs a verified follower count, and
-    `stored_followers` comes back None when this observer has no GrapeRank run
-    carrying `trusted_followers_<observer>` yet. The caller resolves those.
+    Reachability is decided here (directly followed, or above `cutoff`); the
+    threshold is not: it needs a verified follower count, and `stored_followers`
+    is None when the Scorecard carries none. The caller resolves those.
 
-    Touches no follower or muter edges; the reporter count is live, over
-    REPORTS edges from raters above `reporter_cutoff`.
-    """
-    return await _alert_candidates_from_scorecards(
-        session,
-        observer_pubkey,
-        cutoff,
-        reporter_cutoff=reporter_cutoff,
-        max_candidates=int(max_candidates),
-    )
-
-
-async def _alert_candidates_from_scorecards(
-    session: AsyncNeoSession,
-    observer: str,
-    cutoff: float,
-    *,
-    reporter_cutoff: float,
-    max_candidates: int,
-) -> list[dict]:
-    """`get_network_alert_candidates`, graph first. A live count can't exceed
-    the number of reporters, so only users with enough reporters leave the graph."""
+    The reporter count is live, over REPORTS edges from raters above
+    `reporter_cutoff`. It can't exceed the number of reporters, so only users
+    with enough reporters leave the graph."""
+    max_candidates = int(max_candidates)
     result = await session.run(
         timed(f"""
         MATCH (observer:NostrUser {{pubkey: $observer_pubkey}})
@@ -1269,13 +968,13 @@ async def _live_counts_from_scorecards(
 async def count_above_cutoff_followers_capped(
     session: AsyncNeoSession,
     pubkeys: list[str],
-    influence_key: str,
+    observer: str,
     cutoff: float,
     cap: int,
 ) -> dict[str, int]:
     """Above-cutoff follower counts, each stopping at `cap`.
 
-    Fallback for candidates with no stored `trusted_followers_<observer>`.
+    Fallback for candidates whose Scorecard has no `verified_followers`.
 
     The observer counts as a follower here, matching
     `GrapeRankAlgorithm.countTrustedRaters` and so the stored value. Excluding
@@ -1306,7 +1005,7 @@ async def count_above_cutoff_followers_capped(
     # The cap bounded what Neo4j collected; here it only keeps the meaning
     # of the result (a count at the cap is "at least the cap").
     counts = await _live_counts_from_scorecards(
-        session, "FOLLOWS", pubkeys, _observer_of(influence_key), cutoff
+        session, "FOLLOWS", pubkeys, observer, cutoff
     )
     return {pubkey: min(count, int(cap)) for pubkey, count in counts.items()}
 
@@ -1314,7 +1013,7 @@ async def count_above_cutoff_followers_capped(
 async def count_verified_muters(
     session: AsyncNeoSession,
     pubkeys: list[str],
-    influence_key: str,
+    observer: str,
     verified_threshold: float,
 ) -> dict[str, int]:
     """Above-threshold muter counts, keyed by pubkey.
@@ -1326,7 +1025,7 @@ async def count_verified_muters(
     if not pubkeys:
         return {}
     return await _live_counts_from_scorecards(
-        session, "MUTES", pubkeys, _observer_of(influence_key), verified_threshold
+        session, "MUTES", pubkeys, observer, verified_threshold
     )
 
 

@@ -187,12 +187,12 @@ def test_lean_counts_query_agrees_with_the_full_overview_query(graph):
         try:
             async with driver.session() as session:
                 lean = await get_counts_and_influence(
-                    session, graph["subject"], f"influence_{observer}"
+                    session, graph["subject"], observer
                 )
                 full = await get_subject_overview(
                     session,
                     graph["subject"],
-                    f"influence_{observer}",
+                    observer,
                     verified_line=DEFAULT_CUTOFFS.verified_line,
                     reporter_cutoff=DEFAULT_CUTOFFS.reporter,
                 )

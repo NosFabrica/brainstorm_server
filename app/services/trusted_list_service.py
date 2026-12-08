@@ -40,7 +40,6 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
-from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -577,13 +576,11 @@ async def generate_trusted_lists_for_observer(
         return result
 
     min_influence = settings.trusted_list_min_rank / 100.0
-    async with neo4j_driver.session() as neo_session:
-        qualifying = await get_qualifying_asserters_for_observer(
-            neo_session,
-            pubkeys=asserters,
-            observer_pubkey=observer_pubkey,
-            min_influence=min_influence,
-        )
+    qualifying = await get_qualifying_asserters_for_observer(
+        pubkeys=asserters,
+        observer_pubkey=observer_pubkey,
+        min_influence=min_influence,
+    )
     result.qualifying_asserters = len(qualifying)
     if not qualifying:
         result.empty_reason = EMPTY_REASON_NO_QUALIFYING_ASSERTERS

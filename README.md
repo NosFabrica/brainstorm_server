@@ -119,8 +119,8 @@ the host from the same `.env` uses it too.
 Every test that reads or writes a score needs `SCORECARD_DB_URL` to name a
 second, migrated database (the ones that say so skip without it; the rest
 fail); the five in `test_backfill_user_ids_integration.py` skip unless the
-graph is empty. Counted on 2026-12-08 with it set and no strfry: 276 passed, 3
-failed (the strfry ones below). `pytest -m integration -rs` lists every skip and
+graph is empty. Counted on 2026-12-08 with it set, empty stores and no strfry:
+267 passed, 3 failed (the strfry ones below). `pytest -m integration -rs` lists every skip and
 its reason. To set it without putting it in `.env`:
 
 ```bash

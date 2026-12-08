@@ -50,7 +50,7 @@ The unit of work is a **Brainstorm request**: one full GrapeRank lifecycle for o
 |---|---|---|
 | **nostr relays** (strfry/neofry) | The published record: signed TAs, and the incoming assertion events | **Source of truth for published scores.** The publish is the act; everything else mirrors it |
 | **PostgreSQL** | Domain state: requests and their lifecycle, encrypted assistant nsecs, presets and their history, the published-pubkeys baseline | Source of truth for the *process* (what ran, what was published, with which keys and parameters) |
-| **Neo4j** | The social graph (`FOLLOWS`/`MUTES`/`REPORTS` per pubkey) + per-observer scorecard properties | Source of truth for the *input graph* |
+| **Neo4j** | The social graph (`FOLLOWS`/`MUTES`/`REPORTS` per pubkey); scores live in the Scorecard database | Source of truth for the *input graph* |
 | **Redis** | The lanes and result queues | Transport — no copy of the graph |
 
 One invariant follows, and code review should enforce it: **graph/Postgres writes must succeed** — they are source of truth for their domain.
@@ -77,7 +77,7 @@ Route families, one line each — the OpenAPI page (`/docs`) is the contract, [`
 
 *Snapshot dated 2026-10-06 — re-date when you revise.*
 
-**Built and load-bearing:** the full request lifecycle of §2 including scheduler lanes and reaping; incremental TA publishing with local-diff deletions and the self-correcting baseline; full-sync drift repair with per-run `force_full_relay` / `force_full_neo4j` overrides; changed-only Neo4j score writes; the preset system (DEFAULT/PERMISSIVE/RESTRICTIVE/CUSTOM, DB-authoritative, with history); nsec encryption with rotation and verification; assistant kind-0 + NIP-05 + setup designation rows; `/shortestPath`; `/networkAlerts`.
+**Built and load-bearing:** the full request lifecycle of §2 including scheduler lanes and reaping; incremental TA publishing with local-diff deletions and the self-correcting baseline; full-sync drift repair with per-run `force_full_relay` / `force_full_neo4j` overrides; changed-only Scorecard writes; the preset system (DEFAULT/PERMISSIVE/RESTRICTIVE/CUSTOM, DB-authoritative, with history); nsec encryption with rotation and verification; assistant kind-0 + NIP-05 + setup designation rows; `/shortestPath`; `/networkAlerts`.
 
 **In progress / known gaps:** token-less serving of house-POV profile data for anonymous UI visitors (coordinated with Brainstorm-UI — its anonymous profile pages 401 until this lands); the production `timestamptz` drift (CLAUDE.md § gotchas — normalize aware→naive at the listed boundaries); `ErrorResponseSchema` documented as the error convention but not used by live responses — three error shapes exist (tracked in [`engineering-team/OPEN.md`](engineering-team/OPEN.md)).
 

@@ -4,12 +4,11 @@ plus the dangling-reference drop (S2).
 These need both backends: the taggings live in Postgres, the rank that decides
 whose taggings count lives in Neo4j as per-observer node properties.
 """
+
 from __future__ import annotations
 
 import pytest
-from neo4j import AsyncGraphDatabase
 
-from app.core.config import settings
 from app.repos.tagging_repo import (
     get_dictionary_on_db,
     get_taggings_for_tag_on_db,
@@ -61,20 +60,9 @@ def _tagging(asserter, tag_event_id=TAG_EV, polarity=1.0, target=TARGET, d="d"):
 
 
 async def _qualifying(observer, pubkeys):
-    neo = AsyncGraphDatabase.driver(
-        settings.neo4j_db_url,
-        auth=(settings.neo4j_db_username, settings.neo4j_db_password),
+    return await get_qualifying_asserters_for_observer(
+        pubkeys=pubkeys, observer_pubkey=observer, min_influence=MIN_INFLUENCE
     )
-    try:
-        async with neo.session() as s:
-            return await get_qualifying_asserters_for_observer(
-                s,
-                pubkeys=pubkeys,
-                observer_pubkey=observer,
-                min_influence=MIN_INFLUENCE,
-            )
-    finally:
-        await neo.close()
 
 
 # --- D12: the asserter weight the fold prices assertions with ---------------

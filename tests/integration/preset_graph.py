@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager
 import httpx
 from neo4j import AsyncGraphDatabase
 from nostr_sdk import Keys
-from sqlalchemy import text
 
 import app.services.user_service as user_service_module
 from app.api import app
@@ -23,6 +22,7 @@ from app.repos.user_id_repo import ids_for
 from app.routers.user.dependencies import get_verified_cutoffs
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
+from tests.integration.scorecards import forget_scorecards, seed_scorecards
 from tests.test_verified_cutoffs import SEED
 
 
@@ -52,16 +52,12 @@ def fresh_driver():
 
 
 def seed_scores(observer: str, scores: dict[str, float]) -> None:
-    """Give `observer` a Scorecard for each pubkey in `scores`. The users must be
-    seeded already; `seed_graph`'s teardown removes the rows with them."""
+    """Give `observer` a Scorecard for each pubkey in `scores`. `seed_graph`'s
+    teardown removes the rows with the users."""
 
     async def _seed() -> None:
         try:
-            ids = await ids_for([observer])
-            async with scorecard_session() as db:
-                await set_observer_scores_on_db(
-                    db, ids[observer], [(pk, inf, 1, 0) for pk, inf in scores.items()]
-                )
+            await seed_scorecards(observer, scores)
         finally:
             await dispose_scorecard_engine()
 
@@ -93,7 +89,12 @@ def scorecards_from_props(observer: str, pubkeys: list[str]) -> None:
                     followers=f"trusted_followers_{observer}",
                 )
                 rows = [
-                    (r["pubkey"], r["influence"], r["hops"] or 1, r["followers"])
+                    (
+                        r["pubkey"],
+                        r["influence"],
+                        1 if r["hops"] is None else r["hops"],
+                        r["followers"],
+                    )
                     async for r in result
                     if r["influence"] is not None
                 ]
@@ -111,18 +112,7 @@ def forget_users(pubkeys: list[str]) -> None:
 
     async def _forget() -> None:
         try:
-            async with scorecard_session() as db:
-                await db.execute(
-                    text(
-                        "DELETE FROM scorecard s USING nostr_user u"
-                        " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
-                    ),
-                    {"p": pubkeys},
-                )
-                await db.execute(
-                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"),
-                    {"p": pubkeys},
-                )
+            await forget_scorecards(pubkeys)
         finally:
             await dispose_scorecard_engine()
 
@@ -158,17 +148,10 @@ def seed_graph(
     async def _seed() -> None:
         driver = fresh_driver()
         try:
-            ids = await ids_for([observer, *pks.values()])
-            async with scorecard_session() as db:
-                await set_observer_scores_on_db(
-                    db,
-                    ids[observer],
-                    [
-                        (pks[name], influence, 1, 0)
-                        for name, (influence, _) in nodes.items()
-                        if influence is not None
-                    ],
-                )
+            ids = await seed_scorecards(
+                observer,
+                {pks[name]: influence for name, (influence, _) in nodes.items()},
+            )
             async with driver.session() as session:
                 for name in nodes:
                     await session.run(
@@ -195,18 +178,7 @@ def seed_graph(
                     "MATCH (u:NostrUser) WHERE u.pubkey IN $pubkeys DETACH DELETE u",
                     pubkeys=list(pks.values()),
                 )
-            async with scorecard_session() as db:
-                await db.execute(
-                    text(
-                        "DELETE FROM scorecard s USING nostr_user u"
-                        " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
-                    ),
-                    {"p": list(pks.values())},
-                )
-                await db.execute(
-                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"),
-                    {"p": list(pks.values())},
-                )
+            await forget_scorecards(list(pks.values()))
         finally:
             await driver.close()
             await dispose_scorecard_engine()

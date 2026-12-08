@@ -13,11 +13,11 @@ The panel has two sections and this service maps 1:1 onto them:
 
 A pubkey qualifying for both is reported only under direct follows.
 
-The threshold needs a verified follower count. It normally comes straight off
-the node — `trusted_followers_<observer>`, written by the GrapeRank result
-writer — but it is absent for any observer whose first run carrying that
-property hasn't landed. Those rows are counted from the graph instead, bounded
-so a popular account can't dominate the response. See `_resolve_follower_counts`.
+The threshold needs a verified follower count. It normally comes from the
+Scorecard (`verified_followers`, written by the GrapeRank result writer), but it
+is absent for any observer whose first run carrying it hasn't landed. Those rows
+are counted from the graph instead, bounded so a popular account can't dominate
+the response. See `_resolve_follower_counts`.
 
 Coalescing a missing count to 0 was the obvious alternative and is wrong: it
 pins N at its floor for everyone, which over-alerts on exactly the large
@@ -73,7 +73,7 @@ def follower_count_cap_for(verified_reporters: int) -> int:
 async def _resolve_follower_counts(
     session,
     candidates: list[dict],
-    influence_key: str,
+    observer: str,
     cutoffs: VerifiedCutoffs,
 ) -> dict[str, int]:
     """Verified follower count per candidate pubkey, for rows that can alert.
@@ -113,7 +113,7 @@ async def _resolve_follower_counts(
         counts = await count_above_cutoff_followers_capped(
             session=session,
             pubkeys=pubkeys,
-            influence_key=influence_key,
+            observer=observer,
             cutoff=cutoffs.verified_line,
             cap=cap,
         )
@@ -152,21 +152,16 @@ async def get_network_alerts_for_observer(
 
     `observer` is a resolved hex pubkey and `cutoffs` their saved preset, settled
     by `resolve_alert_observer` / `get_alert_cutoffs` before the handler runs —
-    which is what keeps this function Neo4j-only. The observer is whoever the
+    so this function reads only the graph and the Scorecards. The observer is whoever the
     caller names: the front end passes the House pubkey when it wants the House
     point of view, so this service has no notion of who the House is.
 
     The muter count rides its own cutoff, not the follower line.
     """
-    influence_key = f"influence_{observer}"
-
     async with neo4j_driver.session() as session:
         candidates = await get_network_alert_candidates(
             session=session,
-            observer_pubkey=observer,
-            influence_key=influence_key,
-            hops_key=f"hops_{observer}",
-            trusted_followers_key=f"trusted_followers_{observer}",
+            observer=observer,
             cutoff=cutoffs.verified_line,
             reporter_cutoff=cutoffs.reporter,
         )
@@ -181,7 +176,7 @@ async def get_network_alerts_for_observer(
             )
 
         follower_counts = await _resolve_follower_counts(
-            session, candidates, influence_key, cutoffs
+            session, candidates, observer, cutoffs
         )
 
         # Threshold test. Candidates missing from follower_counts are already
@@ -209,7 +204,7 @@ async def get_network_alerts_for_observer(
         muters = await count_verified_muters(
             session=session,
             pubkeys=[r["pubkey"] for r, _ in direct_page + extended_page],
-            influence_key=influence_key,
+            observer=observer,
             verified_threshold=cutoffs.muter,
         )
 

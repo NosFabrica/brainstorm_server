@@ -346,7 +346,7 @@ class MemberRow(NamedTuple):
     sort_inf: float
 
 
-# `tier_thresholds.classify_tier` in SQL; the equivalence tests hold the two together.
+# `tier_thresholds.classify_tier` in SQL; `test_score_reads_integration.py` holds the two together.
 _TIER_SQL = f"""
     CASE WHEN influence > :verified_line THEN
         CASE WHEN influence >= {TIER_HIGH} THEN 'high'

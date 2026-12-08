@@ -12,20 +12,19 @@ from __future__ import annotations
 import asyncio
 
 from neo4j import AsyncGraphDatabase
-from sqlalchemy import delete, text
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
-from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
-from app.repos.scorecard_repo import set_observer_scores_on_db
-from app.repos.user_id_repo import ids_for
+from app.core.scorecard_database import dispose_scorecard_engine
 from app.db_models import (
     NostrEventTagging,
+    NostrTagElement,
     NostrTaggedEvent,
     NostrTaggingHeader,
-    NostrTagElement,
     NostrUserTagging,
 )
+from tests.integration.scorecards import forget_scorecards, seed_scorecards
 
 # Every table the tagging tests write, story 1's and story 2's.
 TAGGING_TABLES = (
@@ -95,7 +94,7 @@ def run_with_db_and_graph(work, nodes: dict[str, float | None], observer: str):
                         "MATCH (u:NostrUser {pubkey: $pk}) DETACH DELETE u", pk=pk
                     )
             await neo.close()
-            await forget_scores(list(nodes))
+            await forget_scorecards(list(nodes))
             await dispose_scorecard_engine()
             async with factory() as db:
                 await clean_tagging_tables(db)
@@ -116,7 +115,7 @@ async def seed_influence(nodes: dict[str, float | None], observer: str) -> None:
     """Make each pubkey a user with its id, and give `observer` a Scorecard for
     the ones with an influence. Awaited inside the caller's own loop so it
     composes with end-to-end service tests."""
-    ids = await ids_for([observer, *nodes])
+    ids = await seed_scorecards(observer, nodes)
     driver = neo_driver()
     try:
         async with driver.session() as session:
@@ -128,24 +127,3 @@ async def seed_influence(nodes: dict[str, float | None], observer: str) -> None:
                 )
     finally:
         await driver.close()
-    async with scorecard_session() as db:
-        await set_observer_scores_on_db(
-            db,
-            ids[observer],
-            [(pk, inf, 1, 0) for pk, inf in nodes.items() if inf is not None],
-        )
-
-
-async def forget_scores(pubkeys: list[str]) -> None:
-    """Remove the users' Scorecards (either side) and their ids."""
-    async with scorecard_session() as db:
-        await db.execute(
-            text(
-                "DELETE FROM scorecard s USING nostr_user u"
-                " WHERE u.pubkey = ANY(:p) AND u.id IN (s.observer_id, s.observee_id)"
-            ),
-            {"p": pubkeys},
-        )
-        await db.execute(
-            text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"), {"p": pubkeys}
-        )

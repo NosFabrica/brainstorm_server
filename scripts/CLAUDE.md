@@ -179,7 +179,7 @@ Needs the server's ingest running. Idempotent. Held by `tests/test_remove_malfor
 ### `copy_scores_to_postgres.py`
 
 The one-time copy of every Observer's stored scores from Neo4j properties into the `scorecard`
-table, for the cutover to `SCORES_IN_POSTGRES`. **Reads Neo4j and never writes it.** Needs
+table, for the move of scores to Postgres (done on staging and prod). **Reads Neo4j and never writes it.** Needs
 `SCORECARD_DB_URL`, every node backfilled with its `user_id`, and the scheduler paused: it refuses
 to run while any run is in the pipeline (`--force` overrides). Dry-run by default.
 
@@ -232,8 +232,7 @@ server pod (same env); an `HTTPException` is recorded as its status and detail.
 - `--sample N` (~20) reads the Scorecard and domain databases after the copy: House, the 3
   largest, the newest scored, 2 Free and 2 paid (scheduling assigned) near the median size, the
   rest spread over sizes.
-- `diff A B [--reread]`: exit 1 on any differing or missing call (of the whitelist only the status
-  is compared: its body is a run's snapshot before the flip, derived from stored scores after); saves into `B/mismatches/` the
+- `diff A B [--reread]`: exit 1 on any differing or missing call; saves into `B/mismatches/` the
   raw bodies both records kept, and with `--reread` a fresh read of each plus the three hashes, so
   a transient difference shows as `now == a`.
 

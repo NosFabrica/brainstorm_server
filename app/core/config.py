@@ -141,11 +141,11 @@ class Settings(BaseSettings):
     # baseline. Backwards-compat only — drains the legacy pre-cutoff backlog,
     # then off.
     relay_sweep_below_cutoff: bool = Field(default=False)
-    # Neo4j score write mode. True (default) = every scorecard each run; False = only
-    # the worker's `neo4jWritePubkeys`.
+    # Scorecard write mode (named when scores were Neo4j properties). True (default) =
+    # every scorecard each run; False = only the worker's `neo4jWritePubkeys`.
     neo4j_full_write: bool = Field(default=True)
-    # Clear an observer's out-of-reach Neo4j scores (a label scan) on its first run
-    # after this many days since the last clear; forced runs always clear. <= 0 = forced only.
+    # Clear an observer's out-of-reach Scorecards on its first run after this many
+    # days since the last clear; forced runs always clear. <= 0 = forced only.
     neo4j_cleanup_interval_days: int = Field(default=30)
     # Rows per Neo4j score-write transaction. Kept small: a write holds every
     # property record it walks on each node until commit.

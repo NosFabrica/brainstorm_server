@@ -13,7 +13,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
-from app.core.tier_thresholds import TIER_NAMES
+from app.core.tier_thresholds import TIER_NAMES, classify_tier
 from app.repos import user_repo
 from app.repos.scorecard_repo import MissingUserIds
 from app.repos.user_id_repo import ids_for
@@ -43,6 +43,11 @@ SCORES = {
     "medium": 0.08,
     "below": 0.01,
     "below_flagged": 0.02,
+    # Exactly on a band edge and on the verified line.
+    "edge_high": 0.5,
+    "edge_medium_high": 0.2,
+    "edge_medium": 0.07,
+    "edge_line": 0.0625,
     # Network alerts: five reporters above the cutoff, on a reachable target.
     "r3": 0.5,
     "r4": 0.5,
@@ -50,9 +55,48 @@ SCORES = {
     "alerted_scored": 0.4,
 }
 UNSCORED = ("unscored", "quiet", "once_reported", "alerted", "alerted_unreached")
-PAGED = ("t1", "t2", "t3", "high", "medium", "below", "below_flagged", "quiet")
+PAGED = (
+    "t1",
+    "t2",
+    "t3",
+    "high",
+    "medium",
+    "below",
+    "below_flagged",
+    "quiet",
+    "edge_high",
+    "edge_medium_high",
+    "edge_medium",
+    "edge_line",
+)
 VERIFIED_LINE = 0.0625
 REPORTER_CUTOFF = 0.25
+VERIFIED_CUTOFF = 0.25
+
+# What `_seed` builds around the subject, restated so the tests can say what
+# each read must answer. (name, relationship, direction seen from the subject)
+SUBJECT_EDGES = [
+    *((name, "FOLLOWS", "in") for name in (*PAGED, "once_reported")),
+    ("t1", "MUTES", "in"),
+    ("below", "MUTES", "in"),
+    ("high", "REPORTS", "in"),
+    ("a", "FOLLOWS", "in"),
+    ("b", "FOLLOWS", "in"),
+    ("unscored", "FOLLOWS", "in"),
+    ("c", "MUTES", "in"),
+    ("d", "REPORTS", "in"),
+    ("a", "FOLLOWS", "out"),
+    ("c", "FOLLOWS", "out"),
+    ("b", "MUTES", "out"),
+    ("d", "REPORTS", "out"),
+]
+# Who reports whom among the people, by name; "subject" is the subject (0.25).
+REPORTERS = {
+    **{target: ["r1", "r2", "c"] for target in ("a", "unscored", "below_flagged")},
+    "d": ["r1", "r2", "c", "subject"],
+    "b": ["r1"],
+    "once_reported": ["r1"],
+}
 
 
 def _pk() -> str:
@@ -88,22 +132,7 @@ async def _seed(g: Graph, driver) -> None:
                 id=ids[pk],
             )
         await s.run("MERGE (n:NostrUser {pubkey: $pk})", pk=g.no_id)
-        edges = [
-            *((name, "FOLLOWS", "in") for name in (*PAGED, "once_reported")),
-            ("t1", "MUTES", "in"),
-            ("below", "MUTES", "in"),
-            ("high", "REPORTS", "in"),
-            ("a", "FOLLOWS", "in"),
-            ("b", "FOLLOWS", "in"),
-            ("unscored", "FOLLOWS", "in"),
-            ("c", "MUTES", "in"),
-            ("d", "REPORTS", "in"),
-            ("a", "FOLLOWS", "out"),
-            ("c", "FOLLOWS", "out"),
-            ("b", "MUTES", "out"),
-            ("d", "REPORTS", "out"),
-        ]
-        for name, rel, direction in edges:
+        for name, rel, direction in SUBJECT_EDGES:
             src, dst = (
                 (g.people[name], g.subject)
                 if direction == "in"
@@ -211,92 +240,61 @@ def _read(g: Graph, read):
     return asyncio.run(_run())
 
 
-def _by_pubkey(connections) -> dict:
-    return {c.pubkey: c.influence for c in connections}
+def _members(g: Graph, rel: str, direction: str) -> dict[str, str | None]:
+    """The section's members: pubkey -> fixture name (None: the follower without an id)."""
+    out: dict[str, str | None] = {
+        g.people[name]: name
+        for name, r, d in SUBJECT_EDGES
+        if (r, d) == (rel, direction)
+    }
+    if (rel, direction) == ("FOLLOWS", "in"):
+        out[g.no_id] = None
+    return out
 
 
-LISTS = [
-    "get_list_of_pubkeys_following_user",
-    "get_list_of_pubkeys_that_user_follows",
-    "get_list_of_pubkeys_muting_user",
-    "get_list_of_pubkeys_that_user_mutes",
-    "get_list_of_pubkeys_reporting_user",
-    "get_list_of_pubkeys_that_user_reports",
-]
+def _live_reporters(name: str | None) -> int:
+    scores = {**SCORES, "subject": 0.25}
+    return sum(
+        1 for r in REPORTERS.get(name or "", []) if scores.get(r, 0) > REPORTER_CUTOFF
+    )
 
 
-@pytest.mark.parametrize("name", LISTS)
-def test_the_connection_lists_agree(graph, name):
-    async def read(session):
-        return _by_pubkey(
-            await getattr(user_repo, name)(session, graph.subject, graph.observer)
-        )
-
-    answer = _read(graph, read)
-    assert answer
+def _tier(name: str | None) -> str:
+    return classify_tier(SCORES.get(name or ""), _live_reporters(name), VERIFIED_LINE)
 
 
-def test_followers_include_the_unscored_and_the_node_without_an_id(graph):
-    async def read(session):
-        return _by_pubkey(
-            await user_repo.get_list_of_pubkeys_following_user(
-                session, graph.subject, graph.observer
-            )
-        )
-
-    answer = _read(graph, read)
-    assert answer[graph.people["a"]] == SCORES["a"]
-    assert answer[graph.people["unscored"]] is None
-    assert answer[graph.no_id] is None
-
-
-def test_a_list_with_no_observer_reads_the_subjects_own_scores(graph):
-    async def read(session):
-        return _by_pubkey(
-            await user_repo.get_list_of_pubkeys_that_user_follows(
-                session, graph.observer
-            )
-        )
-
-    answer = _read(graph, read)
-    assert answer == {graph.people["alerted"]: None}
+def _expected(g, rel, direction, order="desc", tier=None, verified_only=False):
+    """The section's pubkeys in page order: Influence (none last when descending),
+    then pubkey."""
+    rows = [
+        (SCORES.get(name or ""), pk)
+        for pk, name in _members(g, rel, direction).items()
+        if (tier is None or _tier(name) == tier)
+        and (not verified_only or (SCORES.get(name or "") or 0) > VERIFIED_CUTOFF)
+    ]
+    sign = -1 if order == "desc" else 1
+    rows.sort(key=lambda r: (sign * (-1.0 if r[0] is None else r[0]), r[1]))
+    return [pk for _, pk in rows]
 
 
-def test_single_influence_agrees(graph):
-    async def read(session):
-        return [
-            await user_repo.get_influence_for_observer(session, pk, graph.observer)
-            for pk in (
-                graph.people["a"],
-                graph.people["unscored"],
-                graph.no_id,
-                graph.unknown,
-            )
-        ]
-
-    answer = _read(graph, read)
-    assert answer == [SCORES["a"], None, None, None]
-
-
-def test_batch_influence_agrees(graph):
+def test_batch_influence(graph):
     wanted = [*graph.people.values(), graph.no_id, graph.unknown]
 
     async def read(session):
-        return await user_repo.batch_influence_for_pubkeys(
-            session, wanted, graph.observer
-        )
+        return await user_repo.batch_influence_for_pubkeys(wanted, graph.observer)
 
-    answer = _read(graph, read)
-    assert set(answer) == set(wanted)
-    assert answer[graph.people["d"]] == SCORES["d"]
+    by_pubkey = {pk: name for name, pk in graph.people.items()}
+    assert _read(graph, read) == {
+        pk: SCORES.get(by_pubkey.get(pk, "")) for pk in wanted
+    }
 
 
-def test_qualifying_asserters_agree(graph):
+def test_qualifying_asserters(graph):
     wanted = [*graph.people.values(), graph.unknown]
 
     async def read(session):
         return await user_repo.get_qualifying_asserters_for_observer(
-            session, wanted, graph.observer, 0.125
+            wanted, graph.observer, 0.125
         )
 
     answer = _read(graph, read)
@@ -309,9 +307,9 @@ def test_qualifying_asserters_agree(graph):
     assert answer[graph.people["c"]] == 0.12
 
 
-def test_counts_and_influence_agree(graph):
+def test_counts_and_influence(graph):
     async def read(session):
-        key = f"influence_{graph.observer}"
+        key = graph.observer
         return [
             await user_repo.get_counts_and_influence(session, graph.subject, key),
             await user_repo.get_counts_and_influence(session, graph.unknown, key),
@@ -326,14 +324,14 @@ def test_counts_and_influence_agree(graph):
     assert answer[1] == user_repo.CountsAndInfluence(None, 0, 0, 0, 0, 0, 0)
 
 
-def test_trust_signals_agree(graph):
+def test_trust_signals(graph):
     wanted = [*graph.people.values(), graph.subject, graph.no_id, graph.unknown]
 
     async def read(session):
         return await user_repo.get_trust_signals_for_pubkeys(
             session,
             wanted,
-            f"influence_{graph.observer}",
+            graph.observer,
             verified_line=VERIFIED_LINE,
             reporter_cutoff=REPORTER_CUTOFF,
         )
@@ -350,13 +348,13 @@ def test_trust_signals_agree(graph):
     assert answer[graph.unknown] == row(None, False, False)
 
 
-def test_the_overview_agrees(graph):
+def test_the_overview(graph):
     async def read(session):
         return [
             await user_repo.get_subject_overview(
                 session,
                 pk,
-                f"influence_{graph.observer}",
+                graph.observer,
                 verified_line=VERIFIED_LINE,
                 reporter_cutoff=REPORTER_CUTOFF,
             )
@@ -384,14 +382,14 @@ def test_the_overview_agrees(graph):
     assert unknown == user_repo.SubjectOverview(None, 0, 0, 0, 0, 0, 0, False, 0, None)
 
 
-def test_a_score_exactly_on_the_line_is_not_verified_in_either_store(graph):
+def test_a_score_exactly_on_the_line_is_not_verified(graph):
     """d's Influence equals the line; verified is strictly above it."""
 
     async def read(session):
         rows = await user_repo.get_trust_signals_for_pubkeys(
             session,
             [graph.people["d"]],
-            f"influence_{graph.observer}",
+            graph.observer,
             verified_line=SCORES["d"],
             reporter_cutoff=REPORTER_CUTOFF,
         )
@@ -428,7 +426,7 @@ def _walk(read_page):
 
 @pytest.mark.parametrize("rel_type,direction", SECTIONS)
 @pytest.mark.parametrize("order", ["desc", "asc"])
-def test_connection_pages_agree(graph, rel_type, direction, order):
+def test_connection_pages(graph, rel_type, direction, order):
     """Every tier filter, with and without verified_only, two rows a page."""
 
     def pages_for(tier, verified_only):
@@ -436,13 +434,13 @@ def test_connection_pages_agree(graph, rel_type, direction, order):
             return await user_repo.get_paginated_section_connections(
                 session,
                 graph.subject,
-                f"influence_{graph.observer}",
+                graph.observer,
                 rel_type,
                 direction,
                 2,
                 cursor_inf,
                 cursor_pk,
-                verified_cutoff=0.25,
+                verified_cutoff=VERIFIED_CUTOFF,
                 verified_line=VERIFIED_LINE,
                 reporter_cutoff=REPORTER_CUTOFF,
                 order=order,
@@ -461,28 +459,27 @@ def test_connection_pages_agree(graph, rel_type, direction, order):
         }
 
     answer = _read(graph, read)
-    if (rel_type, direction) == ("FOLLOWS", "in"):
-        everyone = [item for items, _, _ in answer[(None, False)] for item in items]
-        influences = [-1.0 if i.influence is None else i.influence for i in everyone]
-        assert influences == sorted(influences, reverse=order == "desc")
-        tied = [i.pubkey for i in everyone if i.influence == 0.3]
-        assert tied == sorted(tied) and len(tied) == 3
-        assert answer[(None, False)][0][2] == len(everyone) == 13
-        flagged = answer[(user_repo.FLAGGED_TIER, False)]
-        assert {i.pubkey for items, _, _ in flagged for i in items} == {
-            graph.people["unscored"],
-            graph.people["below_flagged"],
-        }
-        once = next(i for i in everyone if i.pubkey == graph.people["once_reported"])
-        assert (once.trusted_reporters, once.tier) == (1, "low")
+    for (tier, verified_only), pages in answer.items():
+        want = _expected(graph, rel_type, direction, order, tier, verified_only)
+        got = [item.pubkey for items, _, _ in pages for item in items]
+        assert got == want, (tier, verified_only)
+        assert all(len(items) <= 2 for items, _, _ in pages)
+        assert {total for _, _, total in pages} == {len(want)}, (tier, verified_only)
+    members = _members(graph, rel_type, direction)
+    for items, _, _ in answer[(None, False)]:
+        for item in items:
+            name = members[item.pubkey]
+            assert item.influence == SCORES.get(name or "")
+            assert item.trusted_reporters == _live_reporters(name)
+            assert item.tier == _tier(name)
 
 
-def test_a_page_without_a_total_agrees(graph):
+def test_a_page_without_a_total(graph):
     async def read(session):
         return await user_repo.get_paginated_section_connections(
             session,
             graph.subject,
-            f"influence_{graph.observer}",
+            graph.observer,
             "FOLLOWS",
             "in",
             50,
@@ -493,17 +490,18 @@ def test_a_page_without_a_total_agrees(graph):
             reporter_cutoff=REPORTER_CUTOFF,
         )
 
-    answer = _read(graph, read)
-    assert answer[1] is None and answer[2] is None
+    items, cursor, total = _read(graph, read)
+    assert cursor is None and total is None
+    assert [i.pubkey for i in items] == _expected(graph, "FOLLOWS", "in")
 
 
 @pytest.mark.parametrize("order", ["desc", "asc"])
-def test_flagged_pages_agree(graph, order):
+def test_flagged_pages(graph, order):
     async def read_page(session, cursor_inf, cursor_pk):
         return await user_repo.get_paginated_flagged_connections(
             session,
             graph.subject,
-            f"influence_{graph.observer}",
+            graph.observer,
             2,
             cursor_inf,
             cursor_pk,
@@ -514,13 +512,27 @@ def test_flagged_pages_agree(graph, order):
         )
 
     answer = _read(graph, _walk(read_page))
-    assert answer[0][2] == 3
+    # Every flagged neighbour once, whatever the relationship; d is in two sections.
+    flagged = {
+        pk: name
+        for rel, direction in SECTIONS
+        for pk, name in _members(graph, rel, direction).items()
+        if _tier(name) == user_repo.FLAGGED_TIER
+    }
+    assert set(flagged.values()) == {"d", "unscored", "below_flagged"}
+    sign = -1 if order == "desc" else 1
+    want = sorted(
+        flagged,
+        key=lambda pk: (sign * (SCORES.get(flagged[pk], -1.0)), pk),
+    )
+    assert [item.pubkey for items, _, _ in answer for item in items] == want
+    assert {total for _, _, total in answer} == {3}
     assert all(
         item.tier == user_repo.FLAGGED_TIER for items, _, _ in answer for item in items
     )
 
 
-def test_section_stats_agree(graph):
+def test_section_stats(graph):
     kinds = [name for name, _, _ in user_repo._STATS_KINDS]
 
     async def read(session):
@@ -528,8 +540,11 @@ def test_section_stats_agree(graph):
             await user_repo.get_all_section_stats(
                 session,
                 pk,
-                f"influence_{graph.observer}",
-                {kind: 0.25 if kind == "followed_by" else 0.0625 for kind in kinds},
+                graph.observer,
+                {
+                    kind: VERIFIED_CUTOFF if kind == "followed_by" else 0.0625
+                    for kind in kinds
+                },
                 verified_line=VERIFIED_LINE,
                 reporter_cutoff=REPORTER_CUTOFF,
             )
@@ -537,14 +552,24 @@ def test_section_stats_agree(graph):
         ]
 
     answer = _read(graph, read)
-    followed_by = answer[0]["followed_by"]
-    assert followed_by.total == 13
-    assert sum(followed_by.tier_counts.model_dump().values()) == 13
-    assert getattr(followed_by.tier_counts, user_repo.FLAGGED_TIER) == 2
-    assert answer[1]["followed_by"].total == 0
+    for (kind, rel, direction), cutoff in zip(
+        user_repo._STATS_KINDS,
+        (VERIFIED_CUTOFF if k == "followed_by" else 0.0625 for k in kinds),
+    ):
+        members = _members(graph, rel, direction)
+        stats = answer[0][kind]
+        assert stats.total == len(members), kind
+        assert stats.verified == sum(
+            1 for name in members.values() if (SCORES.get(name or "") or 0) > cutoff
+        ), kind
+        assert stats.tier_counts.model_dump() == {
+            tier: sum(1 for name in members.values() if _tier(name) == tier)
+            for tier in TIER_NAMES
+        }, kind
+        assert answer[1][kind].total == 0
 
 
-def test_graph_data_agrees(graph):
+def test_graph_data(graph):
     def _sorted(data):
         return {
             name: (
@@ -559,7 +584,7 @@ def test_graph_data_agrees(graph):
                 await user_repo.get_user_graph_data(
                     session,
                     pk,
-                    f"influence_{graph.observer}",
+                    graph.observer,
                     reporter_cutoff=REPORTER_CUTOFF,
                 )
             )
@@ -568,21 +593,24 @@ def test_graph_data_agrees(graph):
 
     answer = _read(graph, read)
     assert answer[0]["influence"] == 0.25
-    assert len(answer[0]["followed_by"]) == 13
+    for kind, rel, direction in user_repo._STATS_KINDS:
+        members = _members(graph, rel, direction)
+        assert {row["pubkey"]: row["influence"] for row in answer[0][kind]} == {
+            pk: SCORES.get(name or "") for pk, name in members.items()
+        }, kind
     assert answer[1]["followed_by"] == [] and answer[1]["influence"] is None
 
 
 @pytest.mark.parametrize("relation", ["FOLLOWS", "MUTES", "REPORTS"])
 @pytest.mark.parametrize("limit", [1, 4, 50])
-def test_top_inbound_agrees(graph, relation, limit):
+def test_top_inbound(graph, relation, limit):
     async def read(session):
         return await user_repo.get_top_inbound_by_influence(
             session, graph.subject, graph.observer, relation, limit
         )
 
     answer = _read(graph, read)
-    if relation == "FOLLOWS":
-        assert answer[0].pubkey == graph.people["high"]
+    assert [row.pubkey for row in answer] == _expected(graph, relation, "in")[:limit]
 
 
 def test_inbound_count_is_every_edge_into_the_subject(graph):
@@ -604,7 +632,7 @@ def test_a_self_follow_counts_as_a_follower(graph):
             pk=graph.no_id,
         )
         counts = await user_repo.get_counts_and_influence(
-            session, graph.no_id, f"influence_{graph.observer}"
+            session, graph.no_id, graph.observer
         )
         total = await user_repo.get_inbound_count(session, graph.no_id, "FOLLOWS")
         return counts.followed_by, total
@@ -613,14 +641,11 @@ def test_a_self_follow_counts_as_a_follower(graph):
     assert answer == (1, 1)
 
 
-def test_network_alert_candidates_agree(graph):
+def test_network_alert_candidates(graph):
     async def read(session):
         rows = await user_repo.get_network_alert_candidates(
             session,
             graph.observer,
-            f"influence_{graph.observer}",
-            f"hops_{graph.observer}",
-            f"trusted_followers_{graph.observer}",
             VERIFIED_LINE,
             reporter_cutoff=REPORTER_CUTOFF,
         )
@@ -649,9 +674,6 @@ def test_a_reporter_cutoff_above_every_reporter_leaves_no_candidate(graph):
         return await user_repo.get_network_alert_candidates(
             session,
             graph.observer,
-            f"influence_{graph.observer}",
-            f"hops_{graph.observer}",
-            f"trusted_followers_{graph.observer}",
             VERIFIED_LINE,
             reporter_cutoff=0.5,
         )
@@ -659,12 +681,12 @@ def test_a_reporter_cutoff_above_every_reporter_leaves_no_candidate(graph):
     assert _read(graph, read) == []
 
 
-def test_verified_muter_counts_agree(graph):
+def test_verified_muter_counts(graph):
     wanted = [graph.subject, graph.people["a"], graph.unknown]
 
     async def read(session):
         return await user_repo.count_verified_muters(
-            session, wanted, f"influence_{graph.observer}", 0.2
+            session, wanted, graph.observer, 0.2
         )
 
     answer = _read(graph, read)
@@ -673,24 +695,23 @@ def test_verified_muter_counts_agree(graph):
 
 
 @pytest.mark.parametrize("cap", [4, 50])
-def test_capped_follower_counts_agree(graph, cap):
+def test_capped_follower_counts(graph, cap):
     wanted = [graph.subject, graph.people["quiet"], graph.unknown]
 
     async def read(session):
         return await user_repo.count_above_cutoff_followers_capped(
-            session, wanted, f"influence_{graph.observer}", 0.25, cap
+            session, wanted, graph.observer, 0.25, cap
         )
 
     answer = _read(graph, read)
-    # a, b, t1, t2, t3 and high follow the subject above 0.25.
-    assert answer == {graph.subject: min(6, cap), graph.people["quiet"]: 0}
+    above = len(_expected(graph, "FOLLOWS", "in", verified_only=True))
+    assert above == 7  # a, b, t1, t2, t3, high and edge_high
+    assert answer == {graph.subject: min(above, cap), graph.people["quiet"]: 0}
 
 
-def test_ta_observees_agree(graph):
+def test_ta_observees(graph):
     async def read(session):
-        return await user_repo.get_ta_observees_for_observer(
-            session, graph.observer, 0.3
-        )
+        return await user_repo.get_ta_observees_for_observer(graph.observer, 0.3)
 
     answer = _read(graph, read)
     assert answer == {
@@ -705,8 +726,8 @@ def test_a_graph_id_missing_from_the_table_fails_the_read(graph):
             pk=graph.people["a"],
         )
         with pytest.raises(MissingUserIds):
-            await user_repo.get_list_of_pubkeys_following_user(
-                session, graph.subject, graph.observer
+            await user_repo.get_user_graph_data(
+                session, graph.subject, graph.observer, reporter_cutoff=REPORTER_CUTOFF
             )
         return "raised"
 

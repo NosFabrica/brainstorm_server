@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from neo4j import AsyncGraphDatabase
 
 from app.core.config import settings
 from app.repos.event_tagging_repo import (
@@ -95,30 +94,21 @@ def test_two_observers_get_different_content_dictionaries_from_same_taggings():
         await upsert_event_tagging_on_db(db, _tagging(HEAVY))
         await upsert_event_tagging_on_db(db, _tagging(LIGHT))
         await db.flush()
-        neo = AsyncGraphDatabase.driver(
-            settings.neo4j_db_url,
-            auth=(settings.neo4j_db_username, settings.neo4j_db_password),
-        )
         out = {}
-        try:
-            # Y's web of trust holds HEAVY only.
-            await seed_influence({HEAVY: 0.9}, OBSERVER_Y)
-            async with neo.session() as s:
-                for observer in (OBSERVER_X, OBSERVER_Y):
-                    weights = await get_qualifying_asserters_for_observer(
-                        s,
-                        pubkeys=[HEAVY, LIGHT],
-                        observer_pubkey=observer,
-                        min_influence=settings.trusted_list_min_rank / 100.0,
-                    )
-                    rows = await get_event_taggings_on_db(db, list(weights))
-                    out[observer] = (
-                        sorted(weights),
-                        _plan(observer, rows, weights, min_uses=1),
-                        _plan(observer, rows, weights, min_uses=2),
-                    )
-        finally:
-            await neo.close()
+        # Y's web of trust holds HEAVY only.
+        await seed_influence({HEAVY: 0.9}, OBSERVER_Y)
+        for observer in (OBSERVER_X, OBSERVER_Y):
+            weights = await get_qualifying_asserters_for_observer(
+                pubkeys=[HEAVY, LIGHT],
+                observer_pubkey=observer,
+                min_influence=settings.trusted_list_min_rank / 100.0,
+            )
+            rows = await get_event_taggings_on_db(db, list(weights))
+            out[observer] = (
+                sorted(weights),
+                _plan(observer, rows, weights, min_uses=1),
+                _plan(observer, rows, weights, min_uses=2),
+            )
         return out
 
     # X trusts both asserters; Y trusts only HEAVY.

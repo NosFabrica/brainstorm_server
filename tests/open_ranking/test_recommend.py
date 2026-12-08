@@ -66,7 +66,7 @@ class FakeRelay:
 
 
 def _influence(ranks: dict[str, float | None]):
-    async def fake(session, pubkeys, observer):
+    async def fake(pubkeys, observer):
         fake.observer = observer
         fake.asked = list(pubkeys)
         return {pk: ranks.get(pk) for pk in pubkeys}
@@ -83,18 +83,12 @@ def fresh_cache():
     recommend._cache.clear()
 
 
-@pytest.fixture()
-def neo4j():
-    with patch("app.routers.open_ranking.recommend.neo4j_driver"):
-        yield
-
-
 def _post(client, **body):
     return client.post("/recommend/pubkeys", json=body)
 
 
 class TestRecommendMerchants:
-    def test_merchants_are_distinct_authors_ranked_by_influence(self, client, neo4j):
+    def test_merchants_are_distinct_authors_ranked_by_influence(self, client):
         relay_body = _ndjson(
             ["EVENT", "ore", _listing(SELLER_A, "a1")],
             ["EVENT", "ore", _listing(SELLER_A, "a2")],
@@ -115,9 +109,7 @@ class TestRecommendMerchants:
         assert isinstance(body["ttl"], int) and body["ttl"] > 0
         assert sorted(fake.asked) == sorted([SELLER_A, SELLER_B, SELLER_C])
 
-    def test_global_algorithm_reads_listings_through_the_house_lens(
-        self, client, neo4j
-    ):
+    def test_global_algorithm_reads_listings_through_the_house_lens(self, client):
         fake = _influence({})
         with FakeRelay() as relay, patch(
             "app.routers.open_ranking.recommend.batch_influence_for_pubkeys", new=fake
@@ -131,7 +123,7 @@ class TestRecommendMerchants:
         assert nostr_filter["search"] == f"sort:rank observer:{HOUSE}"
         assert fake.observer == HOUSE
 
-    def test_personalized_algorithm_ranks_through_the_pov(self, client, neo4j):
+    def test_personalized_algorithm_ranks_through_the_pov(self, client):
         fake = _influence({SELLER_A: 0.7})
         body = _ndjson(["EVENT", "ore", _listing(SELLER_A, "a1")], ["EOSE", "ore"])
         with pov_availability(), FakeRelay(body) as relay, patch(
@@ -144,7 +136,7 @@ class TestRecommendMerchants:
         assert fake.observer == POV
 
     def test_topic_algorithm_narrows_the_listings_and_cannot_carry_extension_tokens(
-        self, client, neo4j
+        self, client
     ):
         with FakeRelay() as relay, patch(
             "app.routers.open_ranking.recommend.batch_influence_for_pubkeys",
@@ -162,7 +154,7 @@ class TestRecommendMerchants:
             f"bitcoin sneakers 10:30 https://x.io sort:rank observer:{HOUSE}"
         )
 
-    def test_an_unclosed_quote_never_swallows_the_lens(self, client, neo4j):
+    def test_an_unclosed_quote_never_swallows_the_lens(self, client):
         with FakeRelay() as relay, patch(
             "app.routers.open_ranking.recommend.batch_influence_for_pubkeys",
             new=_influence({}),
@@ -171,9 +163,7 @@ class TestRecommendMerchants:
         assert r.status_code == 200, r.text
         assert '"' not in relay.frame[2]["search"]
 
-    def test_a_topic_is_ignored_by_an_algorithm_that_does_not_declare_it(
-        self, client, neo4j
-    ):
+    def test_a_topic_is_ignored_by_an_algorithm_that_does_not_declare_it(self, client):
         with FakeRelay() as relay, patch(
             "app.routers.open_ranking.recommend.batch_influence_for_pubkeys",
             new=_influence({}),
@@ -193,9 +183,7 @@ class TestRecommendMerchants:
         assert r.status_code == 422, r.text
         assert "topic" in r.headers.get("x-reason", "")
 
-    def test_unscored_sellers_follow_the_scored_ones_in_the_relays_order(
-        self, client, neo4j
-    ):
+    def test_unscored_sellers_follow_the_scored_ones_in_the_relays_order(self, client):
         # The relay's lens already gated these authors; influence only orders
         # them, so a seller with no score is ranked last, never dropped.
         body = _ndjson(
@@ -214,7 +202,7 @@ class TestRecommendMerchants:
         assert [x["rank"] for x in results] == [pytest.approx(0.9), 0.0, 0.0]
 
     def test_a_pov_ranked_by_another_provider_still_gets_the_relays_sellers(
-        self, client, neo4j
+        self, client
     ):
         # A pov whose 10040 names another provider: the relay gates by that
         # provider's cards, and our graph holds no influence for the pov at
@@ -237,7 +225,7 @@ class TestRecommendMerchants:
         assert fake.observer == POV
         assert [x["pubkey"] for x in r.json()["results"]] == [SELLER_B, SELLER_A]
 
-    def test_limit_caps_the_results_and_sizes_the_ask(self, client, neo4j):
+    def test_limit_caps_the_results_and_sizes_the_ask(self, client):
         body = _ndjson(
             ["EVENT", "ore", _listing(SELLER_A, "a1")],
             ["EVENT", "ore", _listing(SELLER_B, "b1")],
@@ -281,9 +269,7 @@ class TestRecommendMerchants:
             FakeRelay(error=httpx.ConnectError("refused")),
         ],
     )
-    def test_a_relay_that_cannot_answer_is_a_503_not_an_empty_list(
-        self, client, neo4j, relay
-    ):
+    def test_a_relay_that_cannot_answer_is_a_503_not_an_empty_list(self, client, relay):
         with relay, patch(
             "app.routers.open_ranking.recommend.batch_influence_for_pubkeys",
             new=_influence({}),
@@ -292,7 +278,7 @@ class TestRecommendMerchants:
         assert r.status_code == 503, r.text
         assert r.headers.get("x-reason")
 
-    def test_a_relays_retry_after_is_passed_on(self, client, neo4j):
+    def test_a_relays_retry_after_is_passed_on(self, client):
         relay = FakeRelay(status_code=429)
         relay.headers = {"Retry-After": "2"}
         with relay:
@@ -300,7 +286,7 @@ class TestRecommendMerchants:
         assert r.status_code == 503
         assert r.headers.get("retry-after") == "2"
 
-    def test_an_answer_is_reused_until_it_expires(self, client, neo4j):
+    def test_an_answer_is_reused_until_it_expires(self, client):
         body = _ndjson(["EVENT", "ore", _listing(SELLER_A, "a1")], ["EOSE", "ore"])
         fake = _influence({SELLER_A: 0.5})
         with FakeRelay(body) as relay, patch(

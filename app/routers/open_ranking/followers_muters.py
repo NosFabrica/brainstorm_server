@@ -1,7 +1,7 @@
 """ORE-06 (POST /followers) and ORE-07 (POST /muters).
 
 Both endpoints return the top-ranked inbound connections (FOLLOWS or MUTES
-edges) for a target pubkey, sorted by `influence_<observer>` DESC.
+edges) for a target pubkey, sorted by the observer's Influence DESC.
 """
 
 from __future__ import annotations

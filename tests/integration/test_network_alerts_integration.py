@@ -235,14 +235,6 @@ def graph():
     forget_users(list(pks.values()))
 
 
-@pytest.fixture(autouse=True)
-def _no_engine_from_another_loop():
-    # Each test body runs in its own loop; the Scorecard engine must not outlive one.
-    scorecard_database._engine = None
-    yield
-    scorecard_database._engine = None
-
-
 # DEFAULT's seeded values — what the fixture numbers assume.
 DEFAULT_CUTOFFS = VerifiedCutoffs(follower=0.02, muter=0.01, reporter=0.1)
 
@@ -526,18 +518,17 @@ def test_capped_count_stops_at_the_cap(graph):
         driver = _fresh_driver()
         try:
             async with driver.session() as s:
-                inf_key = f"influence_{graph['alice']}"
                 exact = await count_above_cutoff_followers_capped(
                     session=s,
                     pubkeys=[graph["fallback_counted"]],
-                    influence_key=inf_key,
+                    observer=graph["alice"],
                     cutoff=0.02,
                     cap=10,
                 )
                 truncated = await count_above_cutoff_followers_capped(
                     session=s,
                     pubkeys=[graph["fallback_counted"]],
-                    influence_key=inf_key,
+                    observer=graph["alice"],
                     cutoff=0.02,
                     cap=2,
                 )
@@ -562,7 +553,7 @@ def test_capped_count_rejects_a_nonsense_cap(graph):
                 await count_above_cutoff_followers_capped(
                     session=s,
                     pubkeys=[graph["fallback_counted"]],
-                    influence_key=f"influence_{graph['alice']}",
+                    observer=graph["alice"],
                     cutoff=0.02,
                     cap="1 RETURN 1 //",
                 )

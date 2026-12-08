@@ -116,16 +116,14 @@ in `brainstorm_nsec.py` are the only safe entry points.
 
 ### `user_repo.py` (Neo4j)
 
-Raw Cypher for "who"; scores come from `scorecard_repo`. Patterned around three relations (`FOLLOWS`,
-`MUTES`, `REPORTS`) × two directions (in/out). For each (rel, direction) there
-are `get_list_of_pubkeys_*` and `count_*` helpers. Plus the bigger composite
-queries:
+Raw Cypher for "who"; scores come from `scorecard_repo`. Callers name the
+Observer by pubkey. The composite reads:
 
-- `get_trust_signals_for_pubkeys(session, pubkeys, influence_key, *, verified_line, reporter_cutoff) → {pubkey: TrustSignalRow(influence, verified, flagged)}` — `/overview`'s verdicts for many subjects: one UNWIND for their reporters, then `classify_tier`.
-- `get_subject_overview(session, pubkey, influence_key, *, verified_line, reporter_cutoff) → SubjectOverview(influence, following, muting, reporting, followed_by, muted_by, reported_by, flagged_by_observer, flagged_count, tier)` — single round-trip vs four sequential. The inbound counts are the node's stored degree (no label on the far end), so a hub costs the same as anyone. `tier` is the subject's *own* verdict, by `classify_tier`.
-- `get_paginated_section_connections(session, pubkey, influence_key, rel_type, direction, limit, cursor_inf, cursor_pk, …)` → `(items, next_cursor, total)` — cursor = `(influence, pubkey)`; ordered influence DESC, pubkey ASC. **Drives `/user/{pubkey}/connections`**. `verified_cutoff` is that section's preset cutoff — every row reports whether it clears it (`verified`) and which bucket it lands in (`tier`), and `verified_only` narrows the page to the verified rows. `verified_line` is the tier fallthrough boundary. There is no client-supplied `min_influence`.
-- `get_all_section_stats(...)` — one query covering all 6 sections; ~20 % faster than firing them in parallel.
-- `get_user_graph_data(session, pubkey, influence_key, *, reporter_cutoff)` — unpaginated full graph; row `trusted_reporters` is the live count of reporters above the cutoff.
+- `get_trust_signals_for_pubkeys(session, pubkeys, observer, *, verified_line, reporter_cutoff) → {pubkey: TrustSignalRow(influence, verified, flagged)}` — `/overview`'s verdicts for many subjects: one UNWIND for their reporters, then `classify_tier`.
+- `get_subject_overview(session, pubkey, observer, *, verified_line, reporter_cutoff) → SubjectOverview(influence, following, muting, reporting, followed_by, muted_by, reported_by, flagged_by_observer, flagged_count, tier)` — single round-trip vs four sequential. The inbound counts are the node's stored degree (no label on the far end), so a hub costs the same as anyone. `tier` is the subject's *own* verdict, by `classify_tier`.
+- `get_paginated_section_connections(session, pubkey, observer, rel_type, direction, limit, cursor_inf, cursor_pk, …)` → `(items, next_cursor, total)` — cursor = `(influence, pubkey)`; ordered influence DESC, pubkey ASC. **Drives `/user/{pubkey}/connections`**. `verified_cutoff` is that section's preset cutoff — every row reports whether it clears it (`verified`) and which bucket it lands in (`tier`), and `verified_only` narrows the page to the verified rows. `verified_line` is the tier fallthrough boundary. There is no client-supplied `min_influence`.
+- `get_all_section_stats(...)` — all 6 sections: one graph round trip for the members, then the counts in SQL.
+- `get_user_graph_data(session, pubkey, observer, *, reporter_cutoff)` — unpaginated full graph; row `trusted_reporters` is the live count of reporters above the cutoff.
 - `get_network_alert_candidates(...)` / `count_above_cutoff_followers_capped(...)` / `count_verified_muters(...)` — the three bounded steps behind **`/networkAlerts`** (orchestrated by `network_alerts_service`). Things to preserve if you touch them:
   - Candidates are anchored *through* the `REPORTS` edge, never a `:NostrUser` label scan. The scores are not in the graph, so the graph can only narrow by edges.
   - `verified_reporter_count` is live: `REPORTS` edges from raters above the observer's preset reporter cutoff (strict `>`). `>= MIN_ALERT_REPORTERS` (5) prefilters before any arithmetic. Valid because `N = 4 + floor(tf/500) >= 4` for everyone. `BASE_REPORTER_THRESHOLD` (4) and `FOLLOWERS_PER_EXTRA_REPORT` (500) both live in `user_repo.py` so the prefilter and the service's arithmetic can't drift; raise the base without the prefilter and the cap below turns into a zero-or-negative Cypher LIMIT.

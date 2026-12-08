@@ -166,17 +166,13 @@ def test_accepts_npub_and_echoes_canonical_hex(client, mock_graph):
     assert resp.json()["data"]["observerPubkey"] == keys.public_key().to_hex()
 
 
-def test_observer_drives_the_property_keys(client, mock_graph):
+def test_the_named_observer_is_whose_scores_are_read(client, mock_graph):
     observer = _pk()
 
     _get(client, {"observer": observer})
 
-    kwargs = mock_graph["candidates"].await_args.kwargs
-    assert kwargs["observer_pubkey"] == observer
-    assert kwargs["influence_key"] == f"influence_{observer}"
-    assert kwargs["hops_key"] == f"hops_{observer}"
-    assert kwargs["trusted_followers_key"] == f"trusted_followers_{observer}"
-    assert "trusted_reporters_key" not in kwargs
+    assert mock_graph["candidates"].await_args.kwargs["observer"] == observer
+    assert mock_graph["muters"].await_args.kwargs["observer"] == observer
 
 
 @pytest.mark.parametrize("bad_limit", [0, -1, 501])

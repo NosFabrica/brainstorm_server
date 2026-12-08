@@ -97,11 +97,6 @@ def test_untrustworthy_empty_view_never_retracts(monkeypatch):
         svc, "get_asserter_pubkeys_on_db", AsyncMock(return_value=["b" * 64])
     )
 
-    @asynccontextmanager
-    async def fake_neo():
-        yield MagicMock()
-
-    monkeypatch.setattr(svc.neo4j_driver, "session", fake_neo)
     monkeypatch.setattr(
         svc, "get_qualifying_asserters_for_observer", AsyncMock(return_value=[])
     )

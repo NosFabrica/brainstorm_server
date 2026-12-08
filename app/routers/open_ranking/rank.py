@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
-from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.user_repo import batch_influence_for_pubkeys
 from app.routers.open_ranking.availability import ensure_pov_available
 from app.routers.open_ranking.capabilities import resolve_algorithm
@@ -73,8 +72,7 @@ async def rank_pubkeys(
     effective_limit = limit if limit is not None else len(pubkeys)
     effective_limit = min(effective_limit, len(pubkeys))
 
-    async with neo4j_driver.session() as session:
-        influence_map = await batch_influence_for_pubkeys(session, pubkeys, observer)
+    influence_map = await batch_influence_for_pubkeys(pubkeys, observer)
 
     # Build results: 0.0 for unknown / missing; sort DESC by rank then
     # deterministic by pubkey for stable output across calls.

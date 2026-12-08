@@ -58,7 +58,7 @@ async def stats_pubkey(
     await ensure_pov_available(db, "/stats/pubkey", algo_id, observer)
 
     # NOTE: this endpoint does NOT apply the observer's saved GrapeRank preset.
-    # It returns `rank` (raw influence_<observer>) and raw counts, none of which
+    # It returns `rank` (the observer's raw Influence) and raw counts, none of which
     # move with a preset — so there's no line to resolve, hence no Postgres read
     # and no line to get wrong. The observer itself still applies: it picks whose
     # web of trust the rank comes from (signer / pov / house key).
