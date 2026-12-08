@@ -72,13 +72,8 @@ class Settings(BaseSettings):
     periodic_graperank_pubkey: str = Field(default="")
     # How often the GrapeRank worker is asked to rebuild its graph snapshot; 0 = never.
     graph_snapshot_refresh_seconds: int = Field(default=300)
-    # Scorecard database: a second Postgres holding User ids (and, later,
-    # Scorecards). Required once user_ids_enabled is on.
+    # Scorecard database: a second Postgres holding User ids and Scorecards.
     scorecard_db_url: str = Field(default="")
-    user_ids_enabled: bool = Field(default=False)
-    # Scorecards are written to (and, as reads are converted, read from) the
-    # Scorecard database instead of Neo4j properties. Needs user_ids_enabled.
-    scores_in_postgres: bool = Field(default=False)
     # How often the count of user nodes without a user_id runs (it reads every node).
     user_id_check_interval_hours: float = Field(default=24.0, gt=0)
     # Flash payments. Off by default so self-hosted and one-click deployments —
@@ -146,14 +141,14 @@ class Settings(BaseSettings):
     # baseline. Backwards-compat only — drains the legacy pre-cutoff backlog,
     # then off.
     relay_sweep_below_cutoff: bool = Field(default=False)
-    # Neo4j score write mode. True (default) = every scorecard each run; False = only
-    # the worker's `neo4jWritePubkeys`.
+    # Scorecard write mode (named when scores were Neo4j properties). True (default) =
+    # every scorecard each run; False = only the worker's `neo4jWritePubkeys`.
     neo4j_full_write: bool = Field(default=True)
-    # Clear an observer's out-of-reach Neo4j scores (a label scan) on its first run
-    # after this many days since the last clear; forced runs always clear. <= 0 = forced only.
+    # Clear an observer's out-of-reach Scorecards on its first run after this many
+    # days since the last clear; forced runs always clear. <= 0 = forced only.
     neo4j_cleanup_interval_days: int = Field(default=30)
-    # Rows per Neo4j score-write transaction. Kept small: a write holds every
-    # property record it walks on each node until commit.
+    # Rows per Neo4j write transaction of `scripts/backfill_user_ids.py`, its only
+    # user. Kept small: a write holds every node it touches until commit.
     neo4j_write_batch_size: int = Field(default=500, gt=0)
     # --- Trusted Lists (kind-30392 from kind-39999 taggings) ---------------
     # Inclusive floor on the asserter's Rank (0-100) in the Observer's own web
@@ -270,14 +265,6 @@ class Settings(BaseSettings):
     # (scheme://host[:port]); "*" allows any well-formed origin (the escape
     # hatch). A request with no Origin is always allowed.
     mcp_allowed_origins: str = Field(default="")
-
-    @model_validator(mode="after")
-    def _user_ids_need_a_scorecard_database(self) -> "Settings":
-        if self.user_ids_enabled and not self.scorecard_db_url:
-            raise ValueError("USER_IDS_ENABLED needs SCORECARD_DB_URL")
-        if self.scores_in_postgres and not self.user_ids_enabled:
-            raise ValueError("SCORES_IN_POSTGRES needs USER_IDS_ENABLED")
-        return self
 
     @model_validator(mode="after")
     def _mcp_needs_a_signing_key_and_an_origin(self) -> "Settings":

@@ -15,8 +15,9 @@ from scripts.clean_trusted_reporters_props import (
     remove_props,
 )
 from tests.integration.preset_graph import fresh_driver
+from tests.integration.scorecards import needs_scorecard_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 _PREFIX = "ltr06test_"
 _KEY_A = f"trusted_reporters_{_PREFIX}obs_a"

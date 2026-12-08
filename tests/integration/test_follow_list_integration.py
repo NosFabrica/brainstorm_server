@@ -112,7 +112,7 @@ def test_endpoint_persists_follows_before_responding(client, caller, monkeypatch
         auth=(settings.neo4j_db_username, settings.neo4j_db_password),
     )
     monkeypatch.setattr("app.services.onboarding_service.neo4j_driver", endpoint_neo4j)
-    # Same for the Scorecard engine when ids are on: rebuilt on the portal loop,
+    # Same for the Scorecard engine: rebuilt on the portal loop,
     # and dropped again so the next test doesn't inherit that loop.
     scorecard_database._engine = None
 

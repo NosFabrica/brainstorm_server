@@ -97,9 +97,9 @@ def _decode_cursor(cursor: str) -> tuple[float, str]:
     return float(payload["i"]), str(payload["p"])
 
 
-async def _neo4j_overview(
+async def _subject_overview(
     pubkey: str,
-    influence_key: str,
+    observer: str,
     *,
     verified_line: float,
     reporter_cutoff: float,
@@ -108,19 +108,19 @@ async def _neo4j_overview(
         overview = await get_subject_overview(
             session,
             pubkey,
-            influence_key,
+            observer,
             verified_line=verified_line,
             reporter_cutoff=reporter_cutoff,
         )
     return overview._replace(influence=safe_float(overview.influence))
 
 
-async def _neo4j_counts_and_influence(
+async def _counts_and_influence(
     pubkey: str,
-    influence_key: str,
+    observer: str,
 ) -> CountsAndInfluence:
     async with neo4j_driver.session() as session:
-        counts = await get_counts_and_influence(session, pubkey, influence_key)
+        counts = await get_counts_and_influence(session, pubkey, observer)
     return counts._replace(influence=safe_float(counts.influence))
 
 
@@ -181,10 +181,10 @@ async def get_user_graph_data(
     *,
     reporter_cutoff: float,
 ) -> UserGraphData:
-    influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
+    observer = observer or pubkey
     async with neo4j_driver.session() as session:
         return await _repo_get_user_graph_data(
-            session, pubkey, influence_key, reporter_cutoff=reporter_cutoff
+            session, pubkey, observer, reporter_cutoff=reporter_cutoff
         )
 
 
@@ -205,12 +205,12 @@ async def get_user_overview(
     observer: str | None = None,
 ) -> UserOverviewData:
     """The preset cutoffs decide the flagged fields and the subject's `tier`."""
-    influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
+    observer = observer or pubkey
 
-    neo, compromised = await asyncio.gather(
-        _neo4j_overview(
+    subject, compromised = await asyncio.gather(
+        _subject_overview(
             pubkey,
-            influence_key,
+            observer,
             verified_line=verified_line,
             reporter_cutoff=reporter_cutoff,
         ),
@@ -219,17 +219,17 @@ async def get_user_overview(
     return UserOverviewData(
         pubkey=pubkey,
         compromised=pubkey in compromised,
-        influence=neo.influence,
-        tier=neo.tier,
-        flagged_by_observer=neo.flagged_by_observer,
-        flagged_count=neo.flagged_count,
+        influence=subject.influence,
+        tier=subject.tier,
+        flagged_by_observer=subject.flagged_by_observer,
+        flagged_count=subject.flagged_count,
         counts=UserConnectionCounts(
-            followed_by=neo.followed_by,
-            following=neo.following,
-            muted_by=neo.muted_by,
-            muting=neo.muting,
-            reported_by=neo.reported_by,
-            reporting=neo.reporting,
+            followed_by=subject.followed_by,
+            following=subject.following,
+            muted_by=subject.muted_by,
+            muting=subject.muting,
+            reported_by=subject.reported_by,
+            reporting=subject.reporting,
         ),
     )
 
@@ -247,7 +247,7 @@ async def get_trust_signals(
         rows = await get_trust_signals_for_pubkeys(
             session,
             unique,
-            f"influence_{observer}",
+            observer,
             verified_line=verified_line,
             reporter_cutoff=reporter_cutoff,
         )
@@ -277,19 +277,19 @@ async def get_user_rank_and_counts(
     preset read and no line to get wrong, and it skips /overview's flagged
     DISTINCT scan. Need verified / tier / flagged? Use `get_user_overview`.
     """
-    influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
+    observer = observer or pubkey
 
-    neo = await _neo4j_counts_and_influence(pubkey, influence_key)
+    subject = await _counts_and_influence(pubkey, observer)
 
     return UserRankAndCounts(
-        influence=neo.influence,
+        influence=subject.influence,
         counts=UserConnectionCounts(
-            followed_by=neo.followed_by,
-            following=neo.following,
-            muted_by=neo.muted_by,
-            muting=neo.muting,
-            reported_by=neo.reported_by,
-            reporting=neo.reporting,
+            followed_by=subject.followed_by,
+            following=subject.following,
+            muted_by=subject.muted_by,
+            muting=subject.muting,
+            reported_by=subject.reported_by,
+            reporting=subject.reporting,
         ),
     )
 
@@ -299,13 +299,13 @@ async def get_user_stats(
     cutoffs: VerifiedCutoffs,
     observer: str | None = None,
 ) -> UserSectionsStats:
-    influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
+    observer = observer or pubkey
 
     async with neo4j_driver.session() as session:
         stats_by_kind = await get_all_section_stats(
             session,
             pubkey,
-            influence_key,
+            observer,
             cutoffs.as_kind_map(),
             verified_line=cutoffs.verified_line,
             reporter_cutoff=cutoffs.reporter,
@@ -329,7 +329,7 @@ async def get_user_connections(
     `verified_only` filters on this section's own cutoff, and the tier buckets
     fall through the follower cutoff."""
     limit = max(1, min(limit, MAX_PAGE_SIZE))
-    influence_key = f"influence_{observer}" if observer else f"influence_{pubkey}"
+    observer = observer or pubkey
 
     cursor_inf, cursor_pk = (None, None)
     if cursor:
@@ -350,7 +350,7 @@ async def get_user_connections(
             items, last_cursor, total = await get_paginated_flagged_connections(
                 session,
                 pubkey=pubkey,
-                influence_key=influence_key,
+                observer=observer,
                 verified_line=cutoffs.verified_line,
                 reporter_cutoff=cutoffs.reporter,
                 limit=limit,
@@ -365,7 +365,7 @@ async def get_user_connections(
             items, last_cursor, total = await get_paginated_section_connections(
                 session,
                 pubkey=pubkey,
-                influence_key=influence_key,
+                observer=observer,
                 rel_type=rel_type,
                 direction=direction,
                 limit=limit,

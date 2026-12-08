@@ -2,7 +2,6 @@
 
 import asyncio
 from collections import Counter
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -113,27 +112,15 @@ def test_sampled_estimate_never_exceeds_the_dense_seconds(monkeypatch):
     assert (view.dense_events, view.dense_present, view.exact) == (2, 2, False)
 
 
-def test_expected_set_uses_the_publishers_rounding():
-    from app.repos.user_repo import get_ta_observees_for_observer
+def test_expected_set_uses_the_publishers_rounding(monkeypatch):
+    from app.repos import scorecard_repo
 
-    class Result:
-        def __init__(self, rows):
-            self.rows = rows
+    async def stored(observer, floor):
+        assert observer == OBSERVER and floor == pytest.approx(0.04)
+        return [("in", 0.0496), ("out", 0.0449)]
 
-        def __aiter__(self):
-            async def gen():
-                for r in self.rows:
-                    yield r
-
-            return gen()
-
-    class Session:
-        async def run(self, query, **params):
-            assert params["influence_key"] == f"influence_{OBSERVER}"
-            rows = [("in", 0.0496), ("out", 0.0449)]
-            return Result([{"pubkey": p, "influence": i} for p, i in rows])
-
-    got = asyncio.run(get_ta_observees_for_observer(Session(), OBSERVER, 0.05))
+    monkeypatch.setattr(scorecard_repo, "observees_at_or_above", stored)
+    got = asyncio.run(scorecard_repo.get_ta_observees_for_observer(OBSERVER, 0.05))
     assert got == {"in"}
 
 
@@ -155,11 +142,6 @@ def admin_client(client, monkeypatch):
         AsyncMock(return_value=["p1", "p2", "p3", "old"]),
     )
 
-    @asynccontextmanager
-    async def _session():
-        yield None
-
-    monkeypatch.setattr(svc, "neo4j_driver", SimpleNamespace(session=_session))
     monkeypatch.setattr(
         f"{svc.__name__}.get_ta_observees_for_observer",
         AsyncMock(return_value={"p1", "p2", "p3", "p4"}),

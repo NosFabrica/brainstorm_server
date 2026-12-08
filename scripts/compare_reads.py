@@ -1,7 +1,8 @@
 """Record what the read endpoints would answer for a set of Observers, and diff two records.
 
-For the `SCORES_IN_POSTGRES` cutover: record A before the flip, record B after,
-with ingest held (`ingest:hold`). Reads in-process through the services the
+A before/after read check for a change that must not move an answer (a store
+migration, Neo4j maintenance): record A before, record B after, with ingest
+held (`ingest:hold`). A read endpoint added to the server belongs here too. Reads in-process through the services the
 routers call, with the Observer passed explicitly; runs in a server pod.
 See scripts/CLAUDE.md.
 
@@ -9,6 +10,7 @@ See scripts/CLAUDE.md.
     poetry run python -m scripts.compare_reads record --observers A/observers.txt --out B
     poetry run python -m scripts.compare_reads diff A B [--reread]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -248,18 +250,13 @@ class Difference:
     b: Entry | None
 
 
-# Only the status is compared: with the flag off the whitelist is the snapshot of a
-# run's fresh scores, with it on it is derived from the stored ones.
-BODY_NOT_COMPARED = frozenset({"whitelist"})
-
-
 def differences(a: dict[str, Entry], b: dict[str, Entry]) -> list[Difference]:
     out = []
     for key in sorted(a.keys() | b.keys()):
         ea, eb = a.get(key), b.get(key)
         if ea is None or eb is None or ea.status != eb.status:
             out.append(Difference(key, ea, eb))
-        elif ea.hash != eb.hash and ea.endpoint not in BODY_NOT_COMPARED:
+        elif ea.hash != eb.hash:
             out.append(Difference(key, ea, eb))
     return out
 
@@ -513,9 +510,7 @@ async def main() -> int:
     found = differences(load(args.a), load(args.b))
     for d in found[:50]:
         print(f"  {d.key}: a {d.a and d.a.hash[:12]}, b {d.b and d.b.hash[:12]}")
-    print(
-        f"calls that differ: {len(found)} (body not compared: {', '.join(BODY_NOT_COMPARED)})"
-    )
+    print(f"calls that differ: {len(found)}")
     if not found:
         return 0
     if args.reread:

@@ -325,6 +325,66 @@ async def observees_at_or_above(observer: str, floor: float) -> list[tuple[str, 
         return [(row[0], row[1]) for row in rows]
 
 
+async def batch_influence_for_pubkeys(
+    pubkeys: list[str],
+    observer_pubkey: str,
+) -> dict[str, float | None]:
+    """The Observer's Influence for every pubkey in `pubkeys`; None where it
+    has no Scorecard. Used by ORE-03 (POST /rank/pubkeys).
+    """
+    if not pubkeys:
+        return {}
+
+    scored = await scores_by_pubkey(observer_pubkey, pubkeys)
+    return {pk: scored.get(pk, NO_SCORE).influence for pk in pubkeys}
+
+
+async def get_qualifying_asserters_for_observer(
+    pubkeys: list[str],
+    observer_pubkey: str,
+    min_influence: float,
+) -> dict[str, float]:
+    """Of `pubkeys`, those whose Influence in `observer_pubkey`'s web of trust
+    clears `min_influence` (inclusive), mapped to their trust weight.
+
+    The weight is the asserter's Influence quantized to the Rank quantum —
+    `round(influence * 100) / 100`. Tapestry derives the same weight as
+    `wot_rank_<pov> / 100` (`src/api/profile-tags/index.js:679`), and Rank is
+    `round(Influence * 100)` (CONTEXT.md), so quantizing here is what makes the
+    two implementations agree exactly rather than merely closely.
+
+    One round trip for the whole set.
+
+    A pubkey with no Scorecard for this observer is absent
+    from the result: unscored is NOT treated as zero-and-below-threshold, it is
+    simply not qualifying. Callers must not read an empty list as "everyone
+    failed" without checking whether the observer has been scored at all.
+    """
+    if not pubkeys:
+        return {}
+    scored = await scores_by_pubkey(observer_pubkey, pubkeys)
+    return {
+        pk: round(float(score.influence) * 100) / 100
+        for pk, score in scored.items()
+        if score.influence is not None and score.influence >= min_influence
+    }
+
+
+async def get_ta_observees_for_observer(
+    observer_pubkey: str, cutoff: float
+) -> set[str]:
+    """Observees the publisher would assert a TA for: stored influence at or above
+    the publish cutoff after the same 2-decimal rounding. One indexed range over
+    the Observer's Scorecards; no graph read."""
+    return {
+        pubkey
+        for pubkey, influence in await observees_at_or_above(
+            observer_pubkey, cutoff - 0.01
+        )
+        if round(influence, 2) >= cutoff
+    }
+
+
 # ----------------- sections: tier, sort and page in SQL -----------------
 
 
@@ -346,7 +406,7 @@ class MemberRow(NamedTuple):
     sort_inf: float
 
 
-# `tier_thresholds.classify_tier` in SQL; the equivalence tests hold the two together.
+# `tier_thresholds.classify_tier` in SQL; `test_score_reads_integration.py` holds the two together.
 _TIER_SQL = f"""
     CASE WHEN influence > :verified_line THEN
         CASE WHEN influence >= {TIER_HIGH} THEN 'high'

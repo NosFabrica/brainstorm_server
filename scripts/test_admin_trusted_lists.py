@@ -325,7 +325,7 @@ def main() -> None:
         print("   or check that kind-39999 taggings actually reach this server.")
     elif data.get("empty_reason") == "no_qualifying_asserters":
         print("\n!! Taggings exist but no asserter clears the rank threshold under")
-        print("   this observer — is the observer scored (influence_* in Neo4j)?")
+        print("   this observer — does the observer have Scorecards?")
     elif data.get("published", 0) > 0:
         print(
             f"\nOK: published {data['published']} list(s), "

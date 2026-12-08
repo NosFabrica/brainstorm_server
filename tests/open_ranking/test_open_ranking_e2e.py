@@ -265,7 +265,7 @@ class TestStatsPubkey:
 # ===========================================================================
 class TestRankPubkeys:
     def test_happy_path_default_limit_and_sorting(self, client, auth_headers):
-        async def fake_batch(session, pubkeys, observer):
+        async def fake_batch(pubkeys, observer):
             return {
                 VALID_PUBKEY_1: 0.1,
                 VALID_PUBKEY_2: 0.9,
@@ -275,7 +275,7 @@ class TestRankPubkeys:
         with patch(
             "app.routers.open_ranking.rank.batch_influence_for_pubkeys",
             new=fake_batch,
-        ), patch("app.routers.open_ranking.rank.neo4j_driver"):
+        ):
             r = client.post(
                 "/rank/pubkeys",
                 json={"pubkeys": [VALID_PUBKEY_1, VALID_PUBKEY_2, VALID_PUBKEY_3]},
@@ -294,13 +294,13 @@ class TestRankPubkeys:
         assert unknown["rank"] == 0.0
 
     def test_limit_clamped_to_requested(self, client, auth_headers):
-        async def fake_batch(session, pubkeys, observer):
+        async def fake_batch(pubkeys, observer):
             return {pk: 0.5 for pk in pubkeys}
 
         with patch(
             "app.routers.open_ranking.rank.batch_influence_for_pubkeys",
             new=fake_batch,
-        ), patch("app.routers.open_ranking.rank.neo4j_driver"):
+        ):
             r = client.post(
                 "/rank/pubkeys",
                 json={
@@ -624,9 +624,15 @@ class TestNWTAuth:
 
         from tests.conftest import TEST_AUD
 
-        note = json.loads(EventBuilder.text_note("gm").sign_with_keys(Keys.generate()).as_json())
-        note.update(kind=27519, tags=[["aud", TEST_AUD], ["exp", str(int(time.time()) + 3600)]])
-        token = base64.urlsafe_b64encode(json.dumps(note).encode()).rstrip(b"=").decode()
+        note = json.loads(
+            EventBuilder.text_note("gm").sign_with_keys(Keys.generate()).as_json()
+        )
+        note.update(
+            kind=27519, tags=[["aud", TEST_AUD], ["exp", str(int(time.time()) + 3600)]]
+        )
+        token = (
+            base64.urlsafe_b64encode(json.dumps(note).encode()).rstrip(b"=").decode()
+        )
         r = client.post(
             "/stats/pubkey",
             json={"pubkey": VALID_PUBKEY_1},
@@ -699,7 +705,6 @@ class TestNWTAuth:
             )
         assert r.status_code == 200, r.text
 
-
     def test_token_without_exp_rejected(self, client):
         token, _pk = make_nwt(exp=None)
         r = client.post(
@@ -709,7 +714,6 @@ class TestNWTAuth:
         )
         assert r.status_code == 403
         assert "exp" in r.headers.get("x-reason", "").lower()
-
 
     def test_lifetime_over_cap_rejected(self, client):
         now = int(time.time())

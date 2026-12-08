@@ -19,11 +19,12 @@ from tests.integration.preset_graph import (
     RESTRICTIVE_CUTOFFS,
     api,
     fetch_overview,
-    fresh_driver,
     seed_graph,
+    seed_scores,
 )
+from tests.integration.scorecards import needs_scorecard_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 # node name -> (influence, verified reporters) under the default observer.
 _NODES: dict[str, tuple[float | None, int]] = {
@@ -47,22 +48,9 @@ _VIEWER_INFLUENCE: dict[str, float] = {
 @pytest.fixture(scope="module")
 def graph():
     for pks in seed_graph(_NODES, []):
-
-        async def _seed_viewer() -> None:
-            driver = fresh_driver()
-            try:
-                async with driver.session() as session:
-                    for name, influence in _VIEWER_INFLUENCE.items():
-                        await session.run(
-                            f"MATCH (u:NostrUser {{pubkey: $pk}}) "
-                            f"SET u.`influence_{_VIEWER}` = $inf",
-                            pk=pks[name],
-                            inf=influence,
-                        )
-            finally:
-                await driver.close()
-
-        asyncio.run(_seed_viewer())
+        seed_scores(
+            _VIEWER, {pks[name]: inf for name, inf in _VIEWER_INFLUENCE.items()}
+        )
         yield pks
 
 
@@ -107,7 +95,7 @@ def test_signed_in_batch_matches_overview_from_the_viewers_trust(
             pubkeys = list(graph.values())
             await _assert_matches_overview(client, pubkeys)
             results = {r["pubkey"]: r for r in await _signals(client, pubkeys)}
-        # The viewer's own props, not the house's: flipped on purpose.
+        # The viewer's own Scorecards, not the house's: flipped on purpose.
         assert results[graph["verified"]]["flagged"] is True
         assert results[graph["flagged"]]["flagged"] is False
         assert results[graph["at_default_line"]]["influence"] is None

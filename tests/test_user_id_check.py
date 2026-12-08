@@ -2,7 +2,6 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
-from app.core.config import settings
 from app.cronjobs import user_id_check as mod
 
 
@@ -40,7 +39,6 @@ def test_only_malformed_pubkeys_left_is_silent(monkeypatch):
 
 
 def test_a_failing_check_does_not_end_the_loop(monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
     calls = []
 
     async def failing():

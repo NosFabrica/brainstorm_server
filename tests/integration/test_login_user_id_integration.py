@@ -60,8 +60,7 @@ def _forget(pubkey: str) -> None:
 
 
 @pytest.mark.usefixtures("redis", "observers")
-def test_login_makes_the_id_once_and_keeps_it(client, monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
+def test_login_makes_the_id_once_and_keeps_it(client):
     keys = Keys.generate()
     pubkey = keys.public_key().to_hex()
     try:

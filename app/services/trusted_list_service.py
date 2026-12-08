@@ -3,7 +3,7 @@
 The pipeline, per ADR `trusted-lists/0001` (people) and `0002` (content):
 
     taggings (Postgres): pubkey taggings, and event taggings via their headers
-      -> qualifying asserters (Neo4j, this Observer's web of trust)
+      -> qualifying asserters (this Observer's Scorecards)
       -> dictionary: Tags used >= min_uses (30392), and (Tag, tagging target)
          pairs used >= min_uses (30393 / 30394), the targets worked out by
          lookups (`tagging_target_service`)
@@ -12,7 +12,7 @@ The pipeline, per ADR `trusted-lists/0001` (people) and `0002` (content):
       -> stale slots retracted, per kind, from a trusted view only
 
 Failure policy differs by dependency and the difference is deliberate:
-Postgres and Neo4j failures abort the whole run BEFORE anything is published,
+Postgres and Scorecard failures abort the whole run BEFORE anything is published,
 because a silently empty dictionary does not publish nothing — it publishes
 signed claims that people belong to nothing. Relay failures are per-tag and
 never abort the run, and a tag whose publish failed keeps its slot marked
@@ -40,7 +40,6 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
-from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -54,13 +53,13 @@ from app.repos.event_tagging_repo import (
     get_tagged_events_on_db,
     insert_tagged_events_on_db,
 )
+from app.repos.scorecard_repo import get_qualifying_asserters_for_observer
 from app.repos.tagging_repo import (
     count_taggings_on_db,
     get_asserter_pubkeys_on_db,
     get_dictionary_on_db,
     get_taggings_for_tag_on_db,
 )
-from app.repos.user_repo import get_qualifying_asserters_for_observer
 from app.services.graperank_preset_service import (
     normalize_preset,
     resolve_preset_params,
@@ -577,13 +576,11 @@ async def generate_trusted_lists_for_observer(
         return result
 
     min_influence = settings.trusted_list_min_rank / 100.0
-    async with neo4j_driver.session() as neo_session:
-        qualifying = await get_qualifying_asserters_for_observer(
-            neo_session,
-            pubkeys=asserters,
-            observer_pubkey=observer_pubkey,
-            min_influence=min_influence,
-        )
+    qualifying = await get_qualifying_asserters_for_observer(
+        pubkeys=asserters,
+        observer_pubkey=observer_pubkey,
+        min_influence=min_influence,
+    )
     result.qualifying_asserters = len(qualifying)
     if not qualifying:
         result.empty_reason = EMPTY_REASON_NO_QUALIFYING_ASSERTERS

@@ -5,12 +5,12 @@ pairs depend on each Observer's own web of trust.
 Targets here are listings named by coordinate, whose tagging target (kind
 30402) needs no lookup, so no relay is involved.
 """
+
 from __future__ import annotations
 
 from dataclasses import replace
 
 import pytest
-from neo4j import AsyncGraphDatabase
 
 from app.core.config import settings
 from app.repos.event_tagging_repo import (
@@ -18,13 +18,18 @@ from app.repos.event_tagging_repo import (
     upsert_event_tagging_on_db,
     upsert_tagging_header_on_db,
 )
+from app.repos.scorecard_repo import get_qualifying_asserters_for_observer
 from app.repos.tagging_repo import upsert_tag_element_on_db
-from app.repos.user_repo import get_qualifying_asserters_for_observer
 from app.services.tagging_parse import EventTagging, TagElement, TaggingHeader
 from app.services.trusted_list_service import TargetView, plan_content_lists
-from tests.integration.tagging_harness import run_with_db, run_with_db_and_graph
+from tests.integration.scorecards import needs_scorecard_db
+from tests.integration.tagging_harness import (
+    run_with_db,
+    run_with_db_and_graph,
+    seed_scored_users,
+)
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 OBSERVER_X = "1" * 64
 OBSERVER_Y = "2" * 64
@@ -90,34 +95,21 @@ def test_two_observers_get_different_content_dictionaries_from_same_taggings():
         await upsert_event_tagging_on_db(db, _tagging(HEAVY))
         await upsert_event_tagging_on_db(db, _tagging(LIGHT))
         await db.flush()
-        neo = AsyncGraphDatabase.driver(
-            settings.neo4j_db_url,
-            auth=(settings.neo4j_db_username, settings.neo4j_db_password),
-        )
         out = {}
-        try:
-            async with neo.session() as s:
-                # Y's web of trust holds HEAVY only.
-                await s.run(
-                    "MATCH (u:NostrUser {pubkey: $pk}) SET u[$key] = 0.9",
-                    pk=HEAVY,
-                    key=f"influence_{OBSERVER_Y}",
-                )
-                for observer in (OBSERVER_X, OBSERVER_Y):
-                    weights = await get_qualifying_asserters_for_observer(
-                        s,
-                        pubkeys=[HEAVY, LIGHT],
-                        observer_pubkey=observer,
-                        min_influence=settings.trusted_list_min_rank / 100.0,
-                    )
-                    rows = await get_event_taggings_on_db(db, list(weights))
-                    out[observer] = (
-                        sorted(weights),
-                        _plan(observer, rows, weights, min_uses=1),
-                        _plan(observer, rows, weights, min_uses=2),
-                    )
-        finally:
-            await neo.close()
+        # Y's web of trust holds HEAVY only.
+        await seed_scored_users({HEAVY: 0.9}, OBSERVER_Y)
+        for observer in (OBSERVER_X, OBSERVER_Y):
+            weights = await get_qualifying_asserters_for_observer(
+                pubkeys=[HEAVY, LIGHT],
+                observer_pubkey=observer,
+                min_influence=settings.trusted_list_min_rank / 100.0,
+            )
+            rows = await get_event_taggings_on_db(db, list(weights))
+            out[observer] = (
+                sorted(weights),
+                _plan(observer, rows, weights, min_uses=1),
+                _plan(observer, rows, weights, min_uses=2),
+            )
         return out
 
     # X trusts both asserters; Y trusts only HEAVY.
@@ -166,7 +158,9 @@ def test_repointed_header_moves_its_taggings_next_run():
         await upsert_event_tagging_on_db(db, _tagging(HEAVY))
         await db.flush()
         before = await get_event_taggings_on_db(db, [HEAVY])
-        await upsert_tagging_header_on_db(db, replace(_header("coffee", created_at=200)))
+        await upsert_tagging_header_on_db(
+            db, replace(_header("coffee", created_at=200))
+        )
         await db.flush()
         after = await get_event_taggings_on_db(db, [HEAVY])
         return before, after

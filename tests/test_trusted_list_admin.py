@@ -169,11 +169,6 @@ def _patch_service_reads(monkeypatch, *, taggings, asserters, qualifying):
         svc, "get_asserter_pubkeys_on_db", AsyncMock(return_value=asserters)
     )
 
-    @asynccontextmanager
-    async def fake_neo():
-        yield MagicMock()
-
-    monkeypatch.setattr(svc.neo4j_driver, "session", fake_neo)
     # The repo returns `{asserter: trust weight}` since D12. Callers here pass
     # a bare list of pubkeys; give each a uniform mid weight, which scores any
     # single application well clear of the `score >= 1` floor.

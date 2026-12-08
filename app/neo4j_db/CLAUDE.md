@@ -20,19 +20,19 @@ from app.neo4j_db.driver import driver
 from app.repos.user_repo import get_user_graph_data
 
 async with driver.session() as session:
-    data = await get_user_graph_data(session, pubkey, influence_key, reporter_cutoff=0.1)
+    data = await get_user_graph_data(session, pubkey, observer, reporter_cutoff=0.1)
 ```
 
 The session is the unit of work, not the driver. **One session per request scope** is the right granularity; long-lived sessions across requests will leak transactions.
 
 ## Where do queries live?
 
-[../repos/user_repo.py](../repos/user_repo.py). All ~19 Cypher functions, including the composite ones (`get_subject_overview`, `get_all_section_stats`, `get_paginated_section_connections`). Refer to that file's section in [../repos/CLAUDE.md](../repos/CLAUDE.md) for the catalog.
+[../repos/user_repo.py](../repos/user_repo.py). Every Cypher function, including the composite ones (`get_subject_overview`, `get_all_section_stats`, `get_paginated_section_connections`). Refer to that file's section in [../repos/CLAUDE.md](../repos/CLAUDE.md) for the catalog.
 
 ## Adding a new query
 
 1. Add an `async def` in `app/repos/user_repo.py`. Take the session as the first arg.
-2. Parametrize **everything** that could be user input. Dynamic property keys → `node[$key]`, not f-string.
+2. Parametrize **everything** that could be user input. Scores are not in the graph: read them through `scorecard_repo`.
 3. If you build a write query, wrap your call site in `session.execute_write(lambda tx: tx.run(...))` so it picks the leader.
 
 ## Gotchas

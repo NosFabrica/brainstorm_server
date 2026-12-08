@@ -5,9 +5,7 @@ from pathlib import Path
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from pydantic import ValidationError
 
-from app.core.config import Settings
 from app.repos import user_id_repo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,23 +44,6 @@ def test_nothing_asked_is_nothing_read(monkeypatch):
     _no_database(monkeypatch)
     assert asyncio.run(user_id_repo.ids_for([])) == {}
     assert asyncio.run(user_id_repo.pubkeys_for([])) == {}
-
-
-def test_ids_cannot_be_on_without_a_scorecard_database():
-    with pytest.raises(ValidationError):
-        Settings(user_ids_enabled=True, scorecard_db_url="")
-    assert Settings(user_ids_enabled=False, scorecard_db_url="").user_ids_enabled is False
-
-
-def test_scores_in_postgres_needs_user_ids():
-    with pytest.raises(ValidationError, match="SCORES_IN_POSTGRES needs USER_IDS_ENABLED"):
-        Settings(user_ids_enabled=False, scores_in_postgres=True, scorecard_db_url="")
-    on = Settings(
-        user_ids_enabled=True,
-        scores_in_postgres=True,
-        scorecard_db_url="postgresql+asyncpg://x/y",
-    )
-    assert on.scores_in_postgres
 
 
 def test_the_scorecard_migrations_have_one_head():

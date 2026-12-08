@@ -97,7 +97,7 @@ async def process_neo4j_write_message(message: dict):
     async with db_session() as db:
         request_row = await select_brainstorm_request_by_id_on_db(db, run_id)
         forced = bool(request_row.force_full_neo4j)
-        # The clear costs a label scan, so it runs on forced runs and then by time.
+        # The clear deletes every unreached row, so it runs on forced runs and then by time.
         clear_unreached = forced or cleanup_due(
             await get_last_neo4j_cleanup_at_on_db(db, observer),
             settings.neo4j_cleanup_interval_days,

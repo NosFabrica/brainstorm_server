@@ -116,7 +116,7 @@ Smoke test for `POST /admin/trustedLists/{observer}`. `--seed` pushes a tag
 element, a pubkey tagging and an event tagging (an article by coordinate, so no
 lookup relay is needed) through the real redis ingest; `--verify-relay` reads
 the Observer's 30392/30393/30394 lists back. The asserters' Influence is seeded where the
-server reads it: the Scorecard database with `SCORES_IN_POSTGRES`, else Neo4j.
+server reads it: the Scorecard database.
 
 ### `clean_trusted_reporters_props.py`
 
@@ -179,7 +179,7 @@ Needs the server's ingest running. Idempotent. Held by `tests/test_remove_malfor
 ### `copy_scores_to_postgres.py`
 
 The one-time copy of every Observer's stored scores from Neo4j properties into the `scorecard`
-table, for the cutover to `SCORES_IN_POSTGRES`. **Reads Neo4j and never writes it.** Needs
+table, for the move of scores to Postgres (done on staging and prod). **Reads Neo4j and never writes it.** Needs
 `SCORECARD_DB_URL`, every node backfilled with its `user_id`, and the scheduler paused: it refuses
 to run while any run is in the pipeline (`--force` overrides). Dry-run by default.
 
@@ -211,14 +211,15 @@ Held by `tests/test_copy_scores_parsing.py` and `tests/integration/test_copy_sco
 
 ### `compare_reads.py`
 
-The cutover read comparison: the same Scorecards must answer the same reads before and after
-`SCORES_IN_POSTGRES` flips. Take both records with ingest held (`ingest:hold`, see
+A before/after read comparison for any change that must not move an answer (a store migration,
+Neo4j maintenance): the same Scorecards must answer the same reads before and after. A new read
+endpoint is added to it. Take both records with ingest held (`ingest:hold`, see
 `app/message_queue_tasks/CLAUDE.md`).
 
 Reads in-process, no HTTP and no tokens: it calls the services the routers call
 (`user_service`, `network_alerts_service`, `graph_service`, `resolve_verified_cutoffs`) with the
 Observer passed explicitly, and serialises each answer through the route's response model, so it
-compares what the API would return and honours `SCORES_IN_POSTGRES` as the server does. Runs in a
+compares what the API would return. Runs in a
 server pod (same env); an `HTTPException` is recorded as its status and detail.
 
 - `record (--sample N | --observers FILE) --out DIR [--raw]`: per Observer its overview and stats,
@@ -231,8 +232,7 @@ server pod (same env); an `HTTPException` is recorded as its status and detail.
 - `--sample N` (~20) reads the Scorecard and domain databases after the copy: House, the 3
   largest, the newest scored, 2 Free and 2 paid (scheduling assigned) near the median size, the
   rest spread over sizes.
-- `diff A B [--reread]`: exit 1 on any differing or missing call (of the whitelist only the status
-  is compared: its body is a run's snapshot before the flip, derived from stored scores after); saves into `B/mismatches/` the
+- `diff A B [--reread]`: exit 1 on any differing or missing call; saves into `B/mismatches/` the
   raw bodies both records kept, and with `--reread` a fresh read of each plus the three hashes, so
   a transient difference shows as `now == a`.
 

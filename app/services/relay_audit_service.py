@@ -1,8 +1,8 @@
 """Relay audit: does the TA relay hold every TA an observer's scores call for?
 
-The expected set comes from Neo4j (`influence_<observer>` at or above the publish
-cutoff), not `last_published`: that records what we sent, not what landed, and goes
-stale after a failed run. Its drift from Neo4j is reported alongside.
+The expected set comes from the Observer's Scorecards (Influence at or above the
+publish cutoff), not `last_published`: that records what we sent, not what landed,
+and goes stale after a failed run. Its drift from the Scorecards is reported alongside.
 
 Downloads every d tag the observer's signer has on the relay and diffs it with
 the expected set. Paging by `until` stalls — the publisher stamps thousands of TAs
@@ -26,12 +26,11 @@ from nostr_sdk import Keys
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
-from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.brainstorm_nsec import (
     get_last_published_pubkeys_by_pubkey_on_db,
     select_brainstorm_nsec_by_pubkey_on_db,
 )
-from app.repos.user_repo import get_ta_observees_for_observer
+from app.repos.scorecard_repo import get_ta_observees_for_observer
 
 TA_KIND = 30382
 RELAY_TIMEOUT_SECONDS = 120
@@ -162,10 +161,9 @@ async def audit_observer_relay(db: AsyncDBSession, observer: str) -> RelayAudit:
     nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, observer)
     signer = Keys.parse(secret_key=nsec_row.nsec).public_key().to_hex()
     published = set(await get_last_published_pubkeys_by_pubkey_on_db(db, observer))
-    async with neo4j_driver.session() as neo:
-        expected = await get_ta_observees_for_observer(
-            neo, observer, settings.cutoff_of_valid_graperank_scores
-        )
+    expected = await get_ta_observees_for_observer(
+        observer, settings.cutoff_of_valid_graperank_scores
+    )
 
     try:
         view = await asyncio.wait_for(

@@ -899,7 +899,7 @@ def test_the_overview_says_whether_the_key_is_compromised(monkeypatch):
             reported_by=0,
         )
 
-    monkeypatch.setattr(user_service, "_neo4j_overview", _neo)
+    monkeypatch.setattr(user_service, "_subject_overview", _neo)
     monkeypatch.setattr(
         user_service, "compromised_authors", AsyncMock(return_value=frozenset({HEX}))
     )
