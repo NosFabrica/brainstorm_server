@@ -105,8 +105,9 @@ upstream, and after the first streamed chunk), and is red against the stub.
 
 Mutation checks on the implementation (`/tmp/claude-0/s/929944404090/scratchpad/mutation.log`): with the
 validator's key check removed, U2 goes red; with `repr=False` removed, U2c goes red; with the stream's `finally` no
-longer freeing the slot, U8b (four cases), S4, U5b's models case and U9 go red. Each was restored, and the suite is
-61 passed.
+longer freeing the slot, U8b (four cases), S4, U5b's models case and U9 go red; with the log line no
+longer naming the model, U9 goes red (it checks that one line carries the model, the status and the duration). Each
+was restored, and the suite is 61 passed.
 
 ## Error paths per external dependency
 

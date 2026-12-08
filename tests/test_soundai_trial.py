@@ -572,13 +572,16 @@ def test_logs_carry_outcome_but_no_key_text_or_user(trial, monkeypatch):  # U9
     trial.reply = lambda r: httpx.Response(500, content=b"boom")
     post(client, chat_body())
 
-    logged = " ".join(str(c) for c in logger.mock_calls)
-    assert (
-        "brainstorm-observer" in logged
-        and "status=200" in logged
-        and "status=500" in logged
-    )
-    assert "seconds=" in logged
+    lines = [str(c) for c in logger.mock_calls]
+    for status in ("status=200", "status=500"):
+        assert [
+            line
+            for line in lines
+            if "model=brainstorm-observer" in line
+            and status in line
+            and "seconds=" in line
+        ], f"no one line carries the model, {status} and the duration"
+    logged = " ".join(lines)
     for secret in (KEY, SECRET_TEXT, USER):
         assert secret not in logged
 
