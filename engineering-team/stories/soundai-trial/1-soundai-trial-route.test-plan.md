@@ -33,22 +33,22 @@ All fast-suite, in one new file, `tests/test_soundai_trial.py`; no backend and n
 | AC1 off: real app has no trial path | U1 | `test_off_by_default_the_app_serves_no_trial_route` (`routes_of(app.api.app)` has no path under `/admin/soundaiTrial`, nor has `app.api.app.openapi()["paths"]`; GET on it is 404) |
 | AC1 off: include does nothing (and on, mounts both) | U1b | `test_include_mounts_nothing_when_off_and_both_routes_when_on` |
 | AC1 off: no setting required | U1c | `test_settings_load_without_soundai_values_when_off` |
-| AC2 on without key, or whitespace key | U2 | `test_on_needs_a_key[missing, whitespace]` (message names `SOUNDAI_OBSERVER_KEY`, not the value) |
-| AC2 on with a non-https URL | U2b | `test_on_needs_an_https_base_url[http, no scheme]` |
+| AC2 on without key, or whitespace key | U2 | `test_on_needs_a_key[missing, whitespace, not ASCII]` (message names `SOUNDAI_OBSERVER_KEY`, not the value) |
+| AC2 on with a non-https URL | U2b | `test_on_needs_an_https_base_url[http, no scheme, no host]` |
 | AC2 key not in repr | U2c | `test_key_is_not_in_the_settings_repr` |
 | AC3 no or bad token | U3 | `test_no_or_bad_token_is_refused_before_anything_is_sent[no header, Bearer garbage]` (real `verify_token`: 401; upstream record empty) |
 | AC3 non-admin | U3b | `test_signed_in_non_admin_gets_403` (both routes; upstream record empty) |
 | AC3 admin routes off | U3c | `test_admin_disabled_gets_403_even_for_a_whitelisted_admin` (upstream record empty) |
 | AC4 models pass through | U4 | `test_models_passes_status_body_and_content_type_through` (200 body; and a 401 from upstream returned as 401 with its body); upstream saw `GET <base>/models` with the key |
-| AC5 each rule | U5 | `test_invalid_chat_body_is_a_422_and_nothing_is_sent[…]` (not JSON; a JSON list; model not allowed; `user` missing, 63 chars, non-hex; `max_tokens` missing, 0, 32001, `"100"`, `1.5`; `messages` missing, empty, not a list; an extra field `reasoning_effort`), each 422 with a detail naming the rule and an empty upstream record |
+| AC5 each rule | U5 | `test_invalid_chat_body_is_a_422_and_nothing_is_sent[…]` (not JSON; a JSON list; model not allowed; `user` missing, 63 chars, non-hex; `max_tokens` missing, 0, 32001, `"100"`, `1.5`; `messages` missing, empty, not a list; an extra field `reasoning_effort`; a repeated field), each 422 with a detail naming the rule and an empty upstream record |
 | AC5 boundaries accepted | U5b | `test_max_tokens_boundaries_accepted[1, 32000]` and `test_models_setting_is_comma_separated` (`"a, b"` allows both) |
 | AC6 forwarded byte for byte, with the server's key only | U6 | `test_valid_call_is_forwarded_as_sent_with_the_servers_key` (upstream body bytes equal the sent bytes, including key order and spacing; `Authorization` is `Bearer <key>`; `Content-Type` JSON) |
 | AC6 non-streamed answer | U6b | `test_non_streamed_answer_passes_through` (status, body, `Content-Type`) |
 | AC6 streamed, not buffered | U6c | `test_stream_is_passed_through_chunk_by_chunk` (`forward_chat`: the first chunk is yielded while the upstream has been asked for only one chunk; the chunks arrive in order and unchanged; `Content-Type: text/event-stream`) |
-| AC7 upstream error passes through | U7 | `test_upstream_error_passes_through[400, 403, 429, 500]` (status, body, `Content-Type`) |
-| AC7 unreachable → 502 | U7b | `test_unreachable_soundai_is_a_502[ConnectError, ConnectTimeout, ReadTimeout before headers, error body stalls]` (the last: a `ReadError` while a non-2xx body is read) and `test_unreachable_models_is_a_502` (`X-Reason: soundai-unreachable`; body carries no exception text) |
+| AC7 upstream error passes through | U7 | `test_upstream_error_passes_through[400, 403, 429, 500]` (status, body, `Content-Type`) and `test_soundais_retry_after_passes_through` |
+| AC7 unreachable → 502 | U7b | `test_unreachable_soundai_is_a_502[ConnectError, ConnectTimeout, ReadTimeout before headers, error body stalls]` (the last: a `ReadError` while a non-2xx body is read) and `test_unreachable_models_is_a_502` (`X-Reason: soundai-unreachable`; body carries no exception text); `test_an_undecodable_answer_is_a_502` and `test_an_undecodable_stream_is_logged_as_dropped` |
 | AC8 busy → 429 | U8 | `test_second_call_while_one_runs_gets_429` (slot taken; 429, `Retry-After: 30`, upstream record holds only the first call) |
-| AC8 held, then freed on every ending | U8b | `test_slot_is_freed_when_the_call_ends[streamed to the end, non-streamed, upstream error, unreachable, upstream drops mid-stream]` and `test_slot_is_freed_when_the_caller_closes_the_stream_early` (the slot is held while the call runs, seen from the upstream or after the first chunk, and free once it ends) |
+| AC8 held, then freed on every ending | U8b | `test_slot_is_freed_when_the_call_ends[streamed to the end, non-streamed, upstream error, unreachable, upstream drops mid-stream]` (the slot is held while the call runs, seen from the upstream, and free once it ends) and `test_slot_is_freed_when_the_caller_disconnects_mid_stream[2.3, 2.4]` (driven through the response's own ASGI call with a real `http.disconnect`, or a send raising `OSError`: the slot is free and SoundAI's stream closed before any GC) |
 | AC8 leaked slot reused | U8c | `test_slot_older_than_15_minutes_is_taken_as_leaked` (monotonic clock patched: 899 s → 429, 901 s → accepted) |
 | AC8 models not limited | U8d | `test_models_is_not_limited_by_the_slot` |
 | AC9 log hygiene | U9 | `test_logs_carry_outcome_but_no_key_text_or_user` (one success and one upstream error: a line with model, status and duration; no line contains the key, a message's text or the `user` value) |
@@ -109,12 +109,22 @@ longer freeing the slot, U8b (four cases), S4, U5b's models case and U9 go red; 
 longer naming the model, U9 goes red (it checks that one line carries the model, the status and the duration). Each
 was restored, and the suite is 61 passed.
 
+### At review
+
+The review found that a caller leaving mid-stream could leave the slot held (Starlette never closes a response's
+body iterator; the earlier early-close test called `aclose()` itself, which Starlette never does). That test was
+replaced by the ASGI-driven disconnect test, and handles were added for the review's notes 1, 2, 4 and 5. All eight
+new cases were run against the code before the fix and failed (`/tmp/claude-0/s/929944404090/scratchpad/review-fix-red.log`:
+8 failed, 60 passed); the two disconnect cases fail on "the slot is still held after the caller left". After the
+fix: 68 passed, and the reviewer's full-stack probes (request logger, CORS, GZip) free the slot and close upstream
+at once in every run.
+
 ## Error paths per external dependency
 
 | Dependency | Path | Handle |
 |---|---|---|
-| SoundAI (HTTP) | connect fails / times out; no headers in time; non-2xx; stalls or drops while a non-2xx body is read; drops mid-stream | U7b, U7, U8b |
-| The caller | leaves mid-stream; leaves before the first chunk (slot leak) | U8b, U8c |
+| SoundAI (HTTP) | connect fails / times out; no headers in time; non-2xx; stalls or drops while a non-2xx body is read; drops mid-stream; a body that won't decode | U7b, U7, U8b |
+| The caller | leaves mid-stream (ASGI 2.3 and 2.4); the leak backstop | U8b, U8c |
 | Postgres (via `verify_token`'s session version) | not exercised: the dependency is the existing one, unchanged, and is overridden here; its own failures are covered where it is tested | not covered, by design |
 | Redis | not used by this route (the slot is in-process) | n/a |
 

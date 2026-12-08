@@ -48,6 +48,10 @@ def chat_body(**changes: Any) -> dict[str, Any]:
 
 
 _DROP = object()
+_REPEATED_MODEL = (
+    '{"model": "gpt-5", "messages": [{"role": "user", "content": "hi"}], '
+    f'"user": "{USER}", "max_tokens": 5, "model": "brainstorm-observer"}}'
+)
 
 
 class Upstream:
@@ -75,16 +79,22 @@ class Chunks(httpx.AsyncByteStream):
     """A streamed body that records how far it has been read; `fail_after`
     raises a transport error after that many chunks."""
 
-    def __init__(self, chunks: list[bytes], fail_after: int | None = None) -> None:
+    def __init__(
+        self,
+        chunks: list[bytes],
+        fail_after: int | None = None,
+        error: Exception | None = None,
+    ) -> None:
         self.chunks = chunks
         self.fail_after = fail_after
+        self.error = error or httpx.ReadError("dropped")
         self.pulled = 0
         self.closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for i, chunk in enumerate(self.chunks):
             if self.fail_after is not None and i == self.fail_after:
-                raise httpx.ReadError("dropped")
+                raise self.error
             self.pulled += 1
             yield chunk
 
@@ -183,7 +193,9 @@ def test_settings_load_without_soundai_values_when_off():  # U1c (sentinel)
 # --- AC2: on needs a key and an https URL -------------------------------------------
 
 
-@pytest.mark.parametrize("key", ["", "   "], ids=["missing", "whitespace"])
+@pytest.mark.parametrize(
+    "key", ["", "   ", "sk-clé"], ids=["missing", "whitespace", "not ASCII"]
+)
 def test_on_needs_a_key(key):  # U2
     with pytest.raises(ValidationError) as refused:
         Settings(soundai_trial_enabled=True, soundai_observer_key=key)
@@ -192,8 +204,8 @@ def test_on_needs_a_key(key):  # U2
 
 @pytest.mark.parametrize(
     "url",
-    ["http://soundai.test.example/v1", "soundai.test.example/v1"],
-    ids=["http", "no scheme"],
+    ["http://soundai.test.example/v1", "soundai.test.example/v1", "https:///v1"],
+    ids=["http", "no scheme", "no host"],
 )
 def test_on_needs_an_https_base_url(url):  # U2b
     with pytest.raises(ValidationError) as refused:
@@ -289,6 +301,8 @@ def test_models_passes_status_body_and_content_type_through(trial):  # U4
         (chat_body(messages=[]), "messages"),
         (chat_body(messages="hi"), "messages"),
         (chat_body(reasoning_effort="high"), "reasoning_effort"),
+        # checked on the last "model", forwarded with both: refused instead
+        (_REPEATED_MODEL, "repeat"),
     ],
 )
 def test_invalid_chat_body_is_a_422_and_nothing_is_sent(trial, body, rule):  # U5
@@ -403,6 +417,49 @@ def test_upstream_error_passes_through(trial, status):  # U7
     assert answer.headers["content-type"] == "application/json"
 
 
+def test_soundais_retry_after_passes_through(trial):  # U7
+    trial.reply = lambda r: httpx.Response(
+        429, headers={"retry-after": "7"}, content=b'{"error":"busy"}'
+    )
+    answer = post(TestClient(mounted_app()), chat_body())
+    assert answer.status_code == 429
+    assert answer.headers["retry-after"] == "7"
+
+
+def _corrupt(status: int) -> Any:
+    return lambda r: httpx.Response(
+        status,
+        headers={"content-encoding": "gzip", "content-type": "application/json"},
+        content=b"this is not gzip",
+    )
+
+
+def test_an_undecodable_answer_is_a_502(trial):  # U7b
+    trial.reply = _corrupt(200)
+    client = TestClient(mounted_app())
+    assert client.get(MODELS).status_code == 502
+    trial.reply = _corrupt(500)
+    answer = post(client, chat_body())
+    assert answer.status_code == 502
+    assert answer.headers["x-reason"] == "soundai-unreachable"
+
+
+def test_an_undecodable_stream_is_logged_as_dropped(trial, monkeypatch):  # U7b
+    from app.routers.soundai_trial import router as trial_router
+
+    logger = MagicMock()
+    monkeypatch.setattr(trial_router, "logger", logger)
+    undecodable = httpx.DecodingError("incorrect header check")
+    trial.reply = lambda r: httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=Chunks([b"a", b"b"], fail_after=1, error=undecodable),
+    )
+    post(TestClient(mounted_app()), chat_body(stream=True))
+    assert "dropped by SoundAI" in str(logger.mock_calls)
+    assert trial_router.slot.take() is not None
+
+
 def _error_body_stalls(request: httpx.Request) -> httpx.Response:
     return httpx.Response(
         500,
@@ -500,25 +557,65 @@ def test_slot_is_freed_when_the_call_ends(trial, name, reply):  # U8b
     assert trial_router.slot.take() is not None, f"{name}: the slot was not freed"
 
 
-def test_slot_is_freed_when_the_caller_closes_the_stream_early(trial):  # U8b
+class Endless(httpx.AsyncByteStream):
+    """A stream SoundAI never finishes; records whether it was closed."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0)
+            yield b"data: tok\n\n"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("spec", ["2.3", "2.4"])
+def test_slot_is_freed_when_the_caller_disconnects_mid_stream(trial, spec):  # U8b
+    """Driven through the response's own ASGI call, as Starlette serves it:
+    it never closes the body iterator itself. ASGI 2.3 reports the disconnect
+    on `receive` while a send is in flight (a slow socket); 2.4 by `send`
+    raising OSError."""
+    from starlette.requests import ClientDisconnect
+
     from app.routers.soundai_trial import router as trial_router
 
-    stream = Chunks([b"a", b"b", b"c"])
+    stream = Endless()
     trial.reply = lambda r: httpx.Response(
         200, headers={"content-type": "text/event-stream"}, stream=stream
     )
 
-    async def run() -> None:
+    async def run() -> tuple[bool, bool]:
+        gone = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] != "http.response.body":
+                return
+            if spec == "2.4":
+                raise OSError("connection reset by peer")
+            gone.set()
+            await asyncio.sleep(10)  # cancelled by the disconnect
+
         answer = await trial_router.forward_chat(
             json.dumps(chat_body(stream=True)).encode(), "brainstorm-observer"
         )
-        body = answer.body_iterator
-        await body.__anext__()
-        assert trial_router.slot.take() is None, "the slot was not held mid-stream"
-        await body.aclose()
+        scope = {"type": "http", "asgi": {"spec_version": spec}, "headers": []}
+        try:
+            await answer(scope, receive, send)
+        except ClientDisconnect:
+            pass
+        # Checked before asyncio.run's shutdown closes leftover generators.
+        return trial_router.slot.take() is not None, stream.closed
 
-    asyncio.run(run())
-    assert trial_router.slot.take() is not None
+    freed, closed = asyncio.run(run())
+    assert freed, "the slot is still held after the caller left"
+    assert closed, "SoundAI's stream is still open after the caller left"
 
 
 def test_slot_older_than_15_minutes_is_taken_as_leaked(trial, monkeypatch):  # U8c

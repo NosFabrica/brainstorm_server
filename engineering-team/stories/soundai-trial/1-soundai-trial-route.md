@@ -1,6 +1,6 @@
 # Story 1: A switched-off trial route to SoundAI's model, for staging
 
-**Status:** In progress (Gate A approved 2026-12-08)
+**Status:** Awaiting Gate B (Gate A approved 2026-12-08; J1, J2, J3 approved; review PASS, its should-fix done)
 **Created:** 2026-12-08
 **Type:** Feature
 **Source spec:** the operator's request in the session that benchmarked the Observer's writer: "add an easy to
@@ -44,7 +44,8 @@ benchmark run from anywhere can measure it without the SoundAI key leaving the s
 - [ ] **AC5 — SoundAI's rules are checked here first.** A chat body is refused with 422, nothing sent upstream, and a
       detail naming the rule, when it is not a JSON object; when `model` is not one of `SOUNDAI_TRIAL_MODELS`
       (default `brainstorm-observer`); when `user` is not 64 lowercase hex characters; when `max_tokens` is missing,
-      not an integer, below 1 or above 32,000; when `messages` is not a non-empty list; or when it carries a field
+      not an integer, below 1 or above 32,000; when `messages` is not a non-empty list; when a field appears twice
+      (added at review: it would be checked on its last value and forwarded with both); or when it carries a field
       other than `model`, `messages`, `user`, `max_tokens`, `stream`, `stream_options`, `temperature`, `top_p`,
       `stop`.
 - [ ] **AC6 — a valid call is forwarded as sent.** The body goes to `<SOUNDAI_BASE_URL>/chat/completions` byte for
@@ -52,8 +53,8 @@ benchmark run from anywhere can measure it without the SoundAI key leaving the s
       own `Authorization` and other headers are not forwarded. A 2xx answer is returned with SoundAI's status and
       `Content-Type`; a streamed (`text/event-stream`) answer is passed through as it arrives, not buffered.
 - [ ] **AC7 — SoundAI's errors pass through; an unreachable SoundAI is a 502.** A non-2xx answer from SoundAI is
-      returned with its status, body and `Content-Type`. If SoundAI can't be reached, or doesn't start answering in
-      time, the route answers 502 with `X-Reason: soundai-unreachable` and no detail from the exception.
+      returned with its status, body, `Content-Type` and `Retry-After` (added at review). If SoundAI can't be
+      reached, doesn't start answering in time, or sends a body that won't decode, the route answers 502 with `X-Reason: soundai-unreachable` and no detail from the exception.
 - [ ] **AC8 — one chat call at a time.** While a chat call is in flight in this process, another one is answered 429
       with `Retry-After: 30`, and nothing is sent upstream. The slot is freed when the call ends: answered, refused
       by SoundAI, failed, or the caller gone. A slot not freed within 15 minutes is taken as leaked and reused.
@@ -73,12 +74,14 @@ benchmark run from anywhere can measure it without the SoundAI key leaving the s
   `model_validator` that checks the key and the https URL only when the flag is on (the MCP's pattern). Answers are
   the upstream's own shapes, unwrapped: the admin surface's raw-shape exception (`routers/CLAUDE.md`).
 - **Streaming and the slot.** `client.send(request, stream=True)`: a non-2xx answer is read whole and returned; a
-  2xx answer is a `StreamingResponse` over `aiter_bytes()` (decoded: httpx asks for gzip, and only `Content-Type` is
-  passed on) whose generator frees the slot and closes the upstream
-  response in `finally`. Starlette's `GZipMiddleware` leaves `text/event-stream` uncompressed (checked in the locked
+  2xx answer is a `StreamingResponse` over `aiter_bytes()` (decoded: httpx asks for gzip, and only `Content-Type`
+  and `Retry-After` are passed on) whose generator frees the slot and closes the upstream response in `finally`.
+  Starlette never closes a response's body iterator, so a caller who leaves while a chunk is being sent would
+  leave the generator paused at `yield` (found at review: 10 of 20 fast disconnects through the real stack); the
+  route's `_Relayed` subclass closes it, shielded, when the response ends. Starlette's `GZipMiddleware` leaves `text/event-stream` uncompressed (checked in the locked
   Starlette 1.10.0), so chunks reach the caller as they arrive. Timeouts: 10 s to connect, 600 s between bytes. The
-  slot is a timestamp with a holder token, not a lock: a generator that never ran (the caller left before the first
-  chunk) can't run its `finally`, so a slot older than 15 minutes is taken as leaked, and the late cleanup of a
+  slot is a timestamp with a holder token, not a lock: should some ending still skip the cleanup, a slot older than
+  15 minutes is taken as leaked (the backstop), and the late cleanup of a
   leaked holder can't free its successor's slot. Per process; staging runs one replica.
 - **Deliberately not done: closing the client at shutdown.** The patterns cited close their clients from the
   lifespan (`app/api.py`, `search_relay.aclose()`, `flash.aclose()`). This client is not, so that `app/api.py` is not
@@ -129,7 +132,8 @@ ADR is owed and the story escalates. Each trigger:
 - SoundAI answering 200 with a body that isn't an event stream (`stream: false`): passed through as is.
 - SoundAI dropping the connection mid-stream: the caller's stream ends; the slot is freed.
 - A refused call (422, 401/403) never takes the slot, so a burst of bad calls can't block a good one.
-- The flag on with the key set only to whitespace: refused like a missing key.
+- The flag on with the key set only to whitespace: refused like a missing key. Added at review: a key that isn't
+  ASCII (it goes in a header) and an `https://` URL with no host are refused too.
 
 ## Gate A
 
@@ -137,6 +141,16 @@ ADR is owed and the story escalates. Each trigger:
 Gate-command deviation as for the dictionary and MCP stories: `poe check_all` with integration tests deselected
 (no local Neo4j/Postgres/Redis/strfry here); this story adds no integration test. Baseline: green, 2,931 passed,
 281 deselected.
+
+## Gates
+
+- **J1 (design):** kicked back once (the cross-repo-value and response-header triggers not read; `app/api.py` missing
+  from the blast radius), then APPROVE.
+- **J2 (test plan):** kicked back twice (red-first evidence absent; then overstated: the route handles errored at
+  setup), then APPROVE on the names-only stub run (59 failed, 2 sentinels passed).
+- **J3 (readiness):** APPROVE; gate re-run by the judge, 2,992 passed; the flag-off route table identical to before.
+- **Review:** `engineering-team/reviews/soundai-trial/1-soundai-trial-route.md`, PASS with one should-fix (the
+  caller-disconnect leak), fixed with notes 1, 2, 4 and 5; see its Response section.
 
 ## Ops, outside this story
 

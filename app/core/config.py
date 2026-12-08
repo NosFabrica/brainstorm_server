@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -292,8 +294,12 @@ class Settings(BaseSettings):
             return self
         if not self.soundai_observer_key.strip():
             raise ValueError("SOUNDAI_TRIAL_ENABLED needs SOUNDAI_OBSERVER_KEY")
-        if not self.soundai_base_url.startswith("https://"):
-            raise ValueError("SOUNDAI_BASE_URL must start with https://")
+        if not self.soundai_observer_key.isascii():
+            # It goes in a header: a request that can't be built is a 500.
+            raise ValueError("SOUNDAI_OBSERVER_KEY must be ASCII")
+        base = urlsplit(self.soundai_base_url)
+        if base.scheme != "https" or not base.hostname:
+            raise ValueError("SOUNDAI_BASE_URL must be an https:// URL with a host")
         return self
 
     @model_validator(mode="after")

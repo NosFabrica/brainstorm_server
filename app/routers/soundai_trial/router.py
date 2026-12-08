@@ -12,9 +12,11 @@ import re
 import time
 from collections.abc import AsyncIterator, Mapping
 
+import anyio
 import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.loggr import loggr
@@ -41,7 +43,8 @@ ALLOWED_FIELDS = frozenset(
     }
 )
 _PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
-# A slot held this long is taken as leaked: its stream never ran its cleanup.
+# A slot held this long is taken as leaked: the backstop, should a call's
+# cleanup never run.
 SLOT_LEAK_SECONDS = 15 * 60
 RETRY_AFTER_SECONDS = "30"
 UNREACHABLE_REASON = "soundai-unreachable"
@@ -51,10 +54,10 @@ class Slot:
     """One chat call at a time in this process, matching a staging key's one
     call at a time (more would wait in SoundAI's queue and blur the timings).
 
-    A timestamp, not a lock: a caller who leaves between the headers and the
-    first chunk leaves a generator that never runs its `finally`, and a lock
-    would stay taken until a restart. Each holder gets a token, so a leaked
-    holder that cleans up late can't free its successor's slot."""
+    A timestamp, not a lock: `_Relayed` closes the stream when the caller
+    leaves, but a lock that some unforeseen ending failed to free would stay
+    taken until a restart. Each holder gets a token, so a leaked holder that
+    cleans up late can't free its successor's slot."""
 
     def __init__(self) -> None:
         self._holder: object | None = None
@@ -80,11 +83,26 @@ def allowed_models() -> set[str]:
     return {m.strip() for m in settings.soundai_trial_models.split(",") if m.strip()}
 
 
+class _RepeatedField(ValueError):
+    pass
+
+
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise _RepeatedField
+    return dict(pairs)
+
+
 def refusal(raw: bytes) -> str | None:
     """Why SoundAI would refuse this chat body, checked before anything is
     sent; None when it may go. The reasons name the rule, never a value."""
     try:
-        body = json.loads(raw)
+        # A repeated field would be checked on its last value but forwarded
+        # with both, and SoundAI might read the first.
+        body = json.loads(raw, object_pairs_hook=_no_repeats)
+    except _RepeatedField:
+        return "the body must not repeat a field"
     except ValueError:
         return "the body must be JSON"
     if not isinstance(body, dict):
@@ -112,14 +130,33 @@ def refusal(raw: bytes) -> str | None:
     return None
 
 
+def _passed_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """The headers of SoundAI's answer that are passed on: Content-Type, and
+    Retry-After on its own 429s and 503s."""
+    kept = {"Content-Type": headers.get("content-type")}
+    kept["Retry-After"] = headers.get("retry-after")
+    return {name: value for name, value in kept.items() if value}
+
+
 def _passed(status_code: int, body: bytes, headers: Mapping[str, str]) -> Response:
-    """SoundAI's answer as it came: status, body and Content-Type."""
-    content_type = headers.get("content-type")
+    """SoundAI's answer as it came: status, body, Content-Type, Retry-After."""
     return Response(
-        content=body,
-        status_code=status_code,
-        headers={"Content-Type": content_type} if content_type else None,
+        content=body, status_code=status_code, headers=_passed_headers(headers)
     )
+
+
+class _Relayed(StreamingResponse):
+    """A StreamingResponse that closes its body when the response ends, the
+    caller's leaving included. Starlette's never closes it: a caller who
+    leaves while a chunk is being sent leaves `relay()` paused at `yield`,
+    with the slot held and SoundAI's connection open."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()  # type: ignore[attr-defined]
 
 
 def _unreachable() -> Response:
@@ -143,7 +180,7 @@ async def models() -> Response:
         answer = await soundai.get_client().get(
             soundai.url("/models"), headers=soundai.auth_headers()
         )
-    except httpx.TransportError:
+    except httpx.RequestError:  # transport failures, and a body that won't decode
         return _unreachable()
     return _passed(answer.status_code, answer.content, answer.headers)
 
@@ -163,6 +200,15 @@ async def chat_completions(request: Request) -> Response:
 async def forward_chat(raw: bytes, model: str) -> Response:
     """Send a checked body to SoundAI as it is, and pass the answer back as it
     arrives. Takes the slot for the whole call, the stream included."""
+    client = soundai.get_client()
+    # Built before the slot is taken, so a request that can't be built leaves
+    # it free.
+    outgoing = client.build_request(
+        "POST",
+        soundai.url("/chat/completions"),
+        content=raw,
+        headers={**soundai.auth_headers(), "Content-Type": "application/json"},
+    )
     token = slot.take()
     if token is None:
         return JSONResponse(
@@ -171,16 +217,9 @@ async def forward_chat(raw: bytes, model: str) -> Response:
             headers={"Retry-After": RETRY_AFTER_SECONDS},
         )
     started = time.monotonic()
-    client = soundai.get_client()
-    outgoing = client.build_request(
-        "POST",
-        soundai.url("/chat/completions"),
-        content=raw,
-        headers={**soundai.auth_headers(), "Content-Type": "application/json"},
-    )
     try:
         upstream = await client.send(outgoing, stream=True)
-    except httpx.TransportError:
+    except httpx.RequestError:
         slot.free(token)
         _log("unreachable", model, None, started)
         return _unreachable()
@@ -191,7 +230,7 @@ async def forward_chat(raw: bytes, model: str) -> Response:
     if not upstream.is_success:
         try:
             body = await upstream.aread()
-        except httpx.TransportError:
+        except httpx.RequestError:
             _log("unreachable", model, upstream.status_code, started)
             return _unreachable()
         finally:
@@ -208,7 +247,7 @@ async def forward_chat(raw: bytes, model: str) -> Response:
             async for chunk in upstream.aiter_bytes():
                 yield chunk
             outcome = "answered"
-        except httpx.TransportError:
+        except httpx.RequestError:
             # The caller's stream just ends: an answer without its last frame
             # (`[DONE]`, `finish_reason`) reads as cut off, which it is.
             outcome = "dropped by SoundAI"
@@ -217,9 +256,8 @@ async def forward_chat(raw: bytes, model: str) -> Response:
             _log(outcome, model, upstream.status_code, started)
             await upstream.aclose()
 
-    content_type = upstream.headers.get("content-type")
-    return StreamingResponse(
+    return _Relayed(
         relay(),
         status_code=upstream.status_code,
-        headers={"Content-Type": content_type} if content_type else None,
+        headers=_passed_headers(upstream.headers),
     )
