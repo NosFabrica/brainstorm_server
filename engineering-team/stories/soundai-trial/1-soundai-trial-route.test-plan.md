@@ -48,7 +48,7 @@ All fast-suite, in one new file, `tests/test_soundai_trial.py`; no backend and n
 | AC7 upstream error passes through | U7 | `test_upstream_error_passes_through[400, 403, 429, 500]` (status, body, `Content-Type`) and `test_soundais_retry_after_passes_through` |
 | AC7 unreachable → 502 | U7b | `test_unreachable_soundai_is_a_502[ConnectError, ConnectTimeout, ReadTimeout before headers, error body stalls]` (the last: a `ReadError` while a non-2xx body is read) and `test_unreachable_models_is_a_502` (`X-Reason: soundai-unreachable`; body carries no exception text); `test_an_undecodable_answer_is_a_502` and `test_an_undecodable_stream_is_logged_as_dropped` |
 | AC8 busy → 429 | U8 | `test_second_call_while_one_runs_gets_429` (slot taken; 429, `Retry-After: 30`, upstream record holds only the first call) |
-| AC8 held, then freed on every ending | U8b | `test_slot_is_freed_when_the_call_ends[streamed to the end, non-streamed, upstream error, unreachable, upstream drops mid-stream]` (the slot is held while the call runs, seen from the upstream, and free once it ends) and `test_slot_is_freed_when_the_caller_disconnects_mid_stream[2.3, 2.4]` (driven through the response's own ASGI call with a real `http.disconnect`, or a send raising `OSError`: the slot is free and SoundAI's stream closed before any GC) |
+| AC8 held, then freed on every ending | U8b | `test_slot_is_freed_when_the_call_ends[streamed to the end, non-streamed, upstream error, unreachable, upstream drops mid-stream]` (the slot is held while the call runs, seen from the upstream, and free once it ends) and `test_slot_is_freed_when_the_caller_disconnects[2.3, 2.4 × mid-stream, before the first chunk]` (driven through the response's own ASGI call with a real `http.disconnect`, or a send raising `OSError`: the slot is held while chunks are sent, then free, SoundAI's stream closed before any GC, and the outcome logged as the caller leaving) and `test_an_unexpected_error_mid_stream_is_logged_as_failed` |
 | AC8 leaked slot reused | U8c | `test_slot_older_than_15_minutes_is_taken_as_leaked` (monotonic clock patched: 899 s → 429, 901 s → accepted) |
 | AC8 models not limited | U8d | `test_models_is_not_limited_by_the_slot` |
 | AC9 log hygiene | U9 | `test_logs_carry_outcome_but_no_key_text_or_user` (one success and one upstream error: a line with model, status and duration; no line contains the key, a message's text or the `user` value) |
@@ -118,6 +118,17 @@ new cases were run against the code before the fix and failed (`/tmp/claude-0/s/
 8 failed, 60 passed); the two disconnect cases fail on "the slot is still held after the caller left". After the
 fix: 68 passed, and the reviewer's full-stack probes (request logger, CORS, GZip) free the slot and close upstream
 at once in every run.
+
+### At the audit
+
+A bug-and-performance audit after review found that a caller already gone when SoundAI's headers arrive (a client
+that timed out on a long prompt) still leaked the slot: `relay()` never started, and closing a generator that never
+started doesn't run its `finally`. The cleanup is now an idempotent `end()` that `_Relayed` also calls. Added before
+the fix and red against it (`/tmp/claude-0/s/929944404090/scratchpad/audit/red.log`: 4 failed, 68 passed): the
+disconnect test's "before the first chunk" cases (ASGI 2.3 and 2.4; the 2.3 one first passed only because the test's
+send never yielded, now it does, as a real server's does), the slot checked as held while chunks are sent, a body
+nested past the recursion limit (422, not 500), and an unexpected mid-stream error logged as "failed", not as the
+caller leaving. After the fix: 72 passed. The body is also parsed once per call now (`checked`), not twice.
 
 ## Error paths per external dependency
 

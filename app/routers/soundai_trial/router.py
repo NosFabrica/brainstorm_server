@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from typing import Any
 
 import anyio
 import httpx
@@ -94,17 +95,28 @@ def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return dict(pairs)
 
 
-def refusal(raw: bytes) -> str | None:
-    """Why SoundAI would refuse this chat body, checked before anything is
-    sent; None when it may go. The reasons name the rule, never a value."""
+def checked(raw: bytes) -> tuple[dict[str, Any], None] | tuple[None, str]:
+    """The chat body parsed, or why SoundAI would refuse it: checked before
+    anything is sent, and parsed once. The reasons name the rule, never a
+    value."""
     try:
         # A repeated field would be checked on its last value but forwarded
         # with both, and SoundAI might read the first.
         body = json.loads(raw, object_pairs_hook=_no_repeats)
     except _RepeatedField:
-        return "the body must not repeat a field"
-    except ValueError:
-        return "the body must be JSON"
+        return None, "the body must not repeat a field"
+    except (ValueError, RecursionError):  # nested past the recursion limit
+        return None, "the body must be JSON"
+    why = _breaks_a_rule(body)
+    return (None, why) if why is not None else (body, None)
+
+
+def refusal(raw: bytes) -> str | None:
+    """Why SoundAI would refuse this chat body; None when it may go."""
+    return checked(raw)[1]
+
+
+def _breaks_a_rule(body: Any) -> str | None:
     if not isinstance(body, dict):
         return "the body must be a JSON object"
     extra = sorted(set(body) - ALLOWED_FIELDS)
@@ -146,10 +158,22 @@ def _passed(status_code: int, body: bytes, headers: Mapping[str, str]) -> Respon
 
 
 class _Relayed(StreamingResponse):
-    """A StreamingResponse that closes its body when the response ends, the
-    caller's leaving included. Starlette's never closes it: a caller who
-    leaves while a chunk is being sent leaves `relay()` paused at `yield`,
-    with the slot held and SoundAI's connection open."""
+    """A StreamingResponse that ends the call whenever the response ends, the
+    caller's leaving included. Starlette never closes the body iterator, and
+    closing one that never started (the caller was gone before the first
+    chunk) doesn't run its `finally`: so `on_end`, which is idempotent, is
+    called here as well as from the body's own `finally`."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        *,
+        on_end: Callable[[str], Awaitable[None]],
+        status_code: int,
+        headers: Mapping[str, str],
+    ) -> None:
+        super().__init__(content, status_code=status_code, headers=headers)
+        self._on_end = on_end
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -157,6 +181,7 @@ class _Relayed(StreamingResponse):
         finally:
             with anyio.CancelScope(shield=True):
                 await self.body_iterator.aclose()  # type: ignore[attr-defined]
+                await self._on_end("left by the caller")
 
 
 def _unreachable() -> Response:
@@ -191,10 +216,10 @@ async def models() -> Response:
 )
 async def chat_completions(request: Request) -> Response:
     raw = await request.body()
-    why = refusal(raw)
-    if why is not None:
+    body, why = checked(raw)
+    if body is None:
         return JSONResponse(status_code=422, content={"detail": why})
-    return await forward_chat(raw, json.loads(raw)["model"])
+    return await forward_chat(raw, body["model"])
 
 
 async def forward_chat(raw: bytes, model: str) -> Response:
@@ -239,8 +264,22 @@ async def forward_chat(raw: bytes, model: str) -> Response:
         _log("refused by SoundAI", model, upstream.status_code, started)
         return _passed(upstream.status_code, body, upstream.headers)
 
+    ended = False
+
+    async def end(outcome: str) -> None:
+        """Free the slot, log and close SoundAI's answer: once, whichever of
+        the body's `finally` and `_Relayed` gets here first."""
+        nonlocal ended
+        if ended:
+            return
+        ended = True
+        slot.free(token)
+        _log(outcome, model, upstream.status_code, started)
+        with anyio.CancelScope(shield=True):  # a cancelled caller still closes it
+            await upstream.aclose()
+
     async def relay() -> AsyncIterator[bytes]:
-        outcome = "left by the caller"
+        outcome = "cut short"
         try:
             # Decoded: httpx asks for gzip, and only Content-Type is passed on,
             # so raw bytes could reach the caller compressed and unlabelled.
@@ -251,13 +290,18 @@ async def forward_chat(raw: bytes, model: str) -> Response:
             # The caller's stream just ends: an answer without its last frame
             # (`[DONE]`, `finish_reason`) reads as cut off, which it is.
             outcome = "dropped by SoundAI"
+        except Exception:
+            outcome = "failed"
+            raise
+        except BaseException:  # GeneratorExit, cancellation: the caller left
+            outcome = "left by the caller"
+            raise
         finally:
-            slot.free(token)
-            _log(outcome, model, upstream.status_code, started)
-            await upstream.aclose()
+            await end(outcome)
 
     return _Relayed(
         relay(),
+        on_end=end,
         status_code=upstream.status_code,
         headers=_passed_headers(upstream.headers),
     )

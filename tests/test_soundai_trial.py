@@ -284,6 +284,7 @@ def test_models_passes_status_body_and_content_type_through(trial):  # U4
     "body, rule",
     [
         (b"{not json", "JSON"),
+        (b"[" * 100_000, "JSON"),  # nested past Python's recursion limit
         ([chat_body()], "JSON object"),
         (chat_body(model="gpt-5"), "model"),
         (chat_body(model=["brainstorm-observer"]), "model"),
@@ -572,33 +573,51 @@ class Endless(httpx.AsyncByteStream):
         self.closed = True
 
 
+@pytest.mark.parametrize("when", ["mid-stream", "before the first chunk"])
 @pytest.mark.parametrize("spec", ["2.3", "2.4"])
-def test_slot_is_freed_when_the_caller_disconnects_mid_stream(trial, spec):  # U8b
+def test_slot_is_freed_when_the_caller_disconnects(  # U8b
+    trial, monkeypatch, spec, when
+):
     """Driven through the response's own ASGI call, as Starlette serves it:
     it never closes the body iterator itself. ASGI 2.3 reports the disconnect
-    on `receive` while a send is in flight (a slow socket); 2.4 by `send`
-    raising OSError."""
+    on `receive`, 2.4 by `send` raising OSError. Mid-stream: the caller leaves
+    while a chunk is being sent (a slow socket). Before the first chunk: the
+    caller was already gone when SoundAI's headers came (a client that timed
+    out on a long prompt), so the body is never started."""
     from starlette.requests import ClientDisconnect
 
     from app.routers.soundai_trial import router as trial_router
 
+    logger = MagicMock()
+    monkeypatch.setattr(trial_router, "logger", logger)
     stream = Endless()
     trial.reply = lambda r: httpx.Response(
         200, headers={"content-type": "text/event-stream"}, stream=stream
     )
+    held_mid_stream: list[bool] = []
 
     async def run() -> tuple[bool, bool]:
         gone = asyncio.Event()
+        if when == "before the first chunk":
+            gone.set()
 
         async def receive() -> dict[str, Any]:
             await gone.wait()
             return {"type": "http.disconnect"}
 
         async def send(message: dict[str, Any]) -> None:
+            if spec == "2.4" and (
+                when == "before the first chunk"
+                or message["type"] == "http.response.body"
+            ):
+                raise OSError("connection reset by peer")
+            await asyncio.sleep(0)  # a real send yields to the loop
             if message["type"] != "http.response.body":
                 return
-            if spec == "2.4":
-                raise OSError("connection reset by peer")
+            probe = trial_router.slot.take()  # None while the call holds it
+            held_mid_stream.append(probe is None)
+            if probe is not None:
+                trial_router.slot.free(probe)
             gone.set()
             await asyncio.sleep(10)  # cancelled by the disconnect
 
@@ -614,8 +633,35 @@ def test_slot_is_freed_when_the_caller_disconnects_mid_stream(trial, spec):  # U
         return trial_router.slot.take() is not None, stream.closed
 
     freed, closed = asyncio.run(run())
+    assert all(held_mid_stream), "the slot was not held while chunks were sent"
     assert freed, "the slot is still held after the caller left"
     assert closed, "SoundAI's stream is still open after the caller left"
+    assert "left by the caller" in str(logger.mock_calls)
+
+
+def test_an_unexpected_error_mid_stream_is_logged_as_failed(trial, monkeypatch):
+    from app.routers.soundai_trial import router as trial_router
+
+    logger = MagicMock()
+    monkeypatch.setattr(trial_router, "logger", logger)
+    trial.reply = lambda r: httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=Chunks([b"a", b"b"], fail_after=1, error=RuntimeError("boom")),
+    )
+
+    async def run() -> None:
+        answer = await trial_router.forward_chat(
+            json.dumps(chat_body(stream=True)).encode(), "brainstorm-observer"
+        )
+        with pytest.raises(RuntimeError):
+            async for _ in answer.body_iterator:
+                pass
+
+    asyncio.run(run())
+    logged = str(logger.mock_calls)
+    assert "failed" in logged and "left by the caller" not in logged
+    assert trial_router.slot.take() is not None
 
 
 def test_slot_older_than_15_minutes_is_taken_as_leaked(trial, monkeypatch):  # U8c

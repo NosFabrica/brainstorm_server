@@ -14,6 +14,9 @@ Mounted only when `SOUNDAI_TRIAL_ENABLED`; never turned on in production.
 - **SoundAI unreachable** (connect, no headers in 600 s, a non-2xx body that stalls, a body that won't decode): 502 with `X-Reason: soundai-unreachable`. Its own errors pass through.
 - **Logs** carry the outcome, model, status and duration: never the key, a message or the `user` value.
 - The client (`client.py`) is not closed in the lifespan, so the trial touches nothing outside this package.
+- **No `app/services/` or `app/schemas/` module, on purpose**: the checks, the slot and the forwarding live in
+  `router.py`, against the routers guide's layering, so the trial is one package to delete. A pass-through has no
+  schema of its own (it answers SoundAI's shapes).
 
 ## Removing the trial
 
