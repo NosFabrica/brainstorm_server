@@ -68,21 +68,6 @@ Per-user state. Pubkey is the PK (one row per user).
 
 **Watch out**: the `nsec` *vs* `encrypted_nsec` duality is a migration artefact. New code should write `encrypted_nsec` and ignore `nsec`. The repo helpers handle the fallback for old rows.
 
-### `ObserverWhitelist` — `observerwhitelist`
-
-Compact per-observer trust list. One row per observer (`observer_pubkey` PK),
-**overwritten each successful run**. Replaces parsing the huge `BrainstormRequest.result`
-blob for `GET /whitelisted/{observer_pubkey}`.
-
-| Column | Type | Notes |
-|---|---|---|
-| `observer_pubkey` | str PK | the observer whose perspective this whitelist is |
-| `scores` | JSONB | `{observee_pubkey: influence}`, **above-cutoff only** (`round(influence,2) >= cutoff_of_valid_graperank_scores`), rounded influence |
-| `last_request_id` | int FK → `brainstorm_request.private_id` | provenance: the run that produced this snapshot |
-
-Written by the results consumer (`message_queue_tasks/message_queue_consumer.py`) in the
-same transaction as the run's status. Read by `observer_whitelist_repo.py`.
-
 ### `CompromisedPubkey` — `compromised_pubkey`
 
 Accounts whose key is compromised. Every Observer asserts them at rank 0, and no

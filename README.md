@@ -116,20 +116,18 @@ The tests empty the tagging tables of the database that `DB_URL` names.
 user, `postgres`, not the stack server's `brainstorm-database`. A server run on
 the host from the same `.env` uses it too.
 
-87 tests (User ids and the Scorecard database) skip unless `SCORECARD_DB_URL`
-names a second, migrated database; the nine in
-`test_backfill_user_ids_integration.py` and
-`test_user_ids_at_ingest_integration.py` also need `USER_IDS_ENABLED=true`, and
-the five backfill ones skip unless the graph is empty. Counted on 2026-12-03
-(180 passed, 87 skipped without it; 267 passed with it): `pytest -m integration
--rs` lists every skip and its reason.
-To run them too, without putting either in `.env`:
+Every test that reads or writes a score needs `SCORECARD_DB_URL` to name a
+second, migrated database (the ones that say so skip without it; the rest
+fail); the five in `test_backfill_user_ids_integration.py` skip unless the
+graph is empty. Counted on 2026-12-08 with it set, empty stores and no strfry:
+267 passed, 3 failed (the strfry ones below). `pytest -m integration -rs` lists every skip and
+its reason. To set it without putting it in `.env`:
 
 ```bash
 docker exec <postgres container> psql -U postgres -c 'CREATE DATABASE scorecard'
 export SCORECARD_DB_URL=postgresql+asyncpg://postgres:postgrespw@localhost:5432/scorecard
 poetry run alembic -n scorecard upgrade head
-USER_IDS_ENABLED=true poetry run pytest -m integration
+poetry run pytest -m integration
 ```
 
 Without the one-click checkout, plain containers do: `postgres:16` (user

@@ -98,8 +98,7 @@ async def main() -> int:
         if args.apply:
             print(
                 f"# published {report.published}, acked {report.acked}, "
-                f"neo4j props cleared {report.neo4j_cleared}, whitelists "
-                f"{report.whitelists_updated}",
+                f"scores cleared {report.scores_cleared}",
                 file=sys.stderr,
             )
             ok = ok and report.complete

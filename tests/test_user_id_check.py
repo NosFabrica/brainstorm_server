@@ -2,7 +2,6 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
-from app.core.config import settings
 from app.cronjobs import user_id_check as mod
 
 
@@ -15,14 +14,6 @@ def _driver(monkeypatch):
             return False
 
     monkeypatch.setattr(mod.neo4j_driver, "session", MagicMock(return_value=_Ctx()))
-
-
-def test_it_does_not_run_while_ids_are_off(monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", False)
-    check = AsyncMock()
-    monkeypatch.setattr(mod, "check_user_ids", check)
-    asyncio.run(asyncio.wait_for(mod.user_id_check_cronjob(), timeout=1))
-    check.assert_not_awaited()
 
 
 def test_nodes_without_an_id_are_warned_about_with_the_number(monkeypatch):
@@ -48,7 +39,6 @@ def test_only_malformed_pubkeys_left_is_silent(monkeypatch):
 
 
 def test_a_failing_check_does_not_end_the_loop(monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
     calls = []
 
     async def failing():

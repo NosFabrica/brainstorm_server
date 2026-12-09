@@ -43,8 +43,8 @@ _REJECTIONS = {
 async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
     """Validate and write an onboarding follow list into Neo4j synchronously.
 
-    Reuses the normal kind-3 ingest handler so the FOLLOWS edges and the
-    ``followed_by:`` Redis reverse-sets land before the request returns.
+    Reuses the normal kind-3 ingest handler so the FOLLOWS edges land before
+    the request returns.
     """
     try:
         event = verify_signed_event(

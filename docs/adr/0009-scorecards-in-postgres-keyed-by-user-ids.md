@@ -43,6 +43,19 @@ accepted (2026-11-23)
   Neo4j rebuild, since rolling back reads it until then.
 - Rollback is turning the cutover setting off on the same images.
 
+## Amended 2026-12-08
+
+The cutover is over and its way back is removed.
+
+- The server has no cutover settings: it always assigns User ids and reads and writes Scorecards
+  in Postgres. Rollback by setting no longer exists.
+- No code reads or writes a score property in Neo4j.
+- The Redis relationship sets are gone: the worker reads a graph snapshot, and inbound counts
+  come from Neo4j.
+- The whitelist's JSON copy (`observerwhitelist`) is dropped and the one-time scripts of the
+  cutover are removed. The score copy's two state tables were made by its script, not by a
+  migration, so they are dropped by hand where the copy ran.
+
 ## Considered Options
 
 - **Keep Scorecards on the user node** (the previous design): cost grows with

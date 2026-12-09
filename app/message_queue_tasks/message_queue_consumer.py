@@ -1,8 +1,6 @@
 import asyncio
 import json
-import uuid
 
-from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
 from app.core.redis_db import get_redis_client
@@ -12,11 +10,7 @@ from app.core.tier_thresholds import (
     classify_tier,
 )
 from app.db_models import BrainstormRequestStatus
-from app.message_queue_tasks.ingest_gate import (
-    BUSY_PREFIX,
-    BUSY_TTL_SECONDS,
-    may_ingest,
-)
+from app.message_queue_tasks.ingest_gate import may_ingest
 from app.message_queue_tasks.process_strfry_event import process_strfry_event
 from app.message_queue_tasks.result_queue import consume_result_queue, is_stopping
 from app.message_queue_tasks.set_brainstorm_request_as_ongoing import (
@@ -35,7 +29,6 @@ from app.repos.brainstorm_request_repo import (
     update_brainstorm_request_ta_status_by_id_on_db,
 )
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
-from app.repos.observer_whitelist_repo import upsert_observer_whitelist_on_db
 from app.schemas.error_codes import ErrorCode
 from app.schemas.graperank_schemas import GrapeRankPresetParams
 from app.schemas.schemas import GrapeRankError
@@ -73,18 +66,15 @@ def verified_line_for_run(request_row) -> float:
 
 def bucket_scorecards_by_confidence_and_hops(
     scorecards, verified_line: float
-) -> tuple[dict[str, dict[int, int]], dict[str, float]]:
-    """`(count_values, whitelist)` for one run's scorecards.
+) -> dict[str, dict[int, int]]:
+    """`count_values` for one run's scorecards.
 
     Buckets by (tier, hops) through `classify_tier` — the same fallthrough the
-    read endpoints apply in Cypher — so stored history and the observer's live
-    /stats agree. The whitelist is gated on the separate *validity* cutoff, so
-    it doesn't move with the preset.
+    read endpoints apply — so stored history and the observer's live /stats agree.
     """
     number_by_confidence_by_hops: dict[str, dict[int, int]] = {
         name: {} for name in TIER_NAMES
     }
-    whitelist: dict[str, float] = {}
 
     for scorecard in (scorecards or {}).values():
         influence = scorecard["influence"]
@@ -96,11 +86,7 @@ def bucket_scorecards_by_confidence_and_hops(
         hops = int(scorecard["hops"])
         by_hops[hops] = by_hops.get(hops, 0) + 1
 
-        rounded_influence = round(influence, 2)
-        if rounded_influence >= settings.cutoff_of_valid_graperank_scores:
-            whitelist[scorecard["observee"]] = rounded_influence
-
-    return number_by_confidence_by_hops, whitelist
+    return number_by_confidence_by_hops
 
 
 async def process_message(message: dict):
@@ -135,10 +121,7 @@ async def process_message(message: dict):
             if scorecards and compromised
             else scorecards
         )
-        (
-            number_by_confidence_by_hops,
-            whitelist,
-        ) = bucket_scorecards_by_confidence_and_hops(
+        number_by_confidence_by_hops = bucket_scorecards_by_confidence_and_hops(
             counted,
             verified_line_for_run(request_row),
         )
@@ -166,21 +149,6 @@ async def process_message(message: dict):
                 db,
                 brainstorm_request_id=message["private_id"],
                 status=BrainstormRequestStatus.FAILURE,
-            )
-        # Persist the observer's whitelist snapshot, atomic with the status
-        # write. Only on a successful calc with scorecards present: a degenerate
-        # empty-scorecard run must NOT wipe a good snapshot. An all-below-cutoff
-        # run legitimately writes {} (nobody trusted now).
-        # With Scorecards in Postgres the whitelist is read from them, and no
-        # snapshot is kept.
-        if (
-            status == BrainstormRequestStatus.SUCCESS
-            and scorecards
-            and pubkey
-            and not settings.scores_in_postgres
-        ):
-            await upsert_observer_whitelist_on_db(
-                db, pubkey, whitelist, message["private_id"]
             )
         if pubkey:
             await update_last_time_calculated_graperank_on_db(db, pubkey)
@@ -260,35 +228,28 @@ async def wait_until_graph_db_is_populated():
             print("error", e)
 
 
-async def ingest_next_event(redis_client, busy_key: str, timeout: int = 30) -> bool:
+async def ingest_next_event(redis_client, timeout: int = 30) -> bool:
     """Take one event off the queue and ingest it. False when ingest is held
-    (`ingest:hold`, or a server of the other set naming): the event stays at
-    the head."""
+    (`ingest:hold`): the event stays at the head."""
     if not await may_ingest(redis_client):
         return False
     msg = await redis_client.blpop(STRFRY_EVENTS_QUEUE_NAME, timeout=timeout)
     if not msg:
         return True
     _, message_bytes = msg
-    # Busy first, then the check: the claiming server sets its naming first,
-    # then waits for busy consumers. One of the two always sees the other.
-    await redis_client.set(busy_key, "1", ex=BUSY_TTL_SECONDS)
+    # The hold may have been set while this waited on the queue.
+    if not await may_ingest(redis_client):
+        await redis_client.lpush(STRFRY_EVENTS_QUEUE_NAME, message_bytes)
+        return False
     try:
-        if not await may_ingest(redis_client):
-            await redis_client.lpush(STRFRY_EVENTS_QUEUE_NAME, message_bytes)
-            return False
-        try:
-            async with neo4j_driver.session() as neo4j_session:
-                await process_strfry_event(neo4j_session, json.loads(message_bytes))
-        except Exception as e:
-            logger.error(e)
-        return True
-    finally:
-        await redis_client.delete(busy_key)
+        async with neo4j_driver.session() as neo4j_session:
+            await process_strfry_event(neo4j_session, json.loads(message_bytes))
+    except Exception as e:
+        logger.error(e)
+    return True
 
 
 async def consume_strfry_plugin_messages():
-    busy_key = f"{BUSY_PREFIX}{uuid.uuid4().hex}"
     held = False
     logger.info(
         f"Connected to Redis. Waiting for messages on '{STRFRY_EVENTS_QUEUE_NAME}'..."
@@ -302,14 +263,11 @@ async def consume_strfry_plugin_messages():
         try:
             redis_client = get_redis_client()
             while True:
-                if await ingest_next_event(redis_client, busy_key):
+                if await ingest_next_event(redis_client):
                     held = False
                     continue
                 if not held:
-                    logger.warning(
-                        "Ingest held: ingest:hold is set, or the Redis sets were"
-                        " claimed by a server of the other naming."
-                    )
+                    logger.warning("Ingest held: ingest:hold is set.")
                     held = True
                 await asyncio.sleep(1)
 

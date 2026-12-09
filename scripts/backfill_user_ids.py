@@ -7,6 +7,7 @@ Dry-run by default: prints what is missing. See scripts/CLAUDE.md.
     poetry run python -m scripts.backfill_user_ids --verify
     poetry run python -m scripts.backfill_user_ids --reconcile [--apply]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -135,7 +136,7 @@ async def status(session) -> Status:
 
 async def backfill(session, page: int, batch: int, log=print) -> int:
     """Set `user_id` on every well-formed node without one. Returns nodes written."""
-    await ensure_schema(session, user_ids=True)
+    await ensure_schema(session)
     written = 0
     t0 = time.monotonic()
     async for rows in _pages(session, _PAGE_WITHOUT_ID, page):

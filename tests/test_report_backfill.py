@@ -1,16 +1,12 @@
 """Backfill of the user-only report graph, recomputed from relay events.
 
 The pure core: given the relay's kind-1984 (reports) and kind-5 (deletions with a
-`k=1984` tag) events, compute the desired `reported_by` state (target -> reporters),
-and diff it against the current state to a reconcile plan. I/O (strfry scan, Neo4j,
-Redis) lives in the thin CLI and is verified per-env, not here.
+`k=1984` tag) events, compute the desired `reported_by` state (target -> reporters).
+I/O (strfry scan, Neo4j) lives in the thin CLI and is verified per-env, not here.
 """
 from __future__ import annotations
 
-from app.services.report_graph_service import (
-    build_desired_reported_by,
-    diff_reported_by,
-)
+from app.services.report_graph_service import build_desired_reported_by
 
 
 def _report(reporter: str, targets: list[str], eid: str = "id0") -> dict:
@@ -88,39 +84,3 @@ def test_deleting_one_of_two_reports_keeps_the_surviving_edge():
     r2 = _report(reporter="r" * 64, targets=["a" * 64], eid="rep2")
     d = _deletion(author="r" * 64, report_ids=["rep1"])
     assert build_desired_reported_by([r1, r2], [d]) == {"a" * 64: {"r" * 64}}
-
-
-# --- diff_reported_by: desired-vs-current -> member-level reconcile -------------
-
-
-def test_stale_member_is_scheduled_for_removal():
-    # `n` reported `a` via a note report / deleted report -> not in desired.
-    current = {"a" * 64: {"r" * 64, "n" * 64}}
-    desired = {"a" * 64: {"r" * 64}}
-    diff = diff_reported_by(desired, current)
-    assert diff.to_remove == {"a" * 64: {"n" * 64}}
-    assert diff.to_add == {}
-
-
-def test_missing_member_is_scheduled_for_addition():
-    current = {"a" * 64: {"r" * 64}}
-    desired = {"a" * 64: {"r" * 64, "q" * 64}}
-    diff = diff_reported_by(desired, current)
-    assert diff.to_add == {"a" * 64: {"q" * 64}}
-    assert diff.to_remove == {}
-
-
-def test_matching_state_yields_empty_diff():
-    state = {"a" * 64: {"r" * 64}, "b" * 64: {"r" * 64}}
-    diff = diff_reported_by(state, state)
-    assert diff.to_add == {} and diff.to_remove == {}
-    assert diff.add_count == 0 and diff.remove_count == 0
-
-
-def test_target_absent_from_desired_removes_every_member():
-    # A target whose reports were all note-reports/deleted: strip all members,
-    # member-by-member (never a whole-key DEL that could race a live SADD).
-    current = {"a" * 64: {"r" * 64, "q" * 64}}
-    diff = diff_reported_by({}, current)
-    assert diff.to_remove == {"a" * 64: {"r" * 64, "q" * 64}}
-    assert diff.remove_count == 2

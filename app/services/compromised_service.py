@@ -5,13 +5,13 @@ then on no GrapeRank run brings its score back:
 
 - the TA publish re-asserts it at rank 0 and never deletes it
   (`upload_nostr_events.pin_compromised`);
-- the Neo4j writer never stores its score and clears it every run;
-- the results consumer leaves it out of the Observer's whitelist snapshot.
+- the Scorecard writer never stores its score and clears it every run, so the
+  whitelist, read from Scorecards, never lists it.
 
 Those act only when an Observer's next run lands. `zero_compromised` is the
 immediate half, with no GrapeRank run: it re-signs every Observer's existing TA
-about the account at rank 0, clears its stored scores in Neo4j and drops it
-from every whitelist snapshot. Adding runs it; `scripts/zero_compromised_ta.py`
+about the account at rank 0 and clears its Scorecards. Adding runs it;
+`scripts/zero_compromised_ta.py`
 runs it from a pod with per-observer output. Idempotent.
 
 What the account rated counts for nothing: every calc request carries the
@@ -37,18 +37,8 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.core.config import settings
 from app.core.database import db_session
 from app.core.loggr import loggr
-from app.core.redis_db import redis_client
 from app.core.scorecard_database import scorecard_session
 from app.db_models import CompromisedPubkey
-from app.message_queue_tasks.process_strfry_event import (
-    DESIGNATES_KEY_PREFIX,
-    FOLLOWED_BY_KEY_PREFIX,
-    MUTED_BY_KEY_PREFIX,
-    REPORTED_BY_KEY_PREFIX,
-)
-from app.message_queue_tasks.process_strfry_event import (
-    _update_reverse_sets as update_reverse_sets,
-)
 from app.message_queue_tasks.relay_publisher import publish_events
 from app.message_queue_tasks.ta_signing import (
     TA_KIND,
@@ -73,13 +63,8 @@ from app.repos.compromised_pubkey_repo import (
     update_compromised_metadata_on_db,
     upsert_compromised_on_db,
 )
-from app.repos.observer_whitelist_repo import remove_pubkey_from_whitelists_on_db
 from app.repos.scorecard_repo import clear_scores_about_on_db
-from app.repos.user_repo import (
-    clear_observer_scores,
-    delete_outgoing_ratings,
-    get_score_keys_on_node,
-)
+from app.repos.user_repo import delete_outgoing_ratings
 from app.schemas.request_body_schemas import (
     CompromisedMetadataBody,
     CompromisedPubkeyBody,
@@ -87,7 +72,6 @@ from app.schemas.request_body_schemas import (
 from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
-from app.services.relationship_sets import set_name
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -142,8 +126,7 @@ class ZeroReport:
     published: int = 0
     acked: int = 0
     complete: bool = True  # every rank-0 TA acked (vacuously true on a dry run)
-    neo4j_cleared: int = 0
-    whitelists_updated: int = 0
+    scores_cleared: int = 0
     edges_cut: int = 0
 
     def summary(self) -> dict:
@@ -154,8 +137,7 @@ class ZeroReport:
             "published": self.published,
             "acked": self.acked,
             "complete": self.complete,
-            "neo4j_cleared": self.neo4j_cleared,
-            "whitelists_updated": self.whitelists_updated,
+            "scores_cleared": self.scores_cleared,
             "edges_cut": self.edges_cut,
         }
 
@@ -260,35 +242,19 @@ async def signing_keys(
 
 
 async def cut_outgoing_ratings(pubkey: str) -> int:
-    """Delete the key's own follows, mutes, reports and designations, in Neo4j and
-    in the Redis copies the worker reads, so GrapeRank neither walks through it
-    nor reads what it rated; the ingest records none from it from now on
-    (`process_strfry_event`). How many edges went."""
+    """Delete the key's own follows, mutes, reports and designations in Neo4j,
+    so GrapeRank neither walks through it nor reads what it rated; the ingest
+    records none from it from now on (`process_strfry_event`). How many edges
+    went."""
     async with neo4j_driver.session() as session:
         cut = await delete_outgoing_ratings(session, pubkey)
-    for kind, prefix in (
-        ("FOLLOWS", FOLLOWED_BY_KEY_PREFIX),
-        ("MUTES", MUTED_BY_KEY_PREFIX),
-        ("REPORTS", REPORTED_BY_KEY_PREFIX),
-    ):
-        await update_reverse_sets(prefix, pubkey, removed_pubkeys=cut.get(kind))
-    name = await set_name(pubkey)
-    if name is not None:
-        await redis_client.delete(f"{DESIGNATES_KEY_PREFIX}{name}")
     return sum(len(targets) for targets in cut.values())
 
 
 async def clear_stored_scores(pubkey: str) -> int:
-    """Remove every observer's stored score for `pubkey`; how many properties
-    (Neo4j) or rows (Scorecard database) went."""
-    if settings.scores_in_postgres:
-        async with scorecard_session() as db:
-            return await clear_scores_about_on_db(db, pubkey)
-    async with neo4j_driver.session() as session:
-        keys = await get_score_keys_on_node(session, pubkey)
-        if keys:
-            await clear_observer_scores(session, [pubkey], keys)
-    return len(keys)
+    """Remove every observer's stored score for `pubkey`; how many rows went."""
+    async with scorecard_session() as db:
+        return await clear_scores_about_on_db(db, pubkey)
 
 
 async def zero_compromised(
@@ -298,7 +264,7 @@ async def zero_compromised(
     db_only: bool = False,
 ) -> ZeroReport:
     """Re-sign every Observer's TA about `pubkey` at rank 0, and, with `apply`,
-    clear its Neo4j scores and whitelist entries and record the outcome on its
+    clear its Scorecards and record the outcome on its
     row (`last_zero_report`). `observer` limits it to one Observer (the TA half
     only, and nothing recorded).
 
@@ -346,19 +312,13 @@ async def zero_compromised(
             )
     if observer is None:
         report.edges_cut = await cut_outgoing_ratings(pubkey)
-        report.neo4j_cleared = await clear_stored_scores(pubkey)
+        report.scores_cleared = await clear_stored_scores(pubkey)
         async with db_session() as db:
-            # With Scorecards in Postgres the whitelist is read from them.
-            if not settings.scores_in_postgres:
-                report.whitelists_updated = await remove_pubkey_from_whitelists_on_db(
-                    db, pubkey
-                )
             await record_zero_report_on_db(db, pubkey, report.summary())
             await db.commit()
     logger.info(
         f"compromised {pubkey}: published {report.published}, acked {report.acked}, "
-        f"neo4j props cleared {report.neo4j_cleared}, whitelists "
-        f"{report.whitelists_updated}"
+        f"scores cleared {report.scores_cleared}"
     )
     return report
 
@@ -604,8 +564,8 @@ async def update_compromised_metadata(
 async def remove_compromised(pubkey: str) -> bool:
     """Stop holding the account at 0. Each Observer's rank-0 TA stays until that
     Observer re-asserts the account: its next run where the score changed, or
-    its next full sync (admin `resync` to hurry one). Neo4j and the whitelist
-    get the score back on the Observer's next run that writes it. The key's own
+    its next full sync (admin `resync` to hurry one). Its Scorecard comes back
+    on the Observer's next run that writes it. The key's own
     follows, mutes, reports and designations, cut when it was marked, come back
     only as it publishes them again."""
     async with db_session() as db:

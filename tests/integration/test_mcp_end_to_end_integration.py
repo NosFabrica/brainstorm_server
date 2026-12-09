@@ -43,8 +43,10 @@ from app.db_models import BrainstormNsec, McpClient, McpGrant
 from app.services import mcp_oauth_service
 from app.services.mcp_oauth_service import s256
 from app.utils.datetimes import utc_now
+from tests.integration.scorecards import needs_scorecard_db
+from tests.integration.tagging_harness import seed_scored_users
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 BASE = settings.mcp_public_url
 LOOPBACK = "http://127.0.0.1/callback"
@@ -108,7 +110,7 @@ async def loop_local_stores(pooled: bool = False):
         await redis.aclose()
         await driver.close()
         await engine.dispose()
-        # Signing in gives the person a User id (USER_IDS_ENABLED) through the
+        # Signing in gives the person a User id through the
         # Scorecard engine, created on first use in this loop: drop it with the
         # loop, or the next test to use it pings a connection of a closed loop.
         await dispose_scorecard_engine()
@@ -227,14 +229,8 @@ async def _seed_graph(driver, pks: dict[str, str]) -> None:
     """me -> alice -> bob, and carol nobody follows; scores from me's view."""
     me = pks["me"]
     influence = {"alice": 0.9, "bob": 0.4, "carol": 0.01}
+    await seed_scored_users({pk: influence.get(name, 1.0) for name, pk in pks.items()}, me)
     async with driver.session() as session:
-        for name, pk in pks.items():
-            await session.run(
-                "MERGE (u:NostrUser {pubkey: $pk}) " "SET u[$key] = $inf, u.hops = 0",
-                pk=pk,
-                key=f"influence_{me}",
-                inf=influence.get(name, 1.0),
-            )
         for src, dst in (("me", "alice"), ("alice", "bob")):
             await session.run(
                 "MATCH (a:NostrUser {pubkey: $a}), (b:NostrUser {pubkey: $b}) "

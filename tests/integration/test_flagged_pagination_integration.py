@@ -15,8 +15,9 @@ from tests.integration.preset_graph import (
     fetch_connections,
     seed_graph,
 )
+from tests.integration.scorecards import needs_scorecard_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 FLAGGED = "low_and_reported_by_2_or_more_trusted_pubkeys"
 

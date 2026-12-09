@@ -1,9 +1,10 @@
 """Ids at ingest against a real Neo4j and a real Scorecard database.
 
-Needs ``SCORECARD_DB_URL``, ``USER_IDS_ENABLED=true`` and the local Neo4j::
+Needs ``SCORECARD_DB_URL`` and the local Neo4j::
 
     poetry run pytest tests/integration -m integration
 """
+
 import asyncio
 import secrets
 
@@ -12,7 +13,6 @@ from neo4j import AsyncGraphDatabase
 from sqlalchemy import text
 
 from app.core.config import settings
-from app.core.redis_db import get_redis_client
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
 from app.message_queue_tasks import process_strfry_event as mod
 from app.neo4j_db.schema import ensure_schema
@@ -22,8 +22,7 @@ from tests.integration.test_user_ids_integration import migrated  # noqa: F401
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        not (settings.scorecard_db_url and settings.user_ids_enabled),
-        reason="needs SCORECARD_DB_URL and USER_IDS_ENABLED=true",
+        not settings.scorecard_db_url, reason="SCORECARD_DB_URL is not set"
     ),
 ]
 
@@ -51,8 +50,6 @@ def _run(scenario):
             auth=(settings.neo4j_db_username, settings.neo4j_db_password),
         )
         created: list[str] = []
-        # The module's client is bound to the loop that first used it.
-        module_redis, mod.redis_client = mod.redis_client, get_redis_client()
         try:
             async with driver.session() as session:
                 await ensure_schema(session)
@@ -60,17 +57,15 @@ def _run(scenario):
         finally:
             async with driver.session() as session:
                 await session.run(
-                    "MATCH (u:NostrUser) WHERE u.pubkey IN $p DETACH DELETE u", p=created
+                    "MATCH (u:NostrUser) WHERE u.pubkey IN $p DETACH DELETE u",
+                    p=created,
                 )
             await driver.close()
             async with scorecard_session() as db:
                 await db.execute(
-                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"), {"p": created}
+                    text("DELETE FROM nostr_user WHERE pubkey = ANY(:p)"),
+                    {"p": created},
                 )
-            for pk in created:
-                await mod.redis_client.delete(f"{mod.FOLLOWED_BY_KEY_PREFIX}{pk}")
-            await mod.redis_client.aclose()
-            mod.redis_client = module_redis
             await dispose_scorecard_engine()
 
     asyncio.run(_wrapped())

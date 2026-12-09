@@ -3,8 +3,7 @@
 The companion to ``test_preset_stats_integration``: the same observer-saved
 preset that drives /stats must drive these two as well, so all three read
 surfaces agree and the client never sends a threshold. Requires the local stack
-(Neo4j at ``settings.neo4j_db_url``; /overview also does Redis SCARDs for its
-inbound counts, which the assertions here deliberately don't depend on)::
+(Neo4j at ``settings.neo4j_db_url``)::
 
     poetry run pytest tests/integration/test_preset_overview_connections_integration.py -m integration
 
@@ -17,10 +16,8 @@ import asyncio
 
 import pytest
 
-from app.repos.user_repo import (
-    get_counts_and_influence,
-    get_outbound_counts_and_influence,
-)
+from app.core.scorecard_database import dispose_scorecard_engine
+from app.repos.user_repo import get_counts_and_influence, get_subject_overview
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
 from tests.integration.preset_graph import (
@@ -29,12 +26,13 @@ from tests.integration.preset_graph import (
     api,
     fetch_connections,
     fetch_overview,
+    fetch_stats,
     fresh_driver,
     seed_graph,
-    fetch_stats,
 )
+from tests.integration.scorecards import needs_scorecard_db
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_scorecard_db]
 
 # node name -> (influence, verified reporters). influence None = property absent.
 #
@@ -190,17 +188,18 @@ def test_lean_counts_query_agrees_with_the_full_overview_query(graph):
         try:
             async with driver.session() as session:
                 lean = await get_counts_and_influence(
-                    session, graph["subject"], f"influence_{observer}"
+                    session, graph["subject"], observer
                 )
-                full = await get_outbound_counts_and_influence(
+                full = await get_subject_overview(
                     session,
                     graph["subject"],
-                    f"influence_{observer}",
+                    observer,
                     verified_line=DEFAULT_CUTOFFS.verified_line,
                     reporter_cutoff=DEFAULT_CUTOFFS.reporter,
                 )
         finally:
             await driver.close()
+            await dispose_scorecard_engine()
 
         assert lean.influence == full.influence
         assert (lean.following, lean.muting, lean.reporting) == (

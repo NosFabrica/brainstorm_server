@@ -21,8 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
 from app.core.search_relay import SearchRelayUnavailable, fetch_events
-from app.neo4j_db.driver import driver as neo4j_driver
-from app.repos.user_repo import batch_influence_for_pubkeys
+from app.repos.scorecard_repo import batch_influence_for_pubkeys
 from app.routers.open_ranking.availability import ensure_pov_available
 from app.routers.open_ranking.capabilities import (
     algorithm_requires_topic,
@@ -122,8 +121,7 @@ async def trusted_merchants(observer: str, topic: str, limit: int) -> list[RankR
         return hit[1]
 
     authors = await listing_authors(observer, topic, limit)
-    async with neo4j_driver.session() as session:
-        influence = await batch_influence_for_pubkeys(session, authors, observer)
+    influence = await batch_influence_for_pubkeys(authors, observer)
 
     # The relay's lens is the gate: every author here passed the pov's trust
     # floor. Influence only orders them. A seller our graph has no score for

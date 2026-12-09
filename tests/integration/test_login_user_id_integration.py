@@ -9,6 +9,7 @@ import pytest
 from nostr_sdk import Keys
 from sqlalchemy import text
 
+from app.core import scorecard_database
 from app.core.config import settings
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
 from tests.integration.test_user_ids_integration import migrated  # noqa: F401
@@ -22,7 +23,14 @@ pytestmark = [
 ]
 
 
+def _drop_login_engine() -> None:
+    # The login's pooled connection belongs to the TestClient's loop, closed by now.
+    scorecard_database._engine = None
+
+
 def _rows(pubkey: str) -> list[int]:
+    _drop_login_engine()
+
     async def _go():
         try:
             async with scorecard_session() as db:
@@ -37,6 +45,8 @@ def _rows(pubkey: str) -> list[int]:
 
 
 def _forget(pubkey: str) -> None:
+    _drop_login_engine()
+
     async def _go():
         try:
             async with scorecard_session() as db:
@@ -50,8 +60,7 @@ def _forget(pubkey: str) -> None:
 
 
 @pytest.mark.usefixtures("redis", "observers")
-def test_login_makes_the_id_once_and_keeps_it(client, monkeypatch):
-    monkeypatch.setattr(settings, "user_ids_enabled", True)
+def test_login_makes_the_id_once_and_keeps_it(client):
     keys = Keys.generate()
     pubkey = keys.public_key().to_hex()
     try:

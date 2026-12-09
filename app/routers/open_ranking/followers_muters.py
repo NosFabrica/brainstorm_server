@@ -1,25 +1,19 @@
 """ORE-06 (POST /followers) and ORE-07 (POST /muters).
 
 Both endpoints return the top-ranked inbound connections (FOLLOWS or MUTES
-edges) for a target pubkey, sorted by `influence_<observer>` DESC.
+edges) for a target pubkey, sorted by the observer's Influence DESC.
 """
 
 from __future__ import annotations
 
-import asyncio
 import math
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
-from app.core.redis_db import redis_client
-from app.message_queue_tasks.process_strfry_event import (
-    FOLLOWED_BY_KEY_PREFIX,
-    MUTED_BY_KEY_PREFIX,
-)
 from app.neo4j_db.driver import driver as neo4j_driver
-from app.repos.user_repo import get_top_inbound_by_influence
+from app.repos.user_repo import get_inbound_count, get_top_inbound_by_influence
 from app.routers.open_ranking.availability import ensure_pov_available
 from app.routers.open_ranking.capabilities import resolve_algorithm
 from app.routers.open_ranking.common import (
@@ -33,7 +27,6 @@ from app.routers.open_ranking.schemas import (
     RankResult,
     ore_responses,
 )
-from app.services.relationship_sets import set_name
 from app.utils.auth.nwt import optional_nwt_signer
 
 router = APIRouter()
@@ -54,17 +47,9 @@ def _safe_rank(value) -> float:
     return f
 
 
-async def _redis_inbound_count(prefix: str, pubkey: str) -> int:
-    name = await set_name(pubkey)
-    if name is None:
-        return 0
-    return int(await redis_client.scard(f"{prefix}{name}"))  # type: ignore[misc]
-
-
 async def _top_inbound_response(
     endpoint: str,
     relation: str,
-    redis_prefix: str,
     req: FollowersOrMutersRequest,
     signer: str | None,
     db: AsyncDBSession,
@@ -78,17 +63,11 @@ async def _top_inbound_response(
     )
     await ensure_pov_available(db, endpoint, algo_id, observer)
 
-    # Fire the graph query and the Redis total count in parallel.
-    async def _fetch_top() -> list:
-        async with neo4j_driver.session() as session:
-            return await get_top_inbound_by_influence(
-                session, pubkey, observer, relation, limit
-            )
-
-    top, total = await asyncio.gather(
-        _fetch_top(),
-        _redis_inbound_count(redis_prefix, pubkey),
-    )
+    async with neo4j_driver.session() as session:
+        top = await get_top_inbound_by_influence(
+            session, pubkey, observer, relation, limit
+        )
+        total = await get_inbound_count(session, pubkey, relation)
 
     results = [
         RankResult(pubkey=conn.pubkey, rank=_safe_rank(conn.influence)) for conn in top
@@ -115,7 +94,6 @@ async def followers(
     return await _top_inbound_response(
         endpoint="/followers",
         relation="FOLLOWS",
-        redis_prefix=FOLLOWED_BY_KEY_PREFIX,
         req=req,
         signer=signer,
         db=db,
@@ -136,7 +114,6 @@ async def muters(
     return await _top_inbound_response(
         endpoint="/muters",
         relation="MUTES",
-        redis_prefix=MUTED_BY_KEY_PREFIX,
         req=req,
         signer=signer,
         db=db,

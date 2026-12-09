@@ -25,11 +25,7 @@ ev_kinds: list[tuple[Kind, int]] = [
 
 # Taggings sync. DELIBERATELY SEPARATE from `ev_kinds` above — see ADR
 # trusted-lists/0001 D10. `ev_kinds` means "the kinds the follow/mute/report
-# graph is built from", and `backfill_redis_relationships._is_graph_db_populated`
-# reads it with exactly that meaning: it gates the one-time Redis relationship
-# backfill on EVERY listed kind having a completed transfer row. Appending
-# kind 39999 there would silently disable that backfill until the taggings
-# transfer completed. Taggings are not a graph-relationship kind.
+# graph is built from". Taggings are not a graph-relationship kind.
 tagging_ev_kinds: list[tuple[Kind, int]] = [
     (Kind(TAGGING_KIND), 100000),
 ]
