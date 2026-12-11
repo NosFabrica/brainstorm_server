@@ -175,9 +175,21 @@ def is_newer(event_id: str, created_at: int, head_id, head_at) -> bool:
     return created_at > head_at or (created_at == head_at and event_id < head_id)
 
 
-async def _head(run, publisher: str, prop: str) -> tuple:
+class _Overtaken(Exception):
+    """A newer list landed while this one created its author's node: roll back."""
+
+
+async def _head(run, publisher: str, prop: str, lock: bool = False) -> tuple:
+    # In a transaction the read takes the author's write lock, held to commit, so a
+    # second writer's check waits for this one's write instead of racing it.
+    take = (
+        "FOREACH (_ IN CASE WHEN pub IS NULL THEN [] ELSE [1] END"
+        " | SET pub._lock = true REMOVE pub._lock) "
+        if lock
+        else ""
+    )
     result = await run(
-        f"OPTIONAL MATCH (pub:NostrUser {{pubkey: $publisher}}) "
+        f"OPTIONAL MATCH (pub:NostrUser {{pubkey: $publisher}}) {take}"
         f"RETURN pub.{prop}_event AS id, pub.{prop}_at AS at",
         publisher=publisher,
     )
@@ -199,16 +211,14 @@ async def replace_list(
     event_id = event["id"]
     created_at = int(event["created_at"])
 
-    async def newer(run) -> bool:
-        return is_newer(event_id, created_at, *await _head(run, publisher, prop))
-
     # Checked before asking for ids, so a stale list commits none.
-    if not await newer(session.run):
+    if not is_newer(event_id, created_at, *await _head(session.run, publisher, prop)):
         return False
     ids = await _user_ids(publisher, targets) if targets else {}
 
     async def work(tx) -> bool:
-        if not await newer(tx.run):
+        head = await _head(tx.run, publisher, prop, lock=True)
+        if not is_newer(event_id, created_at, *head):
             return False
         if targets:
             result = await tx.run(
@@ -218,6 +228,11 @@ async def replace_list(
                 targets=[{"pubkey": pk, "user_id": ids[pk]} for pk in targets],
             )
             _raise_on_mismatch(await result.single())
+            # No node to lock before the merge: another writer may have created it first.
+            if head == (None, None) and not is_newer(
+                event_id, created_at, *await _head(tx.run, publisher, prop, lock=True)
+            ):
+                raise _Overtaken
         result = await tx.run(
             f"MATCH (:NostrUser {{pubkey: $publisher}})-[r:{edge}]->(t:NostrUser) "
             "WHERE NOT t.pubkey IN $targets DELETE r",
@@ -237,6 +252,8 @@ async def replace_list(
 
     try:
         applied = await session.execute_write(work)
+    except _Overtaken:
+        applied = False
     except UserIdMismatch as exc:
         logger.error("event from %s not applied: %s", publisher, exc)
         raise

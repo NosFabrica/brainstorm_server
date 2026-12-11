@@ -20,10 +20,12 @@ class _Graph(MagicMock):
         super().__init__(**kw)
         self.heads = list(heads) or [(None, None)]
         self.writes: list = []
+        self.reads: list = []
 
         async def run(cypher, **params):
             result = MagicMock()
             if "OPTIONAL MATCH" in cypher:
+                self.reads.append(cypher)
                 head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
                 result.single = AsyncMock(return_value={"id": head[0], "at": head[1]})
             else:
@@ -100,7 +102,7 @@ def test_a_list_overtaken_before_its_transaction_writes_nothing(ids):
 
 
 def test_a_list_applied_once_is_skipped_when_the_same_event_arrives_again(ids):
-    graph = _Graph((None, None), (None, None), (ID_HIGH, 11))
+    graph = _Graph((None, None), (None, None), (None, None), (ID_HIGH, 11))
     assert asyncio.run(mod.process_event_kind_3(graph, _kind3(11, ID_HIGH)))
     writes = len(graph.writes)
     assert not asyncio.run(mod.process_event_kind_3(graph, _kind3(11, ID_HIGH)))
@@ -136,3 +138,20 @@ def test_mutes_and_designations_follow_the_same_rule(ids, handler, kind, prop):
     fresh = _Graph((ID_HIGH, 8))
     assert asyncio.run(handler(fresh, event))
     assert f"{prop}_event" in fresh.writes[-1][0]
+
+
+def test_the_check_in_the_transaction_locks_the_author_and_the_first_does_not(ids):
+    graph = _Graph((ID_HIGH, 10))
+    assert asyncio.run(mod.process_event_kind_3(graph, _kind3(11)))
+
+    first, in_tx = graph.reads
+    assert "_lock" not in first
+    assert "SET pub._lock" in in_tx
+
+
+def test_a_newer_list_landing_while_this_one_creates_the_author_rolls_it_back(ids):
+    graph = _Graph((None, None), (None, None), (ID_HIGH, 50))
+    assert not asyncio.run(mod.process_event_kind_3(graph, _kind3(11)))
+
+    assert not any("follows_event" in cypher for cypher, _ in graph.writes)
+    assert "SET pub._lock" in graph.reads[-1]
