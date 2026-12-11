@@ -82,7 +82,9 @@ def _merge_with_ids_cypher(rel: str) -> str:
 def _raise_on_mismatch(record) -> None:
     mismatched = record["mismatched"] if record else []
     if mismatched:
-        raise UserIdMismatch(f"{len(mismatched)} nodes hold another user_id: {mismatched[:5]}")
+        raise UserIdMismatch(
+            f"{len(mismatched)} nodes hold another user_id: {mismatched[:5]}"
+        )
 
 
 async def _write_with_ids(
@@ -169,7 +171,8 @@ LIST_KINDS = {
 
 
 def is_newer(event_id: str, created_at: int, head_id, head_at) -> bool:
-    """NIP-01: the newer list wins; on the same second, the lower id. The same event is not newer."""
+    """NIP-01: the newer list wins; on the same second, the lower id.
+    The same event is not newer."""
     if head_id is None or head_at is None:
         return True
     return created_at > head_at or (created_at == head_at and event_id < head_id)
@@ -258,12 +261,16 @@ async def replace_list(
         logger.error("event from %s not applied: %s", publisher, exc)
         raise
     if not applied:
-        logger.debug("kind %s from %s not newer than the graph's; skipped", kind, publisher)
+        logger.debug(
+            "kind %s from %s not newer than the graph's; skipped", kind, publisher
+        )
     return applied
 
 
 async def process_event_kind_10000(session: AsyncNeoSession, event: dict) -> bool:
-    return await replace_list(session, 10000, event, p_tag_pubkeys(event.get("tags", [])))
+    return await replace_list(
+        session, 10000, event, p_tag_pubkeys(event.get("tags", []))
+    )
 
 
 async def process_event_kind_3(session: AsyncNeoSession, event: dict) -> bool:
@@ -279,7 +286,10 @@ async def process_event_kind_10040(session: AsyncNeoSession, event: dict) -> boo
     """
     tags = [t for t in event.get("tags") or [] if isinstance(t, list)]
     return await replace_list(
-        session, DESIGNATION_KIND, event, parse_designated_pubkeys(tags, event["pubkey"])
+        session,
+        DESIGNATION_KIND,
+        event,
+        parse_designated_pubkeys(tags, event["pubkey"]),
     )
 
 
