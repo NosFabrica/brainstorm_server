@@ -15,7 +15,7 @@ OTHER_PROVIDER = "c" * 64
 
 
 def _event(tags: list) -> dict:
-    return {"kind": 10040, "pubkey": AUTHOR, "tags": tags, "content": ""}
+    return {"id": "f" * 64, "created_at": 1, "kind": 10040, "pubkey": AUTHOR, "tags": tags, "content": ""}
 
 
 def _mock_session() -> MagicMock:
@@ -30,6 +30,10 @@ def _mock_session() -> MagicMock:
 
     session.execute_write = AsyncMock(side_effect=execute_write)
     return session
+
+
+def _writes(session) -> list:
+    return [c for c in session.run.await_args_list if "OPTIONAL MATCH" not in c.args[0]]
 
 
 def _ingest(event: dict):
@@ -50,36 +54,36 @@ def test_designations_become_edges(user_ids):
         ),
     )
 
-    session.run.assert_awaited_once()
-    cypher = session.run.await_args.args[0]
-    assert "MERGE (pub)-[:DESIGNATES]->(t)" in cypher
-    assert "DELETE r" in cypher  # dropped designations go in the same write
+    merge, drop, record = _writes(session)
+    assert "MERGE (pub)-[:DESIGNATES]->(t)" in merge.args[0]
     author, provider, other = (
         user_ids[pk] for pk in (AUTHOR, PROVIDER, OTHER_PROVIDER)
     )
-    assert session.run.await_args.kwargs == {
+    assert merge.kwargs == {
         "publisher": AUTHOR,
         "publisher_id": author,
         "targets": [
             {"pubkey": PROVIDER, "user_id": provider},
             {"pubkey": OTHER_PROVIDER, "user_id": other},
         ],
-        "designated": [PROVIDER, OTHER_PROVIDER],
     }
+    assert "DELETE r" in drop.args[0]
+    assert drop.kwargs["targets"] == [PROVIDER, OTHER_PROVIDER]
+    assert "designations_event" in record.args[0]
 
 
 def test_an_empty_designation_clears_edges(user_ids):
     session = _ingest(_event([["p", PROVIDER]]))
 
-    cypher = session.run.await_args.args[0]
-    assert "MERGE" not in cypher  # never creates a node for a list that names nobody
-    assert "DELETE r" in cypher
+    writes = [c.args[0] for c in _writes(session)]
+    assert not any("MERGE" in c for c in writes)  # never creates a node for a list that names nobody
+    assert any("DELETE r" in c for c in writes)
 
 
 def test_self_designation_is_ignored(user_ids):
     session = _ingest(_event([["30382:rank", AUTHOR]]))
 
-    assert "MERGE" not in session.run.await_args.args[0]
+    assert not any("MERGE" in c.args[0] for c in _writes(session))
 
 
 def test_backfill_replays_only_each_authors_newest_designation():

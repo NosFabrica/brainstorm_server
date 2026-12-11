@@ -44,7 +44,8 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
     """Validate and write an onboarding follow list into Neo4j synchronously.
 
     Reuses the normal kind-3 ingest handler so the FOLLOWS edges land before
-    the request returns.
+    the request returns. The list is signed at that moment, so it is the newest
+    under the ingest rule; the same event arriving later through ingest is skipped.
     """
     try:
         event = verify_signed_event(
