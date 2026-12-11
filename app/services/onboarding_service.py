@@ -4,6 +4,7 @@ from fastapi import HTTPException, status
 from neo4j.exceptions import TransientError
 
 from app.core.loggr import loggr
+from app.core.search_relay import publish_event
 from app.message_queue_tasks.process_strfry_event import process_event_kind_3
 from app.neo4j_db.driver import driver as neo4j_driver
 from app.services.compromised_authors import compromised_authors
@@ -44,7 +45,8 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
     """Validate and write an onboarding follow list into Neo4j synchronously.
 
     Reuses the normal kind-3 ingest handler so the FOLLOWS edges land before
-    the request returns.
+    the request returns. The list is signed at that moment, so it is the newest
+    under the ingest rule; the same event arriving later through ingest is skipped.
     """
     try:
         event = verify_signed_event(
@@ -74,6 +76,9 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
         )
 
     await _write_follows_with_retry(signed_event)
+    # graph-streamer's audit rebuilds a list the search relay lacks from what the
+    # relay holds, and the UI doesn't publish there: a miss leaves that to it.
+    await publish_event(signed_event)
     try:
         await request_graph_snapshot()
     except Exception as e:  # noqa: BLE001
