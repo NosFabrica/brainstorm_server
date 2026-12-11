@@ -15,6 +15,9 @@ from dataclasses import dataclass
 import httpx
 
 from app.core.config import settings
+from app.core.loggr import loggr
+
+logger = loggr.get_logger(__name__)
 
 _TIMEOUT_SECONDS = 5.0
 
@@ -127,6 +130,35 @@ _FE_SLOTS = asyncio.Semaphore(2)
 # One read's whole budget: httpx's timeout bounds each socket read, not the
 # answer, and the relay may stream for up to its own 30 s deadline.
 _FE_BUDGET_SECONDS = 10.0
+
+
+async def publish_event(event: dict) -> bool:
+    """Send one signed event as a NIP-FE `EVENT`; True when the relay took it
+    (a duplicate included). Never raises: the caller decides what a miss means."""
+    frame = json.dumps(["EVENT", event])
+    try:
+        async with _FE_SLOTS, asyncio.timeout(_FE_BUDGET_SECONDS):
+            response = await _get_client().post("/", content=frame)
+    except (httpx.HTTPError, TimeoutError) as e:
+        logger.warning(f"search relay publish of {event.get('id')} failed: {e!r}")
+        return False
+    line = response.text.split("\n", 1)[0]
+    try:
+        answer = json.loads(line)
+    except ValueError:
+        answer = None
+    if (
+        response.status_code == 200
+        and isinstance(answer, list)
+        and len(answer) >= 3
+        and answer[0] == "OK"
+        and answer[2] is True
+    ):
+        return True
+    logger.warning(
+        f"search relay refused {event.get('id')}: HTTP {response.status_code} {line[:200]!r}"
+    )
+    return False
 
 
 async def fetch_events(nostr_filter: dict) -> list[dict]:

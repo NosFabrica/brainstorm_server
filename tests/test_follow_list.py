@@ -340,3 +340,38 @@ def test_event_that_passes_schema_but_fails_parse_is_400_not_500(
 
     assert response.status_code == 400
     assert mock_kind3_write.await_count == 0
+
+
+def test_a_written_list_is_forwarded_to_the_search_relay(
+    client, caller, mock_kind3_write
+):
+    body = _follow_body(caller)
+
+    client.post("/user/followList", json=body)
+
+    mock_kind3_write.forwarded.assert_awaited_once_with(body["signed_event"])
+
+
+def test_a_rejected_list_is_not_forwarded(client, caller, mock_kind3_write):
+    client.post("/user/followList", json={"signed_event": signed_kind3(caller.keys, [])})
+
+    mock_kind3_write.forwarded.assert_not_awaited()
+
+
+def test_a_failed_write_is_not_forwarded(client, caller, mock_kind3_write):
+    mock_kind3_write.side_effect = TransientError("deadlock")
+
+    with pytest.raises(TransientError):
+        client.post("/user/followList", json=_follow_body(caller))
+
+    mock_kind3_write.forwarded.assert_not_awaited()
+
+
+def test_a_forward_the_relay_refuses_still_answers_200(
+    client, caller, mock_kind3_write
+):
+    mock_kind3_write.forwarded.return_value = False
+
+    response = client.post("/user/followList", json=_follow_body(caller))
+
+    assert response.status_code == 200
