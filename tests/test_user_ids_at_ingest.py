@@ -65,16 +65,22 @@ def _p(*pubkeys) -> list:
     return [["p", pk] for pk in pubkeys]
 
 
+def _ev(tags: list) -> dict:
+    return {"id": "f" * 64, "created_at": 1, "pubkey": AUTHOR, "tags": tags}
+
+
+def _writes(session) -> list:
+    return [e for e in session.log if e[0] == "neo4j" and "OPTIONAL MATCH" not in e[1]]
+
+
 HANDLERS = {
-    3: lambda s: mod.process_event_kind_3(s, {"pubkey": AUTHOR, "tags": _p(T1, T2)}),
-    10000: lambda s: mod.process_event_kind_10000(
-        s, {"pubkey": AUTHOR, "tags": _p(T1, T2)}
-    ),
+    3: lambda s: mod.process_event_kind_3(s, _ev(_p(T1, T2))),
+    10000: lambda s: mod.process_event_kind_10000(s, _ev(_p(T1, T2))),
     1984: lambda s: mod.process_event_kind_1984(
         s, {"pubkey": AUTHOR, "tags": _p(T1, T2)}
     ),
     10040: lambda s: mod.process_event_kind_10040(
-        s, {"pubkey": AUTHOR, "tags": [["30382:rank", T1], ["30382:rank", T2]]}
+        s, _ev([["30382:rank", T1], ["30382:rank", T2]])
     ),
 }
 
@@ -99,9 +105,9 @@ def test_each_handler_sets_ids_on_the_author_and_every_target(wired, kind):
 def test_the_ids_are_committed_before_the_graph_write_opens(wired):
     session, _, _ = wired
     asyncio.run(HANDLERS[3](session))
-    kinds = [e[0] for e in session.log]
-    assert kinds[0] == "ids"
-    assert "ids" not in kinds[1:]
+    first_ids = session.log.index(next(e for e in session.log if e[0] == "ids"))
+    assert all("OPTIONAL MATCH" in e[1] for e in session.log[:first_ids])  # reads only
+    assert "ids" not in [e[0] for e in session.log[first_ids + 1 :]]
 
 
 def test_a_failed_id_call_leaves_the_graph_untouched(wired, monkeypatch):
@@ -113,7 +119,7 @@ def test_a_failed_id_call_leaves_the_graph_untouched(wired, monkeypatch):
     monkeypatch.setattr(mod, "ids_for", down)
     with pytest.raises(ConnectionError):
         asyncio.run(HANDLERS[3](session))
-    assert session.log == []
+    assert _writes(session) == []
 
 
 def test_a_node_holding_another_id_fails_the_event(wired, monkeypatch):
@@ -123,7 +129,7 @@ def test_a_node_holding_another_id_fails_the_event(wired, monkeypatch):
         asyncio.run(HANDLERS[3](session))
     assert T2 in str(err.value)
     # Raised inside the managed transaction, so the driver rolls it back.
-    assert len(session.log) == 1
+    assert len(_writes(session)) == 1
 
 
 def test_the_query_never_overwrites_an_id():
@@ -167,7 +173,7 @@ def test_the_onboarding_follow_list_takes_the_same_path(wired, monkeypatch):
     )
     asyncio.run(
         onboarding_service._write_follows_with_retry(
-            {"pubkey": AUTHOR, "kind": 3, "tags": _p(T1)}
+            {**_ev(_p(T1)), "kind": 3}
         )
     )
     assert set(calls[0]) == {AUTHOR, T1}
