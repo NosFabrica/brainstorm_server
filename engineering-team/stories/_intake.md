@@ -130,3 +130,23 @@ runs the **Standard** phases.
 points at; per-Policy limit; a Postgres ledger) and the ADR classification approved as proposed; caller keys for
 authentication, a rolling window per Policy, and the trial replaced. Gate-command deviation as for the dictionary, MCP
 and trial stories: `poe check_all` with integration tests deselected.
+
+---
+
+## 2026-12-15 — Signed-in readers call the AI gateway with their session
+
+**Raw request (operator):** "now that we have token limits, we need to allow users to use Sound AI in the Brainstorm
+Assistant and Observer. By default, Sound AI should be the model they use. They can always add their claude/codex, but
+it should not be necessary or they shouldn't even have to know this is a setting." Then: "Yes, go ahead with the
+server side first".
+
+**Classification:** Feature (new behavior). Light profile; Gate A found irreversibility triggers (an auth default, a
+cross-repo contract, response headers), so an ADR is owed and the story runs the **Standard** phases.
+
+**Story:** `stories/ai-gateway/2-signed-in-readers-call-the-gateway.md`. **ADR:** `decisions/ai-gateway/0002-signed-in-readers-call-the-gateway.md`.
+
+**Epic:** none. Builds on `stories/ai-gateway/1`. The UI half is a Brainstorm-UI story.
+
+**Gate A (2026-12-15, operator):** the approach put to them (a route taking the reader's session that charges the
+reader signed in; the tool fields; CORS) approved with "Yes, go ahead with the server side first". Gate-command
+deviation as for story 1: `poe check_all` with integration tests deselected.
