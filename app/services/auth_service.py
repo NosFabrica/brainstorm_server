@@ -1,6 +1,5 @@
 import secrets
 from datetime import timedelta
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
@@ -9,17 +8,13 @@ from app.core.admin_whitelist import get_whitelisted_pubkeys
 from app.core.config import settings
 from app.core.loggr import loggr
 from app.core.redis_db import redis_client
-from app.db_models import LOGIN_CLIENT_LENGTH, LOGIN_CLIENT_TAG_LENGTH
 from app.repos.brainstorm_nsec import (
     brainstorm_nsec_exists_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
 )
-from app.repos.login_client_repo import (
-    record_login_client_on_db,
-    set_signup_client_on_db,
-)
 from app.repos.user_id_repo import ids_for
 from app.schemas.schemas import AuthSuccessfulToken
+from app.services.login_client_service import login_source, record_login_client
 from app.services.session_service import current_session_version
 from app.utils.auth.auth_util import create_jwt_token
 from app.utils.nostr import event_tags, first_tag_value
@@ -68,36 +63,6 @@ async def _ensure_user_id(pubkey: str) -> None:
         logger.exception("Could not give %s a user id at login", pubkey)
 
 
-def _origin_host(request: Request) -> str | None:
-    origin = request.headers.get("origin")
-    if not origin:
-        return None
-    try:
-        host = urlsplit(origin).hostname
-    except ValueError:
-        return None
-    return host[:LOGIN_CLIENT_LENGTH] if host else None
-
-
-async def _record_login_client(
-    db: AsyncDBSession,
-    pubkey: str,
-    created: bool,
-    client_tag: str | None,
-    origin_host: str | None,
-) -> None:
-    # Attribution never blocks a login: a failed write rolls back to the savepoint.
-    try:
-        async with db.begin_nested():
-            client = await record_login_client_on_db(
-                db, pubkey, client_tag, origin_host
-            )
-            if created:
-                await set_signup_client_on_db(db, pubkey, client)
-    except Exception:
-        logger.exception("Could not record the login client for %s", pubkey)
-
-
 async def verify_nostr_auth_challenge(
     db: AsyncDBSession, request: Request, pubkey: str, raw_event: dict
 ) -> AuthSuccessfulToken:
@@ -125,9 +90,7 @@ async def verify_nostr_auth_challenge(
     _, created = await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(
         db, pubkey
     )
-    tag = first_tag_value(tags, "client")
-    client_tag = tag[:LOGIN_CLIENT_TAG_LENGTH] if tag else None
-    await _record_login_client(db, pubkey, created, client_tag, _origin_host(request))
+    await record_login_client(db, pubkey, login_source(request, tags), signup=created)
     await db.commit()
     await _ensure_user_id(pubkey)
     return generate_authentication_token(

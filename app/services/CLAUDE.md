@@ -12,6 +12,7 @@ publishing — and routers just thin-wrap them.
 |---|---|---|
 | `auth_service.py` | 93 | Nostr login: issue the single-use challenge (Redis), verify the signed login event against it, apply the new-Observer limit, give the account its User id (best-effort; a Scorecard error is logged, the login goes on), mint the session JWT at the user's current session version. |
 | `session_service.py` | 32 | Session versions: `current_session_version` (the cached read, via `repos/session_version_repo.py` — the same path `verify_token` checks against) and `revoke_sessions` (bump, and end every MCP grant of the person in the same transaction, with or without an account row; commits itself, then writes the cache through — see **Transactions**). |
+| `login_client_service.py` | 62 | Login attribution: `login_source` (the login event's `client` tag, else the `Origin` host, each cut to its column), `record_login_client` (the `login_client` upsert and, on signup, `signup_client`, inside a savepoint) and `list_login_clients` for the admin route. |
 | `user_service.py` | 422 | Everything under `/user/*`: graph fetches, stats, connection pagination, assistant-profile publish, GrapeRank trigger throttling (`enforce_graperank_trigger_block`). The biggest service. |
 | `graperank_readiness.py` | 33 | `ensure_follows_ready(pubkey)` (over `check_follows_ready`): `POST /user/graperank` queues a run only for an Observer with a User id (`ids_for(..., create=False)`) and follows (the scheduler's `has_grapevine`), else 409 with `detail={"code": "FOLLOWS_NOT_READY", "message": ...}`. A failing check fails open. |
 | `brainstorm_request_service.py` | 157 | GrapeRank job lifecycle: create, status, result attach, error capture, throttle decisions. |
@@ -137,6 +138,12 @@ the client hears no. Left to `get_db`, a failed commit would follow tokens that 
 
 Don't extend this to new subsystems without the same kind of reason.
 
+**A best-effort write** goes inside a savepoint too.
+`login_client_service.record_login_client` is the one exception to "writes must
+succeed" (BIBLE § 3): attribution is not source of truth for a login, so a failed
+write is logged and rolled back to the savepoint, and the login goes on. A
+`signup_client` lost that way stays null.
+
 **Retrying a write that may violate a unique constraint** goes inside a
 savepoint, or the failed statement poisons the surrounding transaction:
 
@@ -169,7 +176,7 @@ process; if/when you horizontally scale the server, push this flag into Redis.
 ### `auth_service.py`
 
 - `generate_nostr_auth_challenge(pubkey)` → a nonce stored in Redis (`nostr:challenge:{nonce}` → pubkey, 5 min).
-- `verify_nostr_auth_challenge(db, request, pubkey, signed_event)` → checks the kind-22242 login event, consumes its challenge (GETDEL), rate-limits only verifies that would create an Observer (`request` is for the client IP), records the login's client (`client` tag, else `Origin` host, else unknown) in `login_client` and, for a new Observer, `brainstorm_nsec.signup_client`, commits, then mints the JWT via `app/utils/auth/auth_util.py`.
+- `verify_nostr_auth_challenge(db, request, pubkey, signed_event)` → checks the kind-22242 login event, consumes its challenge (GETDEL), rate-limits only verifies that would create an Observer (`request` is for the client IP), records the login's client through `login_client_service` (`client` tag, else `Origin` host, else unknown) in `login_client` and, for a new Observer, `brainstorm_nsec.signup_client`, commits, then mints the JWT via `app/utils/auth/auth_util.py`.
 
 ### `user_service.py`
 

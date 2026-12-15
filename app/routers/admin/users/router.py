@@ -16,7 +16,6 @@ from app.repos.brainstorm_request_repo import (
     build_recent_active_pubkeys_stmt,
     build_recent_brainstorm_requests_stmt,
 )
-from app.repos.login_client_repo import list_login_clients_on_db
 from app.repos.scheduling_repo import (
     get_default_scheduling_on_db,
     get_scheduling_on_db,
@@ -42,6 +41,7 @@ from app.services.brainstorm_request_service import (
     brainstorm_request_db_obj_to_schema_converter,
     create_brainstorm_request,
 )
+from app.services.login_client_service import list_login_clients
 from app.services.publish_drift import RESYNC_TARGETS, ResyncTarget
 from app.services.relay_audit_service import audit_observer_relay
 from app.services.session_service import revoke_sessions
@@ -189,7 +189,7 @@ async def get_user_login_clients_endpoint(
     pubkey: str,
     db: AsyncDBSession = Depends(dependency=get_db),
 ) -> GetAdminLoginClientsResponse:
-    rows = await list_login_clients_on_db(db, pubkey)
+    rows = await list_login_clients(db, pubkey)
     return GetAdminLoginClientsResponse(
         data=[AdminLoginClient.model_validate(r) for r in rows]
     )

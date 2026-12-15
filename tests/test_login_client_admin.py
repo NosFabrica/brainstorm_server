@@ -46,9 +46,7 @@ def test_a_users_login_clients_are_listed(admin_client, monkeypatch):
         ),
     ]
     lister = AsyncMock(return_value=rows)
-    monkeypatch.setattr(
-        "app.routers.admin.users.router.list_login_clients_on_db", lister
-    )
+    monkeypatch.setattr("app.routers.admin.users.router.list_login_clients", lister)
 
     r = admin_client.get(f"/admin/users/{PUBKEY}/clients")
 

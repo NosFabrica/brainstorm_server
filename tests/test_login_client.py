@@ -1,15 +1,11 @@
-"""Which client a login came from: the login event's `client` tag, else the Origin host.
-
-Driven through the real /verify route; the Observer table and the login_client
-writes are faked, so this pins what gets recorded, not the SQL.
-"""
+"""Which client /verify records for a login; the Observer table and the writes are faked."""
 
 import json
 
 import pytest
 from nostr_sdk import EventBuilder, Keys, Kind, Tag
 
-from app.services import auth_service
+from app.services import login_client_service
 from tests.test_login_rate_limit import observers, redis  # noqa: F401
 
 
@@ -21,7 +17,9 @@ def recorded(monkeypatch) -> list[tuple[str, str | None, str | None]]:
         rows.append((pubkey, client_tag, origin_host))
         return client_tag or origin_host
 
-    monkeypatch.setattr(auth_service, "record_login_client_on_db", _record)
+    monkeypatch.setattr(
+        login_client_service, "upsert_login_client_by_pubkey_on_db", _record
+    )
     return rows
 
 
@@ -85,7 +83,7 @@ def signups(monkeypatch) -> dict[str, str | None]:
     async def _set(_db, pubkey, client):
         rows[pubkey] = client
 
-    monkeypatch.setattr(auth_service, "set_signup_client_on_db", _set)
+    monkeypatch.setattr(login_client_service, "set_signup_client_by_pubkey_on_db", _set)
     return rows
 
 
@@ -123,7 +121,9 @@ def test_a_failed_client_write_does_not_block_the_login(client, monkeypatch):
     async def _fail(*_args):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(auth_service, "record_login_client_on_db", _fail)
+    monkeypatch.setattr(
+        login_client_service, "upsert_login_client_by_pubkey_on_db", _fail
+    )
 
     response = _login(client, Keys.generate(), extra_tags=[["client", "Amethyst"]])
 

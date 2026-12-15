@@ -65,14 +65,14 @@ Per-user state. Pubkey is the PK (one row per user).
 | `last_published_pubkeys` | bytes (LargeBinary) | concatenated 32-byte hex pubkeys, no separator — see [../repos/CLAUDE.md](../repos/CLAUDE.md) for the safe accessors |
 | `last_published_graperank_request_id` | int FK → `brainstorm_request.private_id` | back-link to the latest publishing job |
 | `treasure_map_on` | bool, default false | the customer's choice for their Assistant's Treasure Map (its own kind 10040): list its live duties, or none. Written only by `POST /user/assistantTreasureMap` |
-| `signup_client` | str(255), nullable | the `login_client.client` of the login that created the account; null when created another way. Written once, by `auth_service` |
+| `signup_client` | str(255), nullable | the `login_client.client` of the login that created the account; null when created another way. Written once, by `login_client_service` |
 
 **Watch out**: the `nsec` *vs* `encrypted_nsec` duality is a migration artefact. New code should write `encrypted_nsec` and ignore `nsec`. The repo helpers handle the fallback for old rows.
 
 ### `LoginClient` — `login_client`
 
 Which clients each user logs in from: one row per `(pubkey, client)`, upserted
-by every `/verify` (`auth_service`, via `repos/login_client_repo.py`). Read by
+by every `/verify` (`login_client_service`, via `repos/login_client_repo.py`). Read by
 the admin users list (`last_client`) and `GET /admin/users/{pubkey}/clients`.
 
 | Column | Type | Notes |

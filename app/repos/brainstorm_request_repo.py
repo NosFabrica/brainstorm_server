@@ -22,11 +22,10 @@ from app.db_models import (
     BrainstormNsec,
     BrainstormRequest,
     BrainstormRequestStatus,
-    LoginClient,
     Scheduling,
     TriggerSource,
 )
-from app.repos.login_client_repo import LOGIN_CLIENT_RECENT_FIRST
+from app.repos.login_client_repo import build_last_login_client_subquery
 from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.error_codes import ErrorCode
 from app.utils.datetimes import as_naive_utc, utc_now
@@ -180,13 +179,7 @@ def build_recent_active_pubkeys_stmt(
     direction = asc if order == SortOrder.asc else desc
 
     br_latest = BrainstormRequest.__table__.alias("br_latest")
-    last_client = (
-        select(LoginClient.client)
-        .where(LoginClient.pubkey == latest_subq.c.pubkey)
-        .order_by(*LOGIN_CLIENT_RECENT_FIRST)
-        .limit(1)
-        .scalar_subquery()
-    )
+    last_client = build_last_login_client_subquery(latest_subq.c.pubkey)
     return (
         select(
             latest_subq.c.pubkey,

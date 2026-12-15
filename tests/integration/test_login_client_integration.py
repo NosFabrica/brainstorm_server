@@ -1,5 +1,4 @@
-"""login_client against real Postgres: the upsert, the generated `client` and
-NULLS NOT DISTINCT. Requires migrations at head; deselect with `-m 'not integration'`."""
+"""login_client against real Postgres: the upsert, the generated `client`, NULLS NOT DISTINCT."""
 
 import asyncio
 import secrets
@@ -19,9 +18,9 @@ from app.repos.brainstorm_request_repo import (
     create_brainstorm_request_on_db,
 )
 from app.repos.login_client_repo import (
-    list_login_clients_on_db,
-    record_login_client_on_db,
-    set_signup_client_on_db,
+    list_login_clients_by_pubkey_on_db,
+    set_signup_client_by_pubkey_on_db,
+    upsert_login_client_by_pubkey_on_db,
 )
 
 pytestmark = pytest.mark.integration
@@ -53,7 +52,7 @@ def run(main):
 
 async def _login(factory, pubkey, client_tag, origin_host):
     async with factory() as db:
-        await record_login_client_on_db(db, pubkey, client_tag, origin_host)
+        await upsert_login_client_by_pubkey_on_db(db, pubkey, client_tag, origin_host)
         await db.commit()
 
 
@@ -61,7 +60,7 @@ async def _clients(factory, pubkey):
     async with factory() as db:
         return [
             (r.client, r.client_tag, r.origin_host, r.login_count)
-            for r in await list_login_clients_on_db(db, pubkey)
+            for r in await list_login_clients_by_pubkey_on_db(db, pubkey)
         ]
 
 
@@ -90,7 +89,7 @@ def test_unknown_logins_share_one_row():
 def test_the_user_list_carries_signup_and_last_client():
     async def main(factory, pubkey):
         async with factory() as db:
-            await set_signup_client_on_db(db, pubkey, "nostria.app")
+            await set_signup_client_by_pubkey_on_db(db, pubkey, "nostria.app")
             await create_brainstorm_request_on_db(db, "graperank", pubkey, pubkey)
             await db.commit()
         await _login(factory, pubkey, None, "nostria.app")

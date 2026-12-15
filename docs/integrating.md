@@ -35,7 +35,7 @@ Without the tag, we fall back to the request's `Origin` header, which only brows
 
 ## 3. Get the user scored
 
-1. `POST /user/graperank` queues a score run. `403` means a run was requested too recently; try again later.
+1. `POST /user/graperank` queues a score run. `409` with `detail.code` `FOLLOWS_NOT_READY` means the user's follow list hasn't reached us yet, `403` that a run was requested too recently, and `429` that the user's run quota is used up (`detail` says when it resets).
 2. `GET /user/history` returns `ta_pubkey`, the key that signs the user's kind 30382 scores, and `last_time_calculated_graperank`, which is null until the first run finishes.
 3. `GET /setup/{pubkey}` (no auth) returns the kind 10040 rows that point at Brainstorm. Publish them in the user's own kind 10040.
 
@@ -44,5 +44,5 @@ Scores are published to `wss://scores.brainstorm.world`.
 ## Limits and errors
 
 - Auth failures: `401` with a `detail` message. Sign in again.
-- Rate limits: `429` with `Retry-After`.
+- Rate limits: `429`. Per-IP limits carry `Retry-After`; the run quota's `429` doesn't.
 - CORS allows any origin, and no cookies are used.
