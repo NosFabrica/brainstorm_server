@@ -1036,9 +1036,10 @@ class AiUsageSummary(BaseModel):
     used_tokens: int
     limit_tokens: int | None
     window_seconds: int
-    resets_at: datetime | None
-    # The Policy's name, as the subscription view calls it.
-    tier: str | None
+    # An instant (`Z`), as the browser reads it.
+    resets_at: Instant
+    # The Policy's name. Not `tier`: that is a GrapeRank band elsewhere.
+    policy: str | None
 
 
 class AiUsageCallItem(BaseModel):
@@ -1055,8 +1056,8 @@ class AiUsageCallItem(BaseModel):
     charged_tokens: int | None
     estimated: bool
     upstream_status: int | None
-    started_at: datetime
-    ended_at: datetime | None
+    started_at: Instant
+    ended_at: Instant
 
     model_config = {"from_attributes": True}
 

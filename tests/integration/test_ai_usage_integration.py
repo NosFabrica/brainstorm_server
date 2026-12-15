@@ -161,7 +161,7 @@ def test_a_reader_without_a_row_is_metered_on_the_default_policy():  # I2
             assert refused.value.limit == 0
             async with db_session() as db:
                 summary = await ai_quota.usage_summary(db, pubkey)
-            assert summary.limit_tokens == 0 and summary.tier == default.name
+            assert summary.limit_tokens == 0 and summary.policy == default.name
         finally:
             async with db_session() as db:
                 await db.execute(

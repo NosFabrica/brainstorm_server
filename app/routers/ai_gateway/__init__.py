@@ -2,13 +2,22 @@
 with each reader's tokens counted and limited by their Policy. Off unless
 AI_GATEWAY_ENABLED; see this package's CLAUDE.md."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.config import settings
 
 GATEWAY_PREFIX = "/ai"
 USER_USAGE_PREFIX = "/user"
 ADMIN_USAGE_PREFIX = "/admin/aiUsage"
+
+# Off, `/user/aiUsage` would otherwise be answered by the public
+# `/user/{pubkey}` lookup as a profile, with a 200: it is a 404 instead.
+_off_router = APIRouter()
+
+
+@_off_router.get(USER_USAGE_PREFIX + "/aiUsage", include_in_schema=False)
+async def _no_ai_usage() -> None:
+    raise HTTPException(status_code=404, detail="Not Found")
 
 
 def include_ai_gateway_routers(target: APIRouter) -> None:
@@ -17,6 +26,7 @@ def include_ai_gateway_routers(target: APIRouter) -> None:
     router, so `/admin/aiUsage` is matched first and `/user/aiUsage` is never
     read as `/user/{pubkey}`."""
     if not settings.ai_gateway_enabled:
+        target.include_router(_off_router)
         return
     from app.routers.admin.router import verify_admin_access
     from app.routers.ai_gateway.auth import verify_ai_caller

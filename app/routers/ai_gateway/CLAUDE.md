@@ -4,7 +4,9 @@ The metered way to GetSoundAI's OpenAI-compatible model server: services such as
 SoundAI through here, and each reader's tokens are counted and limited by their Policy
 ([ADR ai-gateway/0001](../../../engineering-team/decisions/ai-gateway/0001-a-metered-soundai-gateway.md),
 [story](../../../engineering-team/stories/ai-gateway/1-metered-soundai-gateway.md)). Mounted only when
-`AI_GATEWAY_ENABLED` (`include_ai_gateway_routers`, before `admin_router` and the public `/user` router).
+`AI_GATEWAY_ENABLED` (`include_ai_gateway_routers`, before `admin_router` and the public `/user` router). Off, it
+mounts only a hidden `GET /user/aiUsage` that answers 404, so the public `/user/{pubkey}` can't answer it as a
+profile.
 
 | Route | Auth | What it does |
 |---|---|---|
@@ -17,11 +19,12 @@ SoundAI through here, and each reader's tokens are counted and limited by their 
   compared in constant time against every entry. The name goes on `request.state.ai_caller` and in the ledger. No
   JWT and no NIP-98: callers are services, which name the reader in the body's `user` (64 lowercase hex).
 - **The rules** (`router.checked`): `model` in `AI_GATEWAY_MODELS`, `user` a hex pubkey, `max_tokens` an integer
-  1..32,000, `messages` a non-empty list, no field twice, only `model`, `messages`, `user`, `max_tokens`, `stream`,
-  `stream_options`, `temperature`, `top_p`, `stop`; a streamed call must ask for
+  1..32,000 (each name at most 100 characters, the ledger's `model` column; the settings check it), `messages` a non-empty list, no field twice, only `model`, `messages`, `user`, `max_tokens`, `stream`,
+  `stream_options`, `temperature`, `top_p`, `stop`; `stream`, if present, a boolean; a streamed call must ask for
   `stream_options.include_usage: true`, which is how SoundAI reports what a stream cost.
 - **Order of refusals**: 401 (key), 422 (body), 429 `X-Reason: ai-gateway-busy` (`Slots`, at most
-  `AI_GATEWAY_MAX_CONCURRENT_CALLS` per process, `Retry-After: 30`), 429 `X-Reason: ai-token-quota` (`Retry-After`
+  `AI_GATEWAY_MAX_CONCURRENT_CALLS` per process, `Retry-After: 30`; every caller shares them, so a benchmark call
+  during a print makes the print a 429, which the Observer waits 15 minutes on), 429 `X-Reason: ai-token-quota` (`Retry-After`
   until the window lets enough go; none for a limit of 0), 503 `X-Reason: ai-usage-unavailable` (the ledger or the
   Policy can't be read, or no Policy resolves: metering never fails open). SoundAI's own errors pass through with no
   `X-Reason`; unreachable, or an answer that won't decode, is 502 `X-Reason: soundai-unreachable`.

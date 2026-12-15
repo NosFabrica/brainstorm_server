@@ -81,7 +81,8 @@ class QuotaRefused(Exception):
             return f"AI isn't included in your plan ({self.limit} tokens per {window})."
         return (
             f"AI token limit reached: {self.limit} tokens per {window}. "
-            f"Resets at {self.resets_at.isoformat()}."
+            # Stored naive UTC: said as an instant.
+            f"Resets at {self.resets_at.isoformat()}Z."
         )
 
 
@@ -262,7 +263,7 @@ async def usage_summary(db: AsyncDBSession, pubkey: str) -> AiUsageSummary:
         limit_tokens=limit,
         window_seconds=window,
         resets_at=reset_at(rows, limit=limit, window_seconds=window),
-        tier=policy.name,
+        policy=policy.name,
     )
 
 
@@ -283,4 +284,6 @@ async def admin_usage_view(
             )
     except _STORE_ERRORS as e:
         raise AiUsageUnavailable from e
-    return AdminAiUsageView(pubkey=pubkey, calls=calls, **summary.model_dump())
+    # dict(), not model_dump(): the dump runs the Instant serializer, and the
+    # string it makes would come back as an aware datetime.
+    return AdminAiUsageView(pubkey=pubkey, calls=calls, **dict(summary))

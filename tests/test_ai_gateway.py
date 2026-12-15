@@ -144,8 +144,14 @@ def test_off_by_default_the_app_serves_no_ai_route():  # U1
 
     paths = [getattr(r, "path", "") for r in routes_of(app)]
     for prefix in GATEWAY_PATHS:
-        assert not [p for p in paths if p.startswith(prefix)]
         assert not [p for p in app.openapi()["paths"] if p.startswith(prefix)]
+    # Only the hidden 404 that keeps `/user/{pubkey}` off `/user/aiUsage`.
+    assert [p for p in paths if p.startswith(GATEWAY_PATHS)] == ["/user/aiUsage"]
+    client = TestClient(app)
+    assert client.get(MODELS, headers=caller()).status_code == 404
+    # Not answered as a profile by the public `/user/{pubkey}` lookup.
+    assert client.get("/user/aiUsage").status_code == 404
+    assert client.get("/admin/aiUsage/" + READER).status_code == 404
 
 
 def test_include_mounts_nothing_when_off_and_all_routes_when_on(gw, monkeypatch):  # U1b
@@ -154,7 +160,8 @@ def test_include_mounts_nothing_when_off_and_all_routes_when_on(gw, monkeypatch)
     monkeypatch.setattr(settings, "ai_gateway_enabled", False)
     off = APIRouter()
     include_ai_gateway_routers(off)
-    assert routes_of(off) == []
+    assert [r.path for r in routes_of(off)] == ["/user/aiUsage"]
+    assert not [r for r in routes_of(off) if getattr(r, "include_in_schema", True)]
 
     monkeypatch.setattr(settings, "ai_gateway_enabled", True)
     on = APIRouter()
@@ -241,6 +248,15 @@ def test_on_needs_valid_caller_keys(keys):  # U2c
     assert "AI_GATEWAY_CALLER_KEYS" in message
     for key in (OBSERVER_KEY, OBSERVER_KEY[:20], "short-key"):
         assert key not in message
+
+
+@pytest.mark.parametrize(
+    "models", ["", " , ", "m" * 101], ids=["empty", "only commas", "a name too long"]
+)
+def test_on_needs_model_names_the_ledger_can_hold(models):  # U2c
+    with pytest.raises(ValidationError) as refused:
+        _on(ai_gateway_models=models)
+    assert "AI_GATEWAY_MODELS" in str(refused.value)
 
 
 def test_same_name_twice_is_allowed_for_rotation():  # U2c
@@ -374,6 +390,8 @@ def test_models_is_not_limited_by_the_slots(gw):
         (chat_body(messages="hi"), "messages"),
         (chat_body(reasoning_effort="high"), "reasoning_effort"),
         (chat_body(stream=True), "include_usage"),
+        (chat_body(stream="true", stream_options={"include_usage": True}), "stream"),
+        (chat_body(stream=1), "stream"),
         (
             chat_body(stream=True, stream_options={"include_usage": False}),
             "include_usage",
@@ -399,6 +417,8 @@ def test_models_is_not_limited_by_the_slots(gw):
         "messages not a list",
         "extra field",
         "stream without stream_options",
+        "stream a string",
+        "stream 1",
         "stream with include_usage false",
     ],
 )
@@ -453,7 +473,7 @@ def test_over_the_limit_is_a_429_and_nothing_is_sent(gw):  # U6c
     assert answer.headers["x-reason"] == "ai-token-quota"
     assert answer.headers["retry-after"] == "3600"
     detail = answer.json()["detail"]
-    assert "1000 tokens per 30 days" in detail and "2026-12-15T13:00:00" in detail
+    assert "1000 tokens per 30 days" in detail and "2026-12-15T13:00:00Z" in detail
     assert gw.upstream.requests == []
     assert gw.metering.settles == []
     assert slots().in_use == 0
@@ -1019,6 +1039,36 @@ def test_slot_is_freed_and_settled_left_when_the_caller_disconnects(
     assert settled["charge"].estimated is True
 
 
+def test_a_caller_cancelled_mid_stream_is_still_settled(gw):  # U9b, U10
+    """The full app stack (its middleware) cancels the task reading the body,
+    so the cancellation lands inside the relay, under a cancelled scope that
+    cancels every await after it: the settlement must be shielded from it."""
+    import anyio
+
+    stream = Endless()
+    gw.upstream.reply = lambda r: httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=stream
+    )
+
+    async def run() -> None:
+        answer = await forward(streamed_body())
+
+        async def consume() -> None:
+            async for _ in answer.body_iterator:
+                pass
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(consume)
+            await asyncio.sleep(0.01)
+            group.cancel_scope.cancel()
+
+    asyncio.run(run())
+    [settled] = gw.metering.settles
+    assert settled["status"] is AiUsageStatus.LEFT
+    assert slots().in_use == 0
+    assert stream.closed
+
+
 def test_a_slot_held_15_minutes_is_taken_as_leaked(gw, monkeypatch):  # U10
     module = gateway_router_module()
     now = [1_000.0]
@@ -1114,7 +1164,7 @@ def test_user_ai_usage_is_not_answered_as_a_profile(gw, monkeypatch):  # U12b
             limit_tokens=None,
             window_seconds=2_592_000,
             resets_at=None,
-            tier="Free",
+            policy="Free",
         )
     )
     monkeypatch.setattr(ai_quota, "usage_summary", summary)

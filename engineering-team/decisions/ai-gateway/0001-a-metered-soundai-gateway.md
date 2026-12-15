@@ -12,7 +12,9 @@ fallback writer, as of `3272a3e`): for a reader with no AI model of their own it
 with SoundAI, calling it directly with the deployment's `FALLBACK_URL`/`FALLBACK_KEY` and OpenAI's `user` field set to
 the reader's pubkey (its `EndUserField` interceptor). It is limited to one edition a day per reader, and
 `FALLBACK_PARALLELISM` calls at once. Its writer already asks for `stream_options.include_usage` on every streamed
-call and reads the `usage` frame (`generator/…/frontpage/Writer.kt`). It lists `/v1/models` before a print. A failure
+call and reads the `usage` frame (`generator/…/frontpage/Writer.kt`). Its fallback doesn't list `/v1/models` (its model
+is `FALLBACK_MODEL`; only an owner's own key is listed before a print), so the gateway's `/models` is for other
+callers and checks. A failure
 before the first answer spends nothing on its side: it forgets the run and tries again 15 minutes later
 (`FALLBACK_UNAVAILABLE`).
 
@@ -167,7 +169,7 @@ answer as `FALLBACK_UNAVAILABLE`: nothing spent, tried again 15 minutes later.
 
 ### D7 — The reads
 
-`GET /user/aiUsage`: `{used_tokens, limit_tokens, window_seconds, resets_at, tier}` for the caller's own pubkey.
+`GET /user/aiUsage`: `{used_tokens, limit_tokens, window_seconds, resets_at, policy}` for the caller's own pubkey.
 `resets_at` is null unless `used ≥ limit`; then it is the earliest time at which the rows still in the window sum
 below the limit (the start of the oldest row whose expiry gets there, plus the window). `GET /admin/aiUsage/{pubkey}`:
 the same summary plus `pubkey` and `calls`, a page of the reader's rows, newest first. Both answer 503 with

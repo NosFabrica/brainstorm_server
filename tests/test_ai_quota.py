@@ -127,7 +127,7 @@ def test_refusal_detail_names_limit_window_and_reset():  # U6c
     )
     assert refusal.detail == (
         "AI token limit reached: 5000 tokens per 1 day. "
-        "Resets at 2026-12-15T14:00:00."
+        "Resets at 2026-12-15T14:00:00Z."
     )
     zero = ai_quota.QuotaRefused(
         limit=0, window_seconds=WINDOW, resets_at=None, now=NOW
@@ -565,3 +565,44 @@ def test_a_body_too_large_to_parse_counts_as_text():
     meter.finish()
     assert meter.usage is None
     assert meter.text_chars == MAX_PARSED_BODY_BYTES + len(chunk)
+
+
+def _compiled(statement) -> str:
+    from sqlalchemy.dialects import postgresql
+
+    return str(
+        statement.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+
+
+def test_a_row_in_flight_counts_its_reservation():  # U6, m4 without PostgreSQL
+    counted = _compiled(ai_usage_repo._COUNTED)
+    assert (
+        "WHEN (ai_usage.status = 'in_flight') THEN ai_usage.reserved_tokens" in counted
+    )
+    assert "ELSE coalesce(ai_usage.charged_tokens, 0)" in counted
+
+
+def test_settle_only_touches_a_row_in_flight():  # U9, m2 without PostgreSQL
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=0))
+    settled = asyncio.run(
+        ai_usage_repo.settle_usage_on_db(
+            db,
+            7,
+            status=AiUsageStatus.ANSWERED,
+            upstream_status=200,
+            prompt_tokens=1,
+            completion_tokens=2,
+            charged_tokens=3,
+            estimated=False,
+            ended_at=datetime(2026, 12, 15),
+        )
+    )
+    assert settled is False, "a row already settled is reported as not settled"
+    [statement] = db.execute.await_args.args
+    where = _compiled(statement).split(" WHERE ", 1)[1]
+    assert "ai_usage.id = 7" in where
+    assert "ai_usage.status = 'in_flight'" in where

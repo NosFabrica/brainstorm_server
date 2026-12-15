@@ -337,6 +337,12 @@ class Settings(BaseSettings):
         if base.scheme != "https" or not base.hostname:
             raise ValueError("SOUNDAI_BASE_URL must be an https:// URL with a host")
         parse_caller_keys(self.ai_gateway_caller_keys)
+        models = [m.strip() for m in self.ai_gateway_models.split(",") if m.strip()]
+        if not models or any(len(m) > 100 for m in models):
+            # The ledger's `model` column holds 100 characters.
+            raise ValueError(
+                "AI_GATEWAY_MODELS needs 1+ model names of at most 100 characters"
+            )
         return self
 
     @model_validator(mode="after")

@@ -117,7 +117,7 @@ def _ledger(
             1000,
             [(NOW - timedelta(days=2), 800), (NOW - timedelta(days=1), 300)],
             1100,
-            (NOW - timedelta(days=2) + timedelta(seconds=WINDOW)).isoformat(),
+            (NOW - timedelta(days=2) + timedelta(seconds=WINDOW)).isoformat() + "Z",
         ),
     ],
     ids=["uncapped", "under", "over"],
@@ -135,7 +135,7 @@ def test_user_ai_usage_answers_own_summary(
         "limit_tokens": limit,
         "window_seconds": WINDOW,
         "resets_at": resets,
-        "tier": "Paid",
+        "policy": "Paid",
     }
     # The signed-in reader's own, read over their window.
     assert seen["policy_for"] == READER and seen["rows_for"] == READER
@@ -146,7 +146,7 @@ def test_a_limit_of_zero_reads_with_no_reset(reads, monkeypatch):  # S9
     _ledger(monkeypatch, limit=0, rows=[], name="Free")
     data = TestClient(mounted_app(reads)).get(USER_USAGE).json()["data"]
     assert data["limit_tokens"] == 0 and data["resets_at"] is None
-    assert data["used_tokens"] == 0 and data["tier"] == "Free"
+    assert data["used_tokens"] == 0 and data["policy"] == "Free"
 
 
 @pytest.mark.parametrize(
@@ -278,7 +278,8 @@ def test_admin_ai_usage_answers_summary_and_newest_first_calls(
     assert "code" not in body, "the admin read is raw, not enveloped"
     assert body["pubkey"] == READER
     assert body["used_tokens"] == 109 and body["limit_tokens"] == 100
-    assert body["resets_at"] == (older + timedelta(seconds=WINDOW)).isoformat()
+    assert body["resets_at"] == (older + timedelta(seconds=WINDOW)).isoformat() + "Z"
+    assert body["calls"]["items"][1]["started_at"] == older.isoformat() + "Z"
     assert [c["id"] for c in body["calls"]["items"]] == [2, 1]
     assert body["calls"]["items"][0]["status"] == "in_flight"
     assert body["calls"]["size"] == 10

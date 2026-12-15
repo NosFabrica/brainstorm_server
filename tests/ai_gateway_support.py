@@ -144,6 +144,9 @@ class Metering:
         return ai_quota.Admitted(usage_id=len(self.admits), admission=self.admission)
 
     async def settle(self, usage_id: int, **kwargs: Any) -> None:
+        # Yields first, as the real one's database write does: a settle left
+        # unshielded from a leaving caller's cancellation never records.
+        await asyncio.sleep(0)
         self.settles.append({"usage_id": usage_id, **kwargs})
 
 

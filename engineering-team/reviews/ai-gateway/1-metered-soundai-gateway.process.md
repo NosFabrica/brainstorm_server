@@ -30,3 +30,6 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   caller key, grace at a limit of 0, the reservation not committed, the slot kept on a quota refusal, a second
   settle overwriting, malformed `usage` trusted, a cut-short stream not marked, `OSError` not mapped to 503); each
   failed a test.
+- Gate B (independent reviewer): PASS with should-fix, four should-fixes and six notes. All four should-fixes and
+  notes 2–6 fixed after the first commit; note 1 is an OPEN.md row. Fixing should-fix 1 turned up a bug in the admin
+  read (`model_dump()` re-parsed the `Z` as an aware time), also fixed. See the review's Response.

@@ -97,7 +97,7 @@ by the Policy their plan grants, so that each plan's AI allowance is enforced an
       422 (the column is NOT NULL), not a 500.
 - [ ] **AC12 — the reader sees their own usage.** `GET /user/aiUsage` (`verify_token`, the caller's own pubkey only)
       answers, in the success envelope: `used_tokens`, `limit_tokens` (null when uncapped), `window_seconds`,
-      `resets_at` (null unless `used ≥ limit`), and the Policy's name as `tier`. It is matched before the public
+      `resets_at` (null unless `used ≥ limit`), and the Policy's name as `policy`. It is matched before the public
       `/user/{pubkey}` lookup. A ledger or Policy that can't be read is a 503 with `X-Reason: ai-usage-unavailable`
       (this read and AC13's).
 - [ ] **AC13 — admins see anyone's.** `GET /admin/aiUsage/{pubkey}` (`verify_token` + `verify_admin_access`) answers the

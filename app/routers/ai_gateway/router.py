@@ -146,7 +146,11 @@ def _breaks_a_rule(body: Any) -> str | None:
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
         return "messages must be a non-empty list"
-    if body.get("stream") is True:
+    stream = body.get("stream", False)
+    if not isinstance(stream, bool):
+        # SoundAI might stream on a truthy value the usage rule below skips.
+        return "stream must be true or false"
+    if stream:
         options = body.get("stream_options")
         if not isinstance(options, dict) or options.get("include_usage") is not True:
             # Metering reads the usage SoundAI reports at the end of a stream.
