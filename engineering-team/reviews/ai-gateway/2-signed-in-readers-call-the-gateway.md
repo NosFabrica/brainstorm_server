@@ -348,7 +348,8 @@ a test assertion. The seven notes are small or follow-ups.
    grace. Tests: `test_a_reader_past_the_limit_gets_no_grace` (no grace lookup, no insert, `QuotaRefused`), the grace
    test now asserts the lookup is for the same caller, and the lookup's SQL is asserted to name the caller. Mutants
    "reader gets grace" and "grace across callers" are both killed. The integration test's grace case uses one caller
-   (`observer`) throughout and is unaffected; it was not run here (no Neo4j).
+   (`observer`) throughout; `tests/integration/test_ai_usage_integration.py` run on the local stack's PostgreSQL 16
+   (`DB_URL` pointed at it): 8 passed, so the new `caller` filter holds in real SQL.
 2. **Fixed.** R7 asserts the exact key, `rate_limit:ai_reader:` + `sha256(pubkey)[:32]`; the "pubkey prefix" mutant
    is killed.
 
