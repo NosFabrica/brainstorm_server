@@ -20,8 +20,10 @@ Brainstorm's key.
 What the browser holds is the reader's session: a JWT from `/authChallenge` (or a NIP-98 event per request), checked
 by `verify_token` (`app/utils/api_validators.py`), revocable by session version. The chat sends `tools` and
 `tool_choice: "auto"`, which ADR 0001's field list refuses. CORS is already open to every origin
-(`app/api.py`, `allow_origins=["*"]`, credentials off) and exposes `X-Reason` and `Retry-After`; Starlette 1.7's
-`GZipMiddleware` leaves `text/event-stream` uncompressed. `AI_GATEWAY_MAX_CONCURRENT_CALLS` defaults to 1 (a SoundAI
+(`app/api.py`, `allow_origins=["*"]`, credentials off) and exposes `X-Reason` and `Retry-After`; the locked Starlette's
+`GZipMiddleware` leaves `text/event-stream` uncompressed. `verify_token` takes its session from `get_db`, a
+request-scoped dependency: it is closed only after the response has been sent, so on a streamed answer it would stay
+open, in a transaction, for the whole call. ADR 0001 kept the chat route off `get_db` for that reason. `AI_GATEWAY_MAX_CONCURRENT_CALLS` defaults to 1 (a SoundAI
 key's own limit), shared by every caller. Every Policy's `ai_token_limit` is null (uncapped) until an admin sets it.
 
 Gate A (2026-12-15): the operator approved, with "Yes, go ahead with the server side first", the approach put to them:
@@ -29,7 +31,8 @@ a route that takes the reader's session, charging the reader signed in and never
 fields; and what the browser needs to call it.
 
 The change trips these Light-profile triggers: an auth default (a session token now spends SoundAI tokens); a
-cross-repo contract (Brainstorm-UI calls the route); response headers (the route's `X-Reason` values). No schema or
+cross-repo contract (Brainstorm-UI calls the route); response headers (the route's `X-Reason` values); request
+routing (a new `/user/ai` prefix, which must be matched before the public `/user/{pubkey}` routes). No schema or
 migration: the ledger's `caller` column holds the new caller's name.
 
 ## Options considered
@@ -86,10 +89,16 @@ more variable.
 
 ### D1 — Routes, and how they are mounted
 
-`include_ai_gateway_routers` mounts `reader_router` at `/user/ai` with `Depends(verify_token)` when both
+`include_ai_gateway_routers` mounts `reader_router` at `/user/ai` with `Depends(verify_reader_session)` when both
 `AI_GATEWAY_ENABLED` and `AI_GATEWAY_READERS_ENABLED` are on: `GET /v1/models` and `POST /v1/chat/completions`.
 Mounted with the rest, before the public `/user` router. With readers off the paths don't exist: the public router's
-`/{pubkey}` patterns have one or two segments and never match `/user/ai/v1/…`. Settings refuse
+`/{pubkey}` patterns have one or two segments and never match `/user/ai/v1/…`. (`/user/ai` itself, one segment, is
+the public profile lookup's, as any one-segment path is; nothing is mounted there.)
+
+`verify_reader_session` (`reader.py`) runs `verify_token` unchanged, on a session of its own (`db_session()`), closed
+before the handler runs: no connection is held through the call. A store that can't be used for the check
+(`ai_quota`'s store errors, or a 5xx `HTTPException` from a repo) is a 503 `X-Reason: ai-usage-unavailable`, not a
+500; every 401 is `verify_token`'s own. Settings refuse
 `AI_GATEWAY_READERS_ENABLED` without `AI_GATEWAY_ENABLED`, and `AI_GATEWAY_MAX_READER_CALLS` above
 `AI_GATEWAY_MAX_CONCURRENT_CALLS`.
 
@@ -100,7 +109,8 @@ refuses an entry named `reader`, so a service can't be taken for one.
 
 ### D3 — `user` is the reader signed in
 
-After the body passes the rules (D5), a `user` other than `request.state.jwt_data.nostr_pubkey` is a 422 ("user must
+The reader route checks the body with `checked(raw, user_required=False)`: the same rules, but `user` may be left
+out (if present it must still be 64 lowercase hex). After the body passes them (D5), a `user` other than `request.state.jwt_data.nostr_pubkey` is a 422 ("user must
 be left out, or be you"); then `user` is set to it and the body re-serialized
 (`json.dumps(…, separators=(",", ":"), ensure_ascii=False, allow_nan=False)`). A `NaN` or `Infinity` the parser
 accepted can't be written back as JSON: a 422 "the body must be JSON". The reservation is reckoned on the bytes
@@ -131,7 +141,8 @@ In this order, after 401 (no or bad session, `verify_token`'s own), 413 (D4) and
 | This reader already holds `AI_GATEWAY_MAX_CALLS_PER_READER` slots | 429, `X-Reason: ai-reader-busy`, `Retry-After: 10` |
 | The quota, the ledger or the Policy | ADR 0001 D6, unchanged |
 
-None of them writes a row or reaches SoundAI. Admission, forwarding, the answer, the deadline and settlement are
+The limiter's own 429 (`_enforce_window`, which carries only `Retry-After`) is answered in `reader.py` with the
+`X-Reason` added; a `RedisError` or `OSError` from it is the 503. None of them writes a row or reaches SoundAI. Admission, forwarding, the answer, the deadline and settlement are
 ADR 0001's (`forward_chat`), with the caller `reader`.
 
 ### D7 — The model list

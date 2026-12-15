@@ -31,6 +31,8 @@
 | AC1 the real app has none | R1b | `test_the_real_app_serves_no_reader_route` (`routes_of(app.api.app)`) |
 | AC1 settings' cross-checks and defaults | R1c | `test_readers_need_the_gateway`, `test_reader_share_must_fit_the_slots`, `test_reader_limits_are_positive` (0 and -1 refused for each), `test_reader_defaults` |
 | AC2 the session signs in | R2 | `test_reader_routes_need_a_session` (parametrized: no header, garbage, expired JWT, revoked session, a caller key, a `Nostr` header that won't verify: 401; nothing sent, no admit) |
+| AC2 the sign-in store down | R2d | `test_a_store_failure_at_sign_in_is_a_503` (parametrized over story 1's `STORE_FAILURES`, raised by `read_session_version_on_db`: 503 `X-Reason: ai-usage-unavailable`; nothing sent, no admit) |
+| AC2 the session is closed before the call | R2e | `test_the_sign_in_session_is_closed_before_admission` (`db_session` patched with a recorder: closed before `admit` is called, on a streamed call) |
 | AC2 a real token passes | R2b | `test_a_real_session_token_is_admitted` (real `verify_token`, a fresh `create_jwt_token`, session version 0) |
 | AC2/edge: neither door opens with the other's key | R2c | `test_a_session_token_is_no_caller_key` (a valid JWT to `/ai/v1/chat/completions`: 401) |
 | AC3 `user` left out or the reader's | R3 | `test_user_left_out_or_yours_is_charged_to_you` (both: `admit(pubkey=READER, caller="reader")`; SoundAI's body has `user` = READER) |
@@ -62,7 +64,7 @@
 ## AC → handle lines
 
 - AC1 → R1, R1b, R1c
-- AC2 → R2, R2b, R2c
+- AC2 → R2, R2b, R2c, R2d, R2e
 - AC3 → R3, R3b, R3c, R3d
 - AC4 → R4
 - AC5 → R5, R5b
@@ -78,9 +80,9 @@
 
 ## Edge cases, regression sentinels and what isn't covered
 
-- **Sentinel S1, beyond any criterion:** `/user/ai/v1/models` and `/user/ai` are never answered by the public
-  `/user/{pubkey}` router as a profile, with readers off or on: the public router mounted after the gateway, as in
-  `app/routers/router.py`, and the paths are 404 off and the gateway's answer on
+- **Sentinel S1, beyond any criterion:** `/user/ai/v1/models` and `/user/ai/v1/chat/completions` are never
+  answered by the public `/user/{pubkey}` router as a profile, with readers off or on: the public router mounted after
+  the gateway, as in `app/routers/router.py`, and the paths are 404 off and the gateway's answer on
   (`test_reader_paths_are_never_a_profile`).
 - **Sentinel S2:** a reader's call that SoundAI refuses because the model takes no tools (a 400 naming `tools`) passes
   SoundAI's status and body back and is settled `refused_upstream` with nothing charged
@@ -89,9 +91,12 @@
   regression to re-serializing for services would change the bytes.
 - **Sentinel S4:** a rate refusal leaves the quota untouched: no admit was recorded (inside R7).
 - **Error paths:** SoundAI unreachable and undecodable answers (story 1's U8c) go through the same `forward_chat`
-  and are covered there; R8d runs "unreachable" through the reader route. Redis down: R7b. PostgreSQL down at
-  admission: R9's 503 (story 1's U7c covers the real exceptions). A NIP-98 header that doesn't verify: R2.
-- **Not covered:** the readers' limits across replicas (per process by design, ADR 0002); a real SoundAI taking tool
+  and are covered there; R8d runs "unreachable" through the reader route. Redis down for the rate: R7b. PostgreSQL
+  down at sign-in: R2d; at admission: R9's 503 (story 1's U7c covers the real exceptions). A NIP-98 header that
+  doesn't verify: R2.
+- **Not covered:** a NIP-98 sign-in that succeeds, and one of an unregistered pubkey: `verify_token` is unchanged
+  and its NIP-98 paths are tested where it is (`tests/test_session_revocation.py`); the reader route only wraps it,
+  which R2b and R2d test on the JWT path. The readers' limits across replicas (per process by design, ADR 0002); a real SoundAI taking tool
   calls (not reachable here: M1); a real browser's preflight and streaming (M2).
 
 ## Manual (staging, after ops)

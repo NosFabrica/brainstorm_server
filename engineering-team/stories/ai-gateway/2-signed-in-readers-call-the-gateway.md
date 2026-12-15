@@ -8,7 +8,7 @@ in the Brainstorm Assistant and Observer. By default, Sound AI should be the mod
 claude/codex, but it should not be necessary or they shouldn't even have to know this is a setting." Then, on the
 plan put to them: "Yes, go ahead with the server side first".
 **Classification:** ADR — [`decisions/ai-gateway/0002-signed-in-readers-call-the-gateway.md`](../../decisions/ai-gateway/0002-signed-in-readers-call-the-gateway.md)
-(an auth default, a cross-repo contract, response headers). Standard phases.
+(an auth default, a cross-repo contract, response headers, request routing). Standard phases.
 **Builds on:** [story 1](1-metered-soundai-gateway.md) (the gateway, the quota, the ledger).
 
 ## Background
@@ -35,7 +35,9 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
       `AI_GATEWAY_READER_CALLS_PER_MINUTE` are positive integers, defaults 1, 1 and 30.
 - [ ] **AC2 — the session signs in.** Both routes need what every `/user` route needs (`verify_token`: a session JWT,
       or a NIP-98 event of a registered pubkey). No token, a bad or expired one, a revoked session, or a caller key
-      is a 401; nothing is sent to SoundAI and no row is written.
+      is a 401; nothing is sent to SoundAI and no row is written. When the store the check reads can't be used, it is
+      a 503 with `X-Reason: ai-usage-unavailable`, nothing sent. The session the check used is closed before the call
+      is admitted: no database connection is held while SoundAI answers.
 - [ ] **AC3 — the reader signed in pays.** The body's `user` may be left out or be the signed-in pubkey; any other
       value is a 422 ("user must be left out, or be you"), nothing sent. The call is admitted for, charged to and
       forwarded with `user` = the signed-in pubkey, and its ledger row's `caller` is `reader`. `AI_GATEWAY_CALLER_KEYS`
@@ -70,7 +72,8 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
       `Authorization` and `Content-Type` allowed, and exposes `X-Reason` and `Retry-After`; an event stream is not
       gzipped (Starlette's `GZipMiddleware` excludes `text/event-stream`).
 - [ ] **AC13 — documented.** `env.example` gains the four variables; `app/routers/ai_gateway/CLAUDE.md`,
-      `app/routers/CLAUDE.md`, `app/utils/CLAUDE.md` and the root `CLAUDE.md` describe the reader routes.
+      `app/routers/CLAUDE.md`, `app/utils/CLAUDE.md`, `app/services/CLAUDE.md` (what `ai_metering` counts) and the
+      root `CLAUDE.md` describe the reader routes.
 - [ ] **AC14 — logs.** A reader's call logs `caller=reader` and story 1's fields, never the pubkey, a token or a
       message's text.
 
@@ -78,11 +81,15 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
 
 The decisions, with options considered, are ADR 0002's. In short:
 
-- **Approach.** A new module `app/routers/ai_gateway/reader.py`: `reader_router` with the two routes, the capped body
-  read, the `user` rule and the rate check, then `router.forward_chat(raw, body, caller="reader", reader=pubkey)`.
-  `router.py`: `ALLOWED_FIELDS` gains `tools` and `tool_choice`, `_breaks_a_rule` their types; `Slots.take` takes an
-  optional reader and refuses by the share and the per-reader cap; `forward_chat` takes `reader` and answers
-  `ai-reader-busy`. `__init__.py` mounts `reader_router` at `/user/ai` with `verify_token` when both switches are on.
+- **Approach.** A new module `app/routers/ai_gateway/reader.py`: `verify_reader_session` (`verify_token` on its own
+  `db_session()`, closed before the handler; a store failure a 503), `reader_router` with the two routes, the capped
+  body read, `checked(raw, user_required=False)`, the `user` rule, the re-serialization and the rate check (the
+  limiter's 429 answered with `X-Reason: ai-reader-rate`, a Redis error the 503), then
+  `router.forward_chat(raw, body, caller="reader", reader=pubkey)`. `router.py`: `ALLOWED_FIELDS` gains `tools` and
+  `tool_choice`, `_breaks_a_rule` their types and `user_required` (default true: the service route is unchanged);
+  `Slots.take` takes an optional reader and refuses by the share and the per-reader cap; `forward_chat` takes
+  `reader` and answers `ai-reader-busy`. `__init__.py` mounts `reader_router` at `/user/ai` with
+  `verify_reader_session` when both switches are on.
   `app/core/config.py`: the four settings, two cross-checks, and `reader` refused as a caller-key name.
   `app/utils/rate_limiting/rate_limiting.py`: `validate_ai_reader_call_allowed(pubkey)` on `_enforce_window`.
   `app/services/ai_metering.py`: `_text_in` counts tool calls.
@@ -94,8 +101,11 @@ The decisions, with options considered, are ADR 0002's. In short:
   `app/core/config.py`, `app/utils/rate_limiting/rate_limiting.py`, `app/services/ai_metering.py`, `env.example`,
   `tests/test_ai_gateway.py` (the tool fields on the service route, the `reader` key name, `Slots`'s new argument),
   `tests/test_ai_quota.py` (the tool-call estimate, where the metering tests live), `tests/ai_gateway_support.py`
-  (fakes the reader tests share), the CLAUDE.md files of `app/routers/ai_gateway/`, `app/routers/`, `app/utils/` and
-  the root. **Affected but not edited:** `app/services/ai_quota.py` (`admit` takes the caller name as given and the
+  (fakes the reader tests share), the CLAUDE.md files of `app/routers/ai_gateway/`, `app/routers/`, `app/utils/`,
+  `app/services/` (its `ai_metering` row says which text is counted) and the root. **Affected but not edited:**
+  `app/routers/ai_gateway/auth.py` (`verify_ai_caller` calls `parse_caller_keys`, which now refuses `reader`: a
+  deployment naming a key `reader` fails at settings load, never at a call); `app/routers/user/router.py`'s public
+  `/{pubkey}` (it answers `/user/ai`, one segment, as it does any; the reader paths have three and never reach it); `app/services/ai_quota.py` (`admit` takes the caller name as given and the
   pubkey from `forward_chat`); `app/repos/ai_usage_repo.py` and the `ai_usage` table (`caller` is a free string up to
   32 characters); `app/api.py` (CORS and GZip already serve AC12: checked, not changed); `app/utils/api_validators.py`
   (`verify_token` as it is). **Not changed:** the migrations and `app/db_models/`, `/user/aiUsage` and
@@ -113,7 +123,8 @@ The decisions, with options considered, are ADR 0002's. In short:
 - A reader body that repeats `user` (once theirs, once another's): 422, refused as a repeated field before the `user`
   rule could read either.
 - `/user/ai/v1/models` is not answered by the public `/user/{pubkey}` lookup, and with readers off is a 404, not a
-  profile; `/user/ai` alone is a 404 too.
+  profile.
+- The session `verify_token` used is closed before admission, on a streamed answer too.
 - A body with no `Content-Length` (chunked) that passes 2 MiB mid-read: 413, the rest not read.
 - Readers hold their share with slots to spare: a service call is admitted, a second reader's is `ai-gateway-busy`.
 - One reader's two tabs: the second call is `ai-reader-busy` while the first runs, and admitted once it ends (any
