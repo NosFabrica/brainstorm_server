@@ -10,6 +10,7 @@ Nothing here reaches the network or a database.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -198,8 +199,19 @@ def test_readers_need_the_gateway():  # R1c
 
 def test_reader_share_must_fit_the_slots():  # R1c
     with pytest.raises(ValidationError, match="AI_GATEWAY_MAX_READER_CALLS"):
-        _on(ai_gateway_max_concurrent_calls=2, ai_gateway_max_reader_calls=3)
-    assert _on(ai_gateway_max_concurrent_calls=3, ai_gateway_max_reader_calls=3)
+        _on(
+            ai_gateway_readers_enabled=True,
+            ai_gateway_max_concurrent_calls=2,
+            ai_gateway_max_reader_calls=3,
+        )
+    assert _on(
+        ai_gateway_readers_enabled=True,
+        ai_gateway_max_concurrent_calls=3,
+        ai_gateway_max_reader_calls=3,
+    )
+    # With readers off the share is unused: it must not stop a boot (Gate B note 2).
+    assert Settings(ai_gateway_max_reader_calls=3).ai_gateway_max_reader_calls == 3
+    assert _on(ai_gateway_max_concurrent_calls=2, ai_gateway_max_reader_calls=3)
 
 
 @pytest.mark.parametrize(
@@ -583,7 +595,10 @@ def test_past_the_rate_is_a_429(rd, monkeypatch):  # R7, S4
     assert len(rd.metering.admits) == admitted, "a refused call was admitted"
     assert slots().in_use == 0
     [key] = rd.redis.counts
-    assert READER not in key and key.startswith("rate_limit:ai_reader:")
+    digest = hashlib.sha256(READER.encode()).hexdigest()[:32]
+    assert (
+        key == f"rate_limit:ai_reader:{digest}"
+    ), "the bucket is the digest, never the pubkey"
     assert (
         post(TestClient(mounted_app(as_pubkey=STRANGER)), reader_body()).status_code
         == 200
@@ -878,6 +893,21 @@ def test_env_example_names_the_reader_settings():  # R13
         "AI_GATEWAY_READER_CALLS_PER_MINUTE",
     ):
         assert f"#{name}=" in example, name
+
+
+def test_a_client_gone_mid_body_is_a_quiet_400(rd):  # Gate B note 3
+    from starlette.requests import ClientDisconnect
+
+    class Gone:
+        headers: dict[str, str] = {}
+
+        async def stream(self):
+            yield b'{"model":'
+            raise ClientDisconnect()
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(reader_module().keep_capped_body(Gone()))
+    assert refused.value.status_code == 400
 
 
 # --- AC14: logs ---------------------------------------------------------------------------------------

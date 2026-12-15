@@ -163,6 +163,7 @@ class Ledger:
         self.rows: list[tuple[datetime, int]] = [(NOW - timedelta(days=1), used)]
         self.inserted: list[dict[str, Any]] = []
         self.grace_since: list[datetime] = []
+        self.grace_callers: list[str] = []
         self.settled: list[dict[str, Any]] = []
         self.db = FakeDb()
         commit = self.db.commit
@@ -190,8 +191,9 @@ class Ledger:
         self.calls.append("policy")
         return self.policy
 
-    async def _has_under_limit_admission_since_on_db(self, db, pubkey, since):
+    async def _has_under_limit_admission_since_on_db(self, db, pubkey, caller, since):
         self.calls.append("grace")
+        self.grace_callers.append(caller)
         self.grace_since.append(since)
         return self.grace
 
@@ -255,7 +257,19 @@ def test_admit_past_the_limit_looks_for_grace_in_its_window(monkeypatch, frozen)
     ledger.grace = True
     assert admit().admission is AiAdmission.GRACE
     assert ledger.grace_since == [NOW - timedelta(seconds=600)]
+    assert ledger.grace_callers == ["observer"], "grace is the same caller's"
     assert ledger.calls[-2:] == ["insert", "commit"]
+
+
+def test_a_reader_past_the_limit_gets_no_grace(monkeypatch, frozen):  # story 2 D9
+    # A reader chatting would otherwise be admitted for the whole grace window
+    # past their limit, at the reader rate: grace is for a service's print.
+    monkeypatch.setattr(settings, "ai_quota_grace_seconds", 600)
+    ledger = Ledger(monkeypatch, limit=100, used=100)
+    ledger.grace = True
+    with pytest.raises(ai_quota.QuotaRefused):
+        admit(caller="reader")
+    assert "grace" not in ledger.calls and "insert" not in ledger.calls
 
 
 def test_a_refusal_inserts_nothing_and_says_when_it_resets(monkeypatch, frozen):
@@ -324,11 +338,14 @@ def test_grace_does_not_chain():  # S4
             return SimpleNamespace(scalar_one=lambda: False)
 
     found = asyncio.run(
-        ai_usage_repo.has_under_limit_admission_since_on_db(Recording(), READER, NOW)
+        ai_usage_repo.has_under_limit_admission_since_on_db(
+            Recording(), READER, "observer", NOW
+        )
     )
     assert found is False
     [sql] = seen
     assert "admission = 'under_limit'" in sql
+    assert "caller = 'observer'" in sql, "grace must be the same caller's"
     assert "'grace'" not in sql
     assert (
         ai_quota.admission_decision(limit=100, used=150, under_limit_within_grace=found)

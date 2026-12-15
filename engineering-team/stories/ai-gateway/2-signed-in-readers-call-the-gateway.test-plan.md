@@ -58,6 +58,7 @@
 | AC9 the rest is story 1's | R9 | `test_quota_refusal_reaches_the_reader` (429 `ai-token-quota`), `test_usage_unavailable_reaches_the_reader` (503), `test_a_readers_stream_is_relayed_and_settled` (chunks unchanged, settled `answered` with the reported usage) |
 | AC10 model list | R10 | `test_reader_model_list_comes_from_settings` (two models configured: both, in order, with `max_tokens` 32000; SoundAI not called; no admit) |
 | AC11 estimates count tool calls | R11 | `test_tool_calls_count_in_the_estimate` (`StreamMeter` over deltas carrying `tool_calls[].function` pieces; `BodyMeter` over a message with `tool_calls`; each `text_chars` = the name and argument characters) |
+| AC15 no grace for readers (Gate B) | R15 | `test_a_reader_past_the_limit_gets_no_grace`; `test_admit_past_the_limit_looks_for_grace_in_its_window` (grace asked for the same caller); the grace lookup's SQL names the caller (`tests/test_ai_quota.py`) |
 | AC11/edge: a streamed tool-call answer without usage | R11b | `test_a_tool_call_stream_without_usage_is_charged_for_its_calls` (through the reader route: charge > the prompt's estimate alone) |
 | AC12 CORS on the real app | R12 | `test_the_real_app_answers_a_readers_preflight` (`OPTIONS` with `Origin`, `Access-Control-Request-Method: POST`, `Access-Control-Request-Headers: authorization, content-type`: allowed; a `GET /health` with `Origin` exposes `X-Reason` and `Retry-After`) |
 | AC12 event streams aren't gzipped | R12b | `test_gzip_leaves_event_streams_alone` (`"text/event-stream"` in Starlette's `DEFAULT_EXCLUDED_CONTENT_TYPES`, and the real app's `GZipMiddleware` is built with the default) |
@@ -77,6 +78,7 @@
 - AC9 → R9
 - AC10 → R10
 - AC11 → R11, R11b
+- AC15 → R15
 - AC12 → R12, R12b
 - AC13 → R13
 - AC14 → R14

@@ -5,8 +5,10 @@ A reader's allowance is their Policy's `ai_token_limit` per rolling
 `ai_token_window_seconds` (null: uncapped; 0: no AI). `used` is what their calls
 inside the window count for: a settled call its charge, a call in flight its
 reservation. A call is admitted while `used` is under the limit, or, past it,
-within `ai_quota_grace_seconds` of the reader's last call admitted under it, so
-a print is never stopped between its calls.
+within `ai_quota_grace_seconds` of the same caller's last call for that reader
+admitted under it, so a print is never stopped between its calls. A signed-in
+reader's own calls (caller `reader`) have no grace: past the limit they are
+refused (ADR ai-gateway/0002 D9).
 
 `admit` and `settle` open and commit their own sessions, the services guide's
 declared exception: the reservation must be durable before SoundAI is paid, and
@@ -27,7 +29,7 @@ from fastapi_pagination.ext.sqlalchemy import apaginate
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
-from app.core.config import settings
+from app.core.config import READER_CALLER, settings
 from app.core.database import db_session
 from app.core.loggr import loggr
 from app.db_models import AiAdmission, AiUsageStatus
@@ -184,9 +186,14 @@ async def admit(
                 )
             used = sum(amount for _, amount in rows)
             in_grace = False
-            if limit is not None and used >= limit:
+            if limit is not None and used >= limit and caller != READER_CALLER:
+                # Grace is for a service's batch (a print), opened by that
+                # caller's own calls: a reader chatting opens none, and gets none.
                 in_grace = await has_under_limit_admission_since_on_db(
-                    db, pubkey, now - timedelta(seconds=settings.ai_quota_grace_seconds)
+                    db,
+                    pubkey,
+                    caller,
+                    now - timedelta(seconds=settings.ai_quota_grace_seconds),
                 )
             admission = admission_decision(
                 limit=limit, used=used, under_limit_within_grace=in_grace

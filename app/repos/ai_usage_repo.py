@@ -55,12 +55,15 @@ async def counted_rows_since_on_db(
 
 
 async def has_under_limit_admission_since_on_db(
-    db: AsyncDBSession, pubkey: str, since: datetime
+    db: AsyncDBSession, pubkey: str, caller: str, since: datetime
 ) -> bool:
+    """Whether `caller` had a call for `pubkey` admitted under the limit since
+    `since`: grace is per caller (ADR ai-gateway/0002 D9)."""
     statement = select(
         select(AiUsage.id)
         .where(
             AiUsage.pubkey == pubkey,
+            AiUsage.caller == caller,
             AiUsage.admission == AiAdmission.UNDER_LIMIT.value,
             AiUsage.started_at >= since,
         )

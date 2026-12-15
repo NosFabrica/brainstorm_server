@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, Security
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.requests import ClientDisconnect
 
 from app.core.config import READER_CALLER
 from app.core.database import db_session
@@ -81,6 +82,10 @@ async def keep_capped_body(request: Request) -> None:
     Starlette's `Request.body()` caches it, for every later reader."""
     try:
         request._body = await _capped_body(request)
+    except ClientDisconnect:
+        # Gone before the body was whole: nobody reads this answer, and a
+        # client hanging up is no server error to log.
+        raise HTTPException(status_code=400, detail="the body was not sent whole")
     except _TooLarge:
         raise HTTPException(
             status_code=413,

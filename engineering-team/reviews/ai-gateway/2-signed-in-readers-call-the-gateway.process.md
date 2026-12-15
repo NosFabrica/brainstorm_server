@@ -63,3 +63,9 @@ progress (light-profile.md, Interior gates). Read at Gate B.
 - J3 round 2: APPROVE, blinding intact, bound to `eba1020` (re-run on an exact export; 3249 passed; eight more
   mutants of its own, all killed). Non-blocking: R14 patches loggers rather than caplog; R12's preflight is sent
   to the chat path only; R8d's mid-stream case calls `forward_chat` directly. Gate B next.
+- Gate B (independent reviewer, blinded from this record and the commit messages): PASS with should-fix, nothing
+  blocking; two should-fix, seven notes, two harness frictions. Both should-fix fixed (the grace window: ADR 0002
+  D9, AC15, R15; the bucket's exact digest), notes 1, 2, 3, 7 fixed, 5 and 6 recorded in OPEN.md, 4 accepted with
+  a reason. Five mutants of the fixes, all killed. Gate: 3251 passed. D9 changes `ai_quota.py` and
+  `ai_usage_repo.py`, which the story had as affected but not edited: the blast radius now names them. Awaiting the
+  human Gate B verdict.

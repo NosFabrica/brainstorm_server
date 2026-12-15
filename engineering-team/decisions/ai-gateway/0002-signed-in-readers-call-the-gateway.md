@@ -168,6 +168,16 @@ When an answer carries no `usage`, its estimate counts the characters of each to
 `function.arguments` (a stream's deltas and a whole answer's message alike), as it counts `content`: a tool-call
 answer has no `content` and would otherwise be estimated at nothing.
 
+### D9 — No grace for readers; grace is per caller (added at Gate B)
+
+ADR 0001's grace (a call past the limit is admitted within `AI_QUOTA_GRACE_SECONDS` of an `under_limit` one) was
+accepted as "one print" of overshoot, when the Observer's once-a-day print was the only caller. A reader chatting
+past their limit would instead be admitted for the whole 600 s at the reader rate, several times a monthly limit,
+and one caller's calls would open grace for another's. So `admit` looks for grace only for a service (`caller` other
+than `reader`), and only among that same caller's rows for the reader (`has_under_limit_admission_since_on_db`
+takes the caller). A reader past their limit is refused at once; the Observer's print keeps its grace, opened by its
+own calls only. Rejected: keeping a shared grace and recording readers' limit as soft (no bound a plan can state).
+
 ## Consequences
 
 - A signed-in reader can spend SoundAI tokens up to their Policy's limit from any page that holds their session. Until
@@ -176,7 +186,9 @@ answer has no `content` and would otherwise be estimated at nothing.
   says so before a reader's first call, as its Observer fallback notice does.
 - With the default of one slot, a reader's chat and the Observer's prints wait on each other. Raising
   `AI_GATEWAY_MAX_CONCURRENT_CALLS` (with GetSoundAI's agreement) and keeping `AI_GATEWAY_MAX_READER_CALLS` below it
-  is an ops decision, in brainstorm-k8s.
+  is an ops decision, in brainstorm-k8s: at the defaults (one slot, a share of one) a reader's chat can hold the
+  Observer's only slot.
+- A reader's limit is hard (D9): a chat is stopped at the limit, mid-conversation, where a print is not.
 - Slots and the per-reader cap are per process: with several replicas a reader may hold one call per replica. The rate
   and the quota hold across replicas (Redis, PostgreSQL).
 - Whether SoundAI's model takes tool calls is not known here: the chat on SoundAI depends on it. If it doesn't, the

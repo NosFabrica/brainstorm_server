@@ -42,7 +42,9 @@ profile.
   `AI_GATEWAY_CALLER_KEYS`. Order: 413, 401, 422, 429 `ai-reader-rate` (`AI_GATEWAY_READER_CALLS_PER_MINUTE`
   across replicas, by a digest of the pubkey; Redis down is 503 `ai-usage-unavailable`), 429 `ai-gateway-busy`
   (every slot held, or the readers' share, `AI_GATEWAY_MAX_READER_CALLS`, so the rest stay free for services),
-  429 `ai-reader-busy` with `Retry-After: 10` (`AI_GATEWAY_MAX_CALLS_PER_READER` running), then the quota as above.
+  429 `ai-reader-busy` with `Retry-After: 10` (`AI_GATEWAY_MAX_CALLS_PER_READER` running), then the quota as above,
+  with no grace: a reader past their limit is refused at once (D9). A client gone before its body is whole is a
+  quiet 400.
   `Slots.take(reader)` answers a token or the `X-Reason` it refused with.
 - **Metering** is `app/services/ai_quota.py` (`admit` reserves `max_tokens` + ⌈body/4⌉, committed before SoundAI
   is called; `settle` writes the cost once the call ends) and `app/services/ai_metering.py` (reading `usage`, the

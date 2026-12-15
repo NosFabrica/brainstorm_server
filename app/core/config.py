@@ -348,7 +348,10 @@ class Settings(BaseSettings):
     def _ai_gateway_needs_keys_and_https(self) -> "Settings":
         if self.ai_gateway_readers_enabled and not self.ai_gateway_enabled:
             raise ValueError("AI_GATEWAY_READERS_ENABLED needs AI_GATEWAY_ENABLED")
-        if self.ai_gateway_max_reader_calls > self.ai_gateway_max_concurrent_calls:
+        if (
+            self.ai_gateway_readers_enabled
+            and self.ai_gateway_max_reader_calls > self.ai_gateway_max_concurrent_calls
+        ):
             raise ValueError(
                 "AI_GATEWAY_MAX_READER_CALLS must be at most "
                 "AI_GATEWAY_MAX_CONCURRENT_CALLS"

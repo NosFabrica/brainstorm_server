@@ -76,6 +76,8 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
 - [ ] **AC13 — documented.** `env.example` gains the four variables; `app/routers/ai_gateway/CLAUDE.md`,
       `app/routers/CLAUDE.md`, `app/utils/CLAUDE.md`, `app/services/CLAUDE.md` (what `ai_metering` counts) and the
       root `CLAUDE.md` describe the reader routes.
+- [ ] **AC15 — no grace for readers (Gate B, ADR D9).** A reader past their limit is refused at once: `admit` reads
+      no grace for caller `reader`, and a service's grace counts only its own `under_limit` rows for that reader.
 - [ ] **AC14 — logs.** A reader's call logs `caller=reader` and story 1's fields, never the pubkey, a token or a
       message's text; a rate refusal's warning names the bucket by a digest of the pubkey, never the pubkey.
       (`verify_token`'s own warnings are unchanged, as on every `/user` route.)
@@ -104,7 +106,10 @@ The decisions, with options considered, are ADR 0002's. In short:
   plan, ADR 0002. Changed: `app/routers/ai_gateway/router.py`, `app/routers/ai_gateway/__init__.py`,
   `app/core/config.py`, `app/utils/rate_limiting/rate_limiting.py`, `app/services/ai_metering.py`, `env.example`,
   `tests/test_ai_gateway.py` (the tool fields on the service route, the `reader` key name, `Slots`'s new argument),
-  `tests/test_ai_quota.py` (the tool-call estimate, where the metering tests live), two comments that would go
+  `tests/test_ai_quota.py` (the tool-call estimate and D9's grace, where the metering tests live),
+  `app/services/ai_quota.py` and `app/repos/ai_usage_repo.py` (added at Gate B, D9: no grace for `reader`, the grace
+  lookup takes the caller; `admit` otherwise takes the caller name as given and the pubkey from `forward_chat`), `app/repos/CLAUDE.md`
+  (the grace lookup's row), two comments that would go
   stale: `app/routers/router.py` (the comment above `include_ai_gateway_routers`, whose place before
   `public_user_router` D1's routing rests on, lists what the gateway mounts) and `app/db_models/__init__.py` (the
   `ai_usage.caller` column's comment says it is a caller key's name; it becomes that or `reader`; no schema change), `tests/ai_gateway_support.py`
@@ -115,9 +120,7 @@ The decisions, with options considered, are ADR 0002's. In short:
   `app/utils/auth/nip98.py` (its `request.body()` returns the capped bytes kept on the request);
   `app/routers/ai_gateway/auth.py` (`verify_ai_caller` calls `parse_caller_keys`, which now refuses `reader`: a
   deployment naming a key `reader` fails at settings load, never at a call); `app/routers/user/router.py`'s public
-  `/{pubkey}` (it answers `/user/ai`, one segment, as it does any; the reader paths have three and never reach it); `app/services/ai_quota.py` (`admit` takes the caller name as given and the
-  pubkey from `forward_chat`); `app/repos/ai_usage_repo.py` and the `ai_usage` table (`caller` is a free string up to
-  32 characters); `app/api.py` (CORS and GZip already serve AC12: checked, not changed); `app/utils/api_validators.py`
+  `/{pubkey}` (it answers `/user/ai`, one segment, as it does any; the reader paths have three and never reach it); the `ai_usage` table (`caller` is a free string up to 32 characters); `app/api.py` (CORS and GZip already serve AC12: checked, not changed); `app/utils/api_validators.py`
   (`verify_token` as it is). **Not changed:** the migrations and the models' schema, `/user/aiUsage` and
   `/admin/aiUsage`, billing, the MCP. Outside this repo (OPEN.md rows): Brainstorm-UI's default model, brainstorm-k8s'
   variables, and checking that SoundAI's model takes tool calls.
