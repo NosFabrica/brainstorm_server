@@ -17,3 +17,9 @@ progress (light-profile.md, Interior gates). Read at Gate B.
 - J2 round 1 kicked back on one error path: the store `verify_token` reads failing at sign-in. Now R2d (a 503) and
   R2e (the session closed before admission); NIP-98's success and unregistered paths are listed as not covered,
   with the reason.
+- J2 round 2: APPROVE. Its judge read `git log` itself and saw from a commit subject that this was a later round;
+  it says its verdict didn't depend on that.
+- J1 round 2 kicked back: the rate limiter logs bucket keys, so keying the bucket by pubkey broke AC14; the blast
+  radius missed `tests/test_ai_usage_reads.py`; two more triggers (values in more than one repo, a wire format) went
+  unnamed. Fixed: the bucket is a digest of the pubkey, AC14 says what `verify_token` still logs, the file is named,
+  the triggers listed. Two consecutive kick-backs on J1: the operator is paged, per the profile.

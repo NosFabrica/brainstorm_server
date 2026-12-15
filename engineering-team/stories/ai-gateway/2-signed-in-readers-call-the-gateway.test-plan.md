@@ -45,7 +45,7 @@
 | AC6 tool fields accepted, both routes | R6 | `test_tool_fields_are_forwarded` (service: byte for byte; reader: `tools`/`tool_choice` reach SoundAI as sent) |
 | AC6 tool fields' types | R6b | `test_tool_fields_of_the_wrong_type_are_a_422` (`tools`: an object, a list holding a string; `tool_choice`: a number, a list) |
 | AC6/edge: re-serialized body | R6c | `test_a_readers_body_keeps_text_and_numbers` (non-ASCII `content` arrives as UTF-8, `temperature: 0.7` as `0.7`) |
-| AC7 rate | R7 | `test_past_the_rate_is_a_429` (limit 2: third call 429 `ai-reader-rate` with `Retry-After`; no admit, no slot; the rate key holds the pubkey) |
+| AC7 rate | R7 | `test_past_the_rate_is_a_429` (limit 2: third call 429 `ai-reader-rate` with `Retry-After`; no admit, no slot; the rate key is the pubkey's digest, the same for every call by one reader and different for another) |
 | AC7 Redis down | R7b | `test_redis_down_is_a_503` (`X-Reason: ai-usage-unavailable`; nothing sent) |
 | AC7 refused bodies and the model list aren't counted | R7c | `test_refused_bodies_and_the_model_list_are_not_counted` |
 | AC8 per-reader cap | R8 | `test_a_second_call_from_one_reader_is_reader_busy` (a stream held open: the second call is 429 `ai-reader-busy`, `Retry-After: 10`; another reader's is admitted when the share allows) |
@@ -59,7 +59,7 @@
 | AC12 CORS on the real app | R12 | `test_the_real_app_answers_a_readers_preflight` (`OPTIONS` with `Origin`, `Access-Control-Request-Method: POST`, `Access-Control-Request-Headers: authorization, content-type`: allowed; a `GET /health` with `Origin` exposes `X-Reason` and `Retry-After`) |
 | AC12 event streams aren't gzipped | R12b | `test_gzip_leaves_event_streams_alone` (`"text/event-stream"` in Starlette's `DEFAULT_EXCLUDED_CONTENT_TYPES`, and the real app's `GZipMiddleware` is built with the default) |
 | AC13 docs | R13 | `test_env_example_names_the_reader_settings` (the four names in `env.example`) + review |
-| AC14 logs | R14 | `test_reader_logs_say_reader_and_nothing_private` (caplog: `caller=reader`; never READER, the token or SECRET_TEXT) |
+| AC14 logs | R14 | `test_reader_logs_say_reader_and_nothing_private` (caplog, through an answered call and a rate refusal: `caller=reader`; never READER, the token or SECRET_TEXT) |
 
 ## AC → handle lines
 

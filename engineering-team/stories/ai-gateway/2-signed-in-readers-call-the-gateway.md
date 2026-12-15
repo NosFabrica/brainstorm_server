@@ -8,7 +8,8 @@ in the Brainstorm Assistant and Observer. By default, Sound AI should be the mod
 claude/codex, but it should not be necessary or they shouldn't even have to know this is a setting." Then, on the
 plan put to them: "Yes, go ahead with the server side first".
 **Classification:** ADR — [`decisions/ai-gateway/0002-signed-in-readers-call-the-gateway.md`](../../decisions/ai-gateway/0002-signed-in-readers-call-the-gateway.md)
-(an auth default, a cross-repo contract, response headers, request routing). Standard phases.
+(an auth default, a cross-repo contract, response headers, request routing, values in more than one repo, a wire
+format). Standard phases.
 **Builds on:** [story 1](1-metered-soundai-gateway.md) (the gateway, the quota, the ledger).
 
 ## Background
@@ -75,7 +76,8 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
       `app/routers/CLAUDE.md`, `app/utils/CLAUDE.md`, `app/services/CLAUDE.md` (what `ai_metering` counts) and the
       root `CLAUDE.md` describe the reader routes.
 - [ ] **AC14 — logs.** A reader's call logs `caller=reader` and story 1's fields, never the pubkey, a token or a
-      message's text.
+      message's text; a rate refusal's warning names the bucket by a digest of the pubkey, never the pubkey.
+      (`verify_token`'s own warnings are unchanged, as on every `/user` route.)
 
 ## Design note
 
@@ -84,7 +86,8 @@ The decisions, with options considered, are ADR 0002's. In short:
 - **Approach.** A new module `app/routers/ai_gateway/reader.py`: `verify_reader_session` (`verify_token` on its own
   `db_session()`, closed before the handler; a store failure a 503), `reader_router` with the two routes, the capped
   body read, `checked(raw, user_required=False)`, the `user` rule, the re-serialization and the rate check (the
-  limiter's 429 answered with `X-Reason: ai-reader-rate`, a Redis error the 503), then
+  limiter's 429 answered with `X-Reason: ai-reader-rate`, a Redis error the 503; the bucket named by a digest of the
+  pubkey, since the limiter logs bucket keys), then
   `router.forward_chat(raw, body, caller="reader", reader=pubkey)`. `router.py`: `ALLOWED_FIELDS` gains `tools` and
   `tool_choice`, `_breaks_a_rule` their types and `user_required` (default true: the service route is unchanged);
   `Slots.take` takes an optional reader and refuses by the share and the per-reader cap; `forward_chat` takes
@@ -103,6 +106,8 @@ The decisions, with options considered, are ADR 0002's. In short:
   `tests/test_ai_quota.py` (the tool-call estimate, where the metering tests live), `tests/ai_gateway_support.py`
   (fakes the reader tests share), the CLAUDE.md files of `app/routers/ai_gateway/`, `app/routers/`, `app/utils/`,
   `app/services/` (its `ai_metering` row says which text is counted) and the root. **Affected but not edited:**
+  `tests/test_ai_usage_reads.py` (it builds its app with `include_ai_gateway_routers` and imports
+  `tests/ai_gateway_support.py`; both change only by addition, with readers off by default);
   `app/routers/ai_gateway/auth.py` (`verify_ai_caller` calls `parse_caller_keys`, which now refuses `reader`: a
   deployment naming a key `reader` fails at settings load, never at a call); `app/routers/user/router.py`'s public
   `/{pubkey}` (it answers `/user/ai`, one segment, as it does any; the reader paths have three and never reach it); `app/services/ai_quota.py` (`admit` takes the caller name as given and the

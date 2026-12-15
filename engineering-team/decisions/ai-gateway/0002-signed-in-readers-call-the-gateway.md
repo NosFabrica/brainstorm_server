@@ -32,7 +32,9 @@ fields; and what the browser needs to call it.
 
 The change trips these Light-profile triggers: an auth default (a session token now spends SoundAI tokens); a
 cross-repo contract (Brainstorm-UI calls the route); response headers (the route's `X-Reason` values); request
-routing (a new `/user/ai` prefix, which must be matched before the public `/user/{pubkey}` routes). No schema or
+routing (a new `/user/ai` prefix, which must be matched before the public `/user/{pubkey}` routes); values in more
+than one repo (the `AI_GATEWAY_*` variables brainstorm-k8s sets, the `max_tokens` Brainstorm-UI reads); a wire format
+(the `/user/ai/v1/models` answer). No schema or
 migration: the ledger's `caller` column holds the new caller's name.
 
 ## Options considered
@@ -104,7 +106,9 @@ before the handler runs: no connection is held through the call. A store that ca
 
 ### D2 — The caller is `reader`
 
-A reader's ledger rows carry `caller = "reader"`; logs say `caller=reader`, never the pubkey. `AI_GATEWAY_CALLER_KEYS`
+A reader's ledger rows carry `caller = "reader"`; the gateway's logs say `caller=reader`, never the pubkey, and the
+rate limiter's warning names the bucket by digest (D6). `verify_token`'s own warnings are unchanged: on a Redis failure
+its session-version cache names the pubkey, as on every `/user` route. `AI_GATEWAY_CALLER_KEYS`
 refuses an entry named `reader`, so a service can't be taken for one.
 
 ### D3 — `user` is the reader signed in
@@ -135,14 +139,15 @@ In this order, after 401 (no or bad session, `verify_token`'s own), 413 (D4) and
 
 | Refusal | Answer |
 |---|---|
-| More than `AI_GATEWAY_READER_CALLS_PER_MINUTE` (default 30) chat calls by this reader this minute (Redis, `rate_limit:ai_reader:<pubkey>`) | 429, `X-Reason: ai-reader-rate`, `Retry-After` the window's rest |
+| More than `AI_GATEWAY_READER_CALLS_PER_MINUTE` (default 30) chat calls by this reader this minute (Redis, `rate_limit:ai_reader:<digest>`, the digest the first 32 hex characters of the pubkey's SHA-256) | 429, `X-Reason: ai-reader-rate`, `Retry-After` the window's rest |
 | Redis can't be asked | 503, `X-Reason: ai-usage-unavailable` (metering never fails open) |
 | The process's slots, or the readers' share, are all held | 429, `X-Reason: ai-gateway-busy`, `Retry-After: 30` |
 | This reader already holds `AI_GATEWAY_MAX_CALLS_PER_READER` slots | 429, `X-Reason: ai-reader-busy`, `Retry-After: 10` |
 | The quota, the ledger or the Policy | ADR 0001 D6, unchanged |
 
 The limiter's own 429 (`_enforce_window`, which carries only `Retry-After`) is answered in `reader.py` with the
-`X-Reason` added; a `RedisError` or `OSError` from it is the 503. None of them writes a row or reaches SoundAI. Admission, forwarding, the answer, the deadline and settlement are
+`X-Reason` added; a `RedisError` or `OSError` from it is the 503. The bucket is named by a digest, not the pubkey,
+because `_enforce_window` logs the bucket's key on every refusal (D2). None of them writes a row or reaches SoundAI. Admission, forwarding, the answer, the deadline and settlement are
 ADR 0001's (`forward_chat`), with the caller `reader`.
 
 ### D7 — The model list
