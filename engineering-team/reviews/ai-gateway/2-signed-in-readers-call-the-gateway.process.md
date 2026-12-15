@@ -36,3 +36,6 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   the gateway's mounts, and its include order D1 rests on) and the `ai_usage.caller` column comment. Both named as
   changed (comments only). Its note on the legacy `access_token` header: `verify_reader_session` takes it through
   `Security(auth_jwt_header)` and passes it on.
+- J1 round 5: APPROVE on all five items, but void: the judge read `git log` itself and saw the earlier rounds
+  (blinding broken by the judge, not the prompt). Re-spawned as round 6 with the one added line "do not read git
+  history"; no artifact changed between 5 and 6.
