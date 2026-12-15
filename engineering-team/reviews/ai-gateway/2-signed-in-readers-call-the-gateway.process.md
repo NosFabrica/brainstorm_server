@@ -47,3 +47,8 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   the store error to 503, the tools type check, `allow_nan`, the rate check, the readers switch): all 12 killed.
   While moving the drafts in, two test-draft bugs were fixed (the slot-share test expected "busy" with a slot free;
   the sign-in override skipped the cap, so `keep_capped_body` was split out and the override runs it).
+- J3 round 1: APPROVE on all four items, but void: the prompt said to read the commit's diff and also not to read
+  `engineering-team/reviews/`, and the diff holds this file; the judge read its hunk. Its one observation, kept:
+  R14 signed in through the override, so its "never the token" check could not fail. R14 now signs in with a real
+  token through `verify_reader_session`; a mutant logging the Authorization header is killed. Re-spawned as round 2
+  with the reviews folder excluded from the diff's pathspec.

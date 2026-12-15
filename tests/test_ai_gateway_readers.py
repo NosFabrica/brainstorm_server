@@ -883,21 +883,22 @@ def test_env_example_names_the_reader_settings():  # R13
 # --- AC14: logs ---------------------------------------------------------------------------------------
 
 
-def test_reader_logs_say_reader_and_nothing_private(rd, monkeypatch):  # R14
+def test_reader_logs_say_reader_and_nothing_private(rd, sessions, monkeypatch):  # R14
     from app.utils.rate_limiting import rate_limiting
 
-    gateway_logger, limiter_logger = MagicMock(), MagicMock()
-    monkeypatch.setattr(gateway(), "logger", gateway_logger)
-    monkeypatch.setattr(rate_limiting, "logger", limiter_logger)
+    loggers = {m: MagicMock() for m in (gateway(), reader_module(), rate_limiting)}
+    for module, fake in loggers.items():
+        monkeypatch.setattr(module, "logger", fake)
     monkeypatch.setattr(settings, "ai_gateway_reader_calls_per_minute", 1)
-    client = TestClient(mounted_app())
-    assert post(client, reader_body()).status_code == 200
-    assert post(client, reader_body()).status_code == 429
-    lines = [str(c) for c in gateway_logger.mock_calls + limiter_logger.mock_calls]
+    client = TestClient(mounted_app(None))  # the real sign-in, with a real token
+    token = token_for()
+    assert post(client, reader_body(), bearer(token)).status_code == 200
+    assert post(client, reader_body(), bearer(token)).status_code == 429
+    lines = [str(c) for fake in loggers.values() for c in fake.mock_calls]
     assert [line for line in lines if "answered" in line and "caller=reader" in line]
     assert [line for line in lines if "rate limit hit" in line]
     logged = " ".join(lines)
-    for private in (READER, SECRET_TEXT, SOUNDAI_KEY):
+    for private in (READER, token, SECRET_TEXT, SOUNDAI_KEY):
         assert private not in logged
 
 
