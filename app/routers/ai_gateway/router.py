@@ -1,0 +1,464 @@
+"""The gateway's two routes (ADR ai-gateway/0001): SoundAI's model list, and
+chat completions checked against SoundAI's rules and metering's, admitted by the
+reader's quota, forwarded as sent, and settled with what they cost.
+
+Answers are SoundAI's own shapes, unwrapped (a pass-through). Nothing here logs
+a key, a message's text or the `user` value.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from typing import Any
+
+import anyio
+import httpx
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
+
+from app.core.config import settings
+from app.core.loggr import loggr
+from app.db_models import AiUsageStatus
+from app.routers.ai_gateway import client as soundai
+from app.routers.ai_gateway.usage import USAGE_UNAVAILABLE_REASON
+from app.services import ai_quota
+from app.services.ai_metering import NOTHING, BodyMeter, Charge, StreamMeter, charge_for
+
+logger = loggr.get_logger(__name__)
+
+router = APIRouter()
+
+# SoundAI's own limit on one answer.
+MAX_TOKENS = 32_000
+# Plain OpenAI chat fields: the ones SoundAI takes.
+ALLOWED_FIELDS = frozenset(
+    {
+        "model",
+        "messages",
+        "user",
+        "max_tokens",
+        "stream",
+        "stream_options",
+        "temperature",
+        "top_p",
+        "stop",
+    }
+)
+_PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
+# A slot held this long is taken as leaked: the backstop, should a call's
+# cleanup never run.
+SLOT_LEAK_SECONDS = 15 * 60
+BUSY_RETRY_AFTER_SECONDS = "30"
+UNREACHABLE_REASON = "soundai-unreachable"
+# On the gateway's own 429s, so neither can be taken for SoundAI's.
+BUSY_REASON = "ai-gateway-busy"
+QUOTA_REASON = "ai-token-quota"
+
+
+class Slots:
+    """At most AI_GATEWAY_MAX_CONCURRENT_CALLS chat calls in this process (a
+    SoundAI key's own limit; more would wait in its queue).
+
+    Timestamps, not a semaphore: a call's cleanup frees its slot, but a slot
+    some unforeseen ending failed to free would stay taken until a restart, so
+    one older than SLOT_LEAK_SECONDS is reclaimed. Each holder gets a token, so
+    a leaked holder that cleans up late can't free its successor's slot."""
+
+    def __init__(self) -> None:
+        self._held: dict[object, float] = {}
+
+    def take(self) -> object | None:
+        now = time.monotonic()
+        for token, since in list(self._held.items()):
+            if now - since >= SLOT_LEAK_SECONDS:
+                del self._held[token]
+        if len(self._held) >= settings.ai_gateway_max_concurrent_calls:
+            return None
+        token = object()
+        self._held[token] = now
+        return token
+
+    def free(self, token: object) -> None:
+        self._held.pop(token, None)
+
+    @property
+    def in_use(self) -> int:
+        return len(self._held)
+
+
+slots = Slots()
+
+
+def allowed_models() -> set[str]:
+    return {m.strip() for m in settings.ai_gateway_models.split(",") if m.strip()}
+
+
+class _RepeatedField(ValueError):
+    pass
+
+
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    built = dict(pairs)
+    if len(built) != len(pairs):
+        raise _RepeatedField
+    return built
+
+
+def checked(raw: bytes) -> tuple[dict[str, Any], None] | tuple[None, str]:
+    """The chat body parsed, or why it is refused: checked before anything is
+    read or sent, and parsed once. The reasons name the rule, never a value."""
+    try:
+        # A repeated field would be checked on its last value but forwarded
+        # with both, and SoundAI might read the first.
+        body = json.loads(raw, object_pairs_hook=_no_repeats)
+    except _RepeatedField:
+        return None, "the body must not repeat a field"
+    except (ValueError, RecursionError):  # nested past the recursion limit
+        return None, "the body must be JSON"
+    why = _breaks_a_rule(body)
+    return (None, why) if why is not None else (body, None)
+
+
+def _breaks_a_rule(body: Any) -> str | None:
+    if not isinstance(body, dict):
+        return "the body must be a JSON object"
+    extra = sorted(set(body) - ALLOWED_FIELDS)
+    if extra:
+        return f"fields SoundAI doesn't take: {', '.join(extra)}"
+    models = allowed_models()
+    model = body.get("model")
+    if not isinstance(model, str) or model not in models:
+        return f"model must be one of: {', '.join(sorted(models))}"
+    user = body.get("user")
+    if not isinstance(user, str) or not _PUBKEY_HEX.fullmatch(user):
+        return "user must be the end user's pubkey, 64 lowercase hex characters"
+    max_tokens = body.get("max_tokens")
+    if (
+        isinstance(max_tokens, bool)
+        or not isinstance(max_tokens, int)
+        or not 1 <= max_tokens <= MAX_TOKENS
+    ):
+        return f"max_tokens must be an integer from 1 to {MAX_TOKENS}"
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return "messages must be a non-empty list"
+    if body.get("stream") is True:
+        options = body.get("stream_options")
+        if not isinstance(options, dict) or options.get("include_usage") is not True:
+            # Metering reads the usage SoundAI reports at the end of a stream.
+            return "a streamed call needs stream_options.include_usage: true"
+    return None
+
+
+def _passed_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """The headers of SoundAI's answer that are passed on: Content-Type, and
+    Retry-After on its own 429s and 503s."""
+    kept = {
+        "Content-Type": headers.get("content-type"),
+        "Retry-After": headers.get("retry-after"),
+    }
+    return {name: value for name, value in kept.items() if value}
+
+
+def _passed(status_code: int, body: bytes, headers: Mapping[str, str]) -> Response:
+    return Response(
+        content=body, status_code=status_code, headers=_passed_headers(headers)
+    )
+
+
+class _Relayed(StreamingResponse):
+    """A StreamingResponse that ends the call whenever the response ends, the
+    caller's leaving included. Starlette never closes the body iterator, and
+    closing one that never started (the caller was gone before the first
+    chunk) doesn't run its `finally`: so `on_end`, which is idempotent, is
+    called here as well as from the body's own `finally`."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        *,
+        on_end: Callable[[AiUsageStatus], Awaitable[None]],
+        status_code: int,
+        headers: Mapping[str, str],
+    ) -> None:
+        super().__init__(content, status_code=status_code, headers=headers)
+        self._on_end = on_end
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()  # type: ignore[attr-defined]
+                await self._on_end(AiUsageStatus.LEFT)
+
+
+def _unreachable() -> Response:
+    return JSONResponse(
+        status_code=502,
+        content={"detail": "SoundAI could not be reached"},
+        headers={"X-Reason": UNREACHABLE_REASON},
+    )
+
+
+def _busy() -> Response:
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "The AI gateway is busy; try again shortly."},
+        headers={"Retry-After": BUSY_RETRY_AFTER_SECONDS, "X-Reason": BUSY_REASON},
+    )
+
+
+def _over_quota(refusal: ai_quota.QuotaRefused) -> Response:
+    headers = {"X-Reason": QUOTA_REASON}
+    if refusal.retry_after is not None:
+        headers["Retry-After"] = str(refusal.retry_after)
+    return JSONResponse(
+        status_code=429, content={"detail": refusal.detail}, headers=headers
+    )
+
+
+def _usage_unavailable() -> Response:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "AI usage can't be checked right now; try again shortly."},
+        headers={"X-Reason": USAGE_UNAVAILABLE_REASON},
+    )
+
+
+def _log(
+    outcome: str,
+    *,
+    caller: str,
+    model: str,
+    status: int | None,
+    started: float,
+    charge: Charge | None = None,
+) -> None:
+    seconds = time.monotonic() - started
+    tokens = ""
+    if charge is not None:
+        tokens = f" tokens={charge.charged_tokens}" + (
+            " (estimated)" if charge.estimated else ""
+        )
+    logger.info(
+        f"ai gateway: {outcome} caller={caller} model={model} status={status} "
+        f"seconds={seconds:.1f}{tokens}"
+    )
+
+
+@router.get("/v1/models", summary="SoundAI's model list, as it answers it")
+async def models() -> Response:
+    try:
+        answer = await soundai.get_client().get(
+            soundai.url("/models"), headers=soundai.auth_headers()
+        )
+    except httpx.RequestError:  # transport failures, and a body that won't decode
+        return _unreachable()
+    return _passed(answer.status_code, answer.content, answer.headers)
+
+
+@router.post(
+    "/v1/chat/completions",
+    summary="One chat completion from SoundAI, charged to the reader `user` names",
+)
+async def chat_completions(request: Request) -> Response:
+    # No get_db session: admission and settlement open their own.
+    raw = await request.body()
+    body, why = checked(raw)
+    if body is None:
+        return JSONResponse(status_code=422, content={"detail": why})
+    return await forward_chat(raw, body, caller=request.state.ai_caller)
+
+
+async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Response:
+    """Admit a checked call, send it to SoundAI as it is, pass the answer back
+    (a stream as it arrives, a body once read whole), and settle it once it
+    ends. Holds a slot for the whole call, the stream included."""
+    model: str = body["model"]
+    client = soundai.get_client()
+    # Built before the slot is taken, so a request that can't be built leaves
+    # it free.
+    outgoing = client.build_request(
+        "POST",
+        soundai.url("/chat/completions"),
+        content=raw,
+        headers={
+            **soundai.auth_headers(),
+            "Content-Type": "application/json",
+            # Uncompressed: a proxy compressing the event stream would hold
+            # tokens back to fill a block.
+            "Accept-Encoding": "identity",
+        },
+    )
+    token = slots.take()
+    if token is None:
+        return _busy()
+    started = time.monotonic()
+    try:
+        admitted = await ai_quota.admit(
+            pubkey=body["user"],
+            caller=caller,
+            model=model,
+            reserved_tokens=ai_quota.reservation_for(len(raw), body["max_tokens"]),
+        )
+    except ai_quota.QuotaRefused as refusal:
+        slots.free(token)
+        _log("over quota", caller=caller, model=model, status=None, started=started)
+        return _over_quota(refusal)
+    except ai_quota.AiUsageUnavailable:
+        slots.free(token)
+        _log(
+            "usage unavailable",
+            caller=caller,
+            model=model,
+            status=None,
+            started=started,
+        )
+        return _usage_unavailable()
+    except BaseException:
+        slots.free(token)
+        raise
+
+    async def settle(
+        status: AiUsageStatus, upstream_status: int | None, charge: Charge
+    ) -> None:
+        """Free the slot, log and record the cost. Shielded: a cancelled
+        caller's call is still settled."""
+        slots.free(token)
+        _log(
+            status.value,
+            caller=caller,
+            model=model,
+            status=upstream_status,
+            started=started,
+            charge=charge,
+        )
+        with anyio.CancelScope(shield=True):
+            await ai_quota.settle(
+                admitted.usage_id,
+                status=status,
+                upstream_status=upstream_status,
+                charge=charge,
+            )
+
+    try:
+        upstream = await client.send(outgoing, stream=True)
+    except httpx.RequestError:
+        await settle(AiUsageStatus.UNREACHABLE, None, NOTHING)
+        return _unreachable()
+    except BaseException:
+        await settle(AiUsageStatus.FAILED, None, NOTHING)
+        raise
+
+    if not upstream.is_success:
+        try:
+            refused_body = await upstream.aread()
+        except httpx.RequestError:
+            await settle(AiUsageStatus.UNREACHABLE, upstream.status_code, NOTHING)
+            return _unreachable()
+        except BaseException:
+            await settle(AiUsageStatus.FAILED, upstream.status_code, NOTHING)
+            raise
+        finally:
+            await upstream.aclose()
+        # SoundAI refused it: nothing to charge.
+        await settle(AiUsageStatus.REFUSED_UPSTREAM, upstream.status_code, NOTHING)
+        return _passed(upstream.status_code, refused_body, upstream.headers)
+
+    is_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")
+    if not is_stream:
+        return await _answer_whole(upstream, len(raw), settle)
+
+    meter = StreamMeter()
+    ended = False
+
+    async def end(status: AiUsageStatus) -> None:
+        """Close SoundAI's answer and settle the call: once, whichever of the
+        body's `finally` and `_Relayed` gets here first."""
+        nonlocal ended
+        if ended:
+            return
+        ended = True
+        with anyio.CancelScope(shield=True):  # a cancelled caller still closes it
+            await upstream.aclose()
+        meter.finish()
+        if status is AiUsageStatus.ANSWERED and not meter.done:
+            # The stream ended without `[DONE]`: an answer cut off.
+            status = AiUsageStatus.CUT_SHORT
+        charge = charge_for(meter.usage, len(raw), meter.text_chars)
+        await settle(status, upstream.status_code, charge)
+
+    async def relay() -> AsyncIterator[bytes]:
+        status = AiUsageStatus.LEFT
+        try:
+            # Decoded: httpx asks for gzip, and only Content-Type is passed on,
+            # so raw bytes could reach the caller compressed and unlabelled.
+            async for chunk in upstream.aiter_bytes():
+                meter.feed(chunk)
+                yield chunk
+            status = AiUsageStatus.ANSWERED
+        except httpx.RequestError:
+            # The caller's stream just ends: an answer without its last frame
+            # (`[DONE]`, `finish_reason`) reads as cut off, which it is.
+            status = AiUsageStatus.DROPPED
+        except Exception:
+            status = AiUsageStatus.FAILED
+            raise
+        except BaseException:  # GeneratorExit, cancellation: the caller left
+            status = AiUsageStatus.LEFT
+            raise
+        finally:
+            await end(status)
+
+    return _Relayed(
+        relay(),
+        on_end=end,
+        status_code=upstream.status_code,
+        headers=_passed_headers(upstream.headers),
+    )
+
+
+async def _answer_whole(
+    upstream: httpx.Response,
+    body_bytes: int,
+    settle: Callable[[AiUsageStatus, int | None, Charge], Awaitable[None]],
+) -> Response:
+    """A non-streamed 2xx: read whole before anything is sent, so a body that
+    won't decode is still a 502 (AC8) rather than a 200 cut short."""
+    try:
+        content = await upstream.aread()
+    except httpx.RequestError:
+        # SoundAI answered, and billed it: charged by estimate, the answer
+        # text unseen.
+        await settle(
+            AiUsageStatus.DROPPED, upstream.status_code, charge_for(None, body_bytes, 0)
+        )
+        return _unreachable()
+    except Exception:
+        await settle(
+            AiUsageStatus.FAILED, upstream.status_code, charge_for(None, body_bytes, 0)
+        )
+        raise
+    except BaseException:  # cancellation: the caller left
+        await settle(
+            AiUsageStatus.LEFT, upstream.status_code, charge_for(None, body_bytes, 0)
+        )
+        raise
+    finally:
+        with anyio.CancelScope(shield=True):
+            await upstream.aclose()
+    meter = BodyMeter()
+    meter.feed(content)
+    meter.finish()
+    charge = charge_for(meter.usage, body_bytes, meter.text_chars)
+    await settle(AiUsageStatus.ANSWERED, upstream.status_code, charge)
+    return Response(
+        content=content,
+        status_code=upstream.status_code,
+        headers=_passed_headers(upstream.headers),
+    )

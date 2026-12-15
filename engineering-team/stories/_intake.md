@@ -110,3 +110,23 @@ content-type, judged not to apply to a new admin-only route off by default), so 
 **Gate A (2026-12-08, operator):** scope, approach (an admin-only pass-through behind a flag, checking SoundAI's
 rules first, one call at a time) and the Design-note classification approved ("yes, go ahead"). Gate-command
 deviation as for the dictionary and MCP stories: `poe check_all` with integration tests deselected.
+
+---
+
+## 2026-12-15 — A metered gateway to SoundAI, with token limits per plan
+
+**Raw request (operator):** "How can we keep track of the amount of tokens spent by each user on SoundAI and create
+limits linked to our plans?", then "Let's implement this as a first-class feature."
+
+**Classification:** Feature (new behavior). Light profile; Gate A found irreversibility triggers (a schema and
+migration, an auth default, a cross-repo contract, response headers, request routing), so an ADR is owed and the story
+runs the **Standard** phases.
+
+**Story:** `stories/ai-gateway/1-metered-soundai-gateway.md`. **ADR:** `decisions/ai-gateway/0001-a-metered-soundai-gateway.md`.
+
+**Epic:** none. Supersedes `stories/soundai-trial/1` (its route is removed).
+
+**Gate A (2026-12-15, operator):** scope, approach (this server as the metered gateway the Observer's fallback writer
+points at; per-Policy limit; a Postgres ledger) and the ADR classification approved as proposed; caller keys for
+authentication, a rolling window per Policy, and the trial replaced. Gate-command deviation as for the dictionary, MCP
+and trial stories: `poe check_all` with integration tests deselected.

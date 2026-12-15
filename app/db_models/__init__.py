@@ -274,6 +274,15 @@ class Scheduling(TimestampMixin, Base):
     support_included: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # The AI gateway's token allowance (ADR ai-gateway/0001): at most this many
+    # SoundAI tokens (prompt + completion) per rolling window. Null is uncapped,
+    # 0 is no AI at all.
+    ai_token_limit: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
+    ai_token_window_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="2592000", default=2592000
+    )
 
     __table_args__ = (
         # At most one default policy: partial unique index over the truthy rows.
@@ -819,3 +828,55 @@ class McpGrant(TimestampMixin, Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ended_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class AiUsageStatus(enum.Enum):
+    """Where an AI gateway call ended. IN_FLIGHT until it is settled."""
+
+    IN_FLIGHT = "in_flight"
+    ANSWERED = "answered"
+    CUT_SHORT = "cut_short"
+    DROPPED = "dropped"
+    LEFT = "left"
+    FAILED = "failed"
+    REFUSED_UPSTREAM = "refused_upstream"
+    UNREACHABLE = "unreachable"
+
+
+class AiAdmission(enum.Enum):
+    """Why a call was let through the reader's quota."""
+
+    UNCAPPED = "uncapped"
+    UNDER_LIMIT = "under_limit"
+    GRACE = "grace"
+
+
+class AiUsage(Base):
+    """One call through the AI gateway, charged to the reader it was for (ADR
+    ai-gateway/0001 D5). Written `in_flight` with a reservation before SoundAI
+    is called, then settled once with what it cost. A reader is a pubkey, with
+    or without a `brainstorm_nsec` row: no foreign key."""
+
+    __tablename__ = "ai_usage"
+    __table_args__ = (Index("ix_ai_usage_pubkey_started_at", "pubkey", "started_at"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    pubkey: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The caller key's name (AI_GATEWAY_CALLER_KEYS), never the key.
+    caller: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    admission: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    # What an in-flight call counts for: max_tokens + the prompt's estimate.
+    reserved_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    # As SoundAI reported them; null when it didn't.
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # What the call counts for once settled; null while in flight.
+    charged_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # True when charged_tokens is an estimate (no usage reported, or cut short).
+    estimated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    upstream_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
