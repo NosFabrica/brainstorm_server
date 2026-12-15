@@ -34,7 +34,8 @@ router = APIRouter()
 
 # SoundAI's own limit on one answer.
 MAX_TOKENS = 32_000
-# Plain OpenAI chat fields: the ones SoundAI takes.
+# Plain OpenAI chat fields: the ones SoundAI takes, and the tool fields the
+# Assistant's chat drafts with (ADR ai-gateway/0002 D5).
 ALLOWED_FIELDS = frozenset(
     {
         "model",
@@ -46,6 +47,8 @@ ALLOWED_FIELDS = frozenset(
         "temperature",
         "top_p",
         "stop",
+        "tools",
+        "tool_choice",
     }
 )
 _PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
@@ -62,6 +65,9 @@ UNREACHABLE_REASON = "soundai-unreachable"
 # On the gateway's own 429s, so neither can be taken for SoundAI's.
 BUSY_REASON = "ai-gateway-busy"
 QUOTA_REASON = "ai-token-quota"
+# A reader already has as many calls running as they may (ADR 0002 D6).
+READER_BUSY_REASON = "ai-reader-busy"
+READER_BUSY_RETRY_AFTER_SECONDS = "10"
 
 
 class Slots:
@@ -74,17 +80,27 @@ class Slots:
     a leaked holder that cleans up late can't free its successor's slot."""
 
     def __init__(self) -> None:
-        self._held: dict[object, float] = {}
+        # token -> (when taken, the reader holding it, or None for a service)
+        self._held: dict[object, tuple[float, str | None]] = {}
 
-    def take(self) -> object | None:
+    def take(self, reader: str | None = None) -> object | str:
+        """A token for the slot taken, or the X-Reason it was refused with. A
+        reader's call also counts against the readers' share and their own
+        cap (ADR ai-gateway/0002 D6)."""
         now = time.monotonic()
-        for token, since in list(self._held.items()):
+        for token, (since, _) in list(self._held.items()):
             if now - since >= SLOT_LEAK_SECONDS:
                 del self._held[token]
         if len(self._held) >= settings.ai_gateway_max_concurrent_calls:
-            return None
+            return BUSY_REASON
+        if reader is not None:
+            readers = [who for _, who in self._held.values() if who is not None]
+            if len(readers) >= settings.ai_gateway_max_reader_calls:
+                return BUSY_REASON
+            if readers.count(reader) >= settings.ai_gateway_max_calls_per_reader:
+                return READER_BUSY_REASON
         token = object()
-        self._held[token] = now
+        self._held[token] = (now, reader)
         return token
 
     def free(self, token: object) -> None:
@@ -98,8 +114,13 @@ class Slots:
 slots = Slots()
 
 
+def configured_models() -> list[str]:
+    """AI_GATEWAY_MODELS' names, in the order configured."""
+    return [m.strip() for m in settings.ai_gateway_models.split(",") if m.strip()]
+
+
 def allowed_models() -> set[str]:
-    return {m.strip() for m in settings.ai_gateway_models.split(",") if m.strip()}
+    return set(configured_models())
 
 
 class _RepeatedField(ValueError):
@@ -113,9 +134,13 @@ def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return built
 
 
-def checked(raw: bytes) -> tuple[dict[str, Any], None] | tuple[None, str]:
+def checked(
+    raw: bytes, *, user_required: bool = True
+) -> tuple[dict[str, Any], None] | tuple[None, str]:
     """The chat body parsed, or why it is refused: checked before anything is
-    read or sent, and parsed once. The reasons name the rule, never a value."""
+    read or sent, and parsed once. The reasons name the rule, never a value.
+    `user_required=False` (a signed-in reader's call) lets `user` be left
+    out; given, it is held to the same rule."""
     try:
         # A repeated field would be checked on its last value but forwarded
         # with both, and SoundAI might read the first.
@@ -124,11 +149,11 @@ def checked(raw: bytes) -> tuple[dict[str, Any], None] | tuple[None, str]:
         return None, "the body must not repeat a field"
     except (ValueError, RecursionError):  # nested past the recursion limit
         return None, "the body must be JSON"
-    why = _breaks_a_rule(body)
+    why = _breaks_a_rule(body, user_required=user_required)
     return (None, why) if why is not None else (body, None)
 
 
-def _breaks_a_rule(body: Any) -> str | None:
+def _breaks_a_rule(body: Any, *, user_required: bool = True) -> str | None:
     if not isinstance(body, dict):
         return "the body must be a JSON object"
     extra = sorted(set(body) - ALLOWED_FIELDS)
@@ -138,9 +163,10 @@ def _breaks_a_rule(body: Any) -> str | None:
     model = body.get("model")
     if not isinstance(model, str) or model not in models:
         return f"model must be one of: {', '.join(sorted(models))}"
-    user = body.get("user")
-    if not isinstance(user, str) or not _PUBKEY_HEX.fullmatch(user):
-        return "user must be the end user's pubkey, 64 lowercase hex characters"
+    if user_required or "user" in body:
+        user = body.get("user")
+        if not isinstance(user, str) or not _PUBKEY_HEX.fullmatch(user):
+            return "user must be the end user's pubkey, 64 lowercase hex characters"
     max_tokens = body.get("max_tokens")
     if (
         isinstance(max_tokens, bool)
@@ -160,6 +186,12 @@ def _breaks_a_rule(body: Any) -> str | None:
         if not isinstance(options, dict) or options.get("include_usage") is not True:
             # Metering reads the usage SoundAI reports at the end of a stream.
             return "a streamed call needs stream_options.include_usage: true"
+    if "tools" in body:
+        tools = body["tools"]
+        if not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools):
+            return "tools must be a list of objects"
+    if "tool_choice" in body and not isinstance(body["tool_choice"], (str, dict)):
+        return "tool_choice must be a string or an object"
     return None
 
 
@@ -214,7 +246,18 @@ def _unreachable() -> Response:
     )
 
 
-def _busy() -> Response:
+def _busy(reason: str = BUSY_REASON) -> Response:
+    if reason == READER_BUSY_REASON:
+        return JSONResponse(
+            status_code=429,
+            content={
+                "detail": "You already have an AI call running; try again shortly."
+            },
+            headers={
+                "Retry-After": READER_BUSY_RETRY_AFTER_SECONDS,
+                "X-Reason": READER_BUSY_REASON,
+            },
+        )
     return JSONResponse(
         status_code=429,
         content={"detail": "The AI gateway is busy; try again shortly."},
@@ -284,10 +327,13 @@ async def chat_completions(request: Request) -> Response:
     return await forward_chat(raw, body, caller=request.state.ai_caller)
 
 
-async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Response:
+async def forward_chat(
+    raw: bytes, body: dict[str, Any], *, caller: str, reader: str | None = None
+) -> Response:
     """Admit a checked call, send it to SoundAI as it is, pass the answer back
     (a stream as it arrives, a body once read whole), and settle it once it
-    ends. Holds a slot for the whole call, the stream included."""
+    ends. Holds a slot for the whole call, the stream included. `reader` is the
+    signed-in reader on their own route, whose slots are limited too."""
     model: str = body["model"]
     client = soundai.get_client()
     # Built before the slot is taken, so a request that can't be built leaves
@@ -304,9 +350,9 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
             "Accept-Encoding": "identity",
         },
     )
-    token = slots.take()
-    if token is None:
-        return _busy()
+    token = slots.take(reader)
+    if isinstance(token, str):
+        return _busy(token)
     started = time.monotonic()
     deadline = started + CALL_DEADLINE_SECONDS
     try:

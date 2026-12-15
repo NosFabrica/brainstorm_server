@@ -39,3 +39,11 @@ progress (light-profile.md, Interior gates). Read at Gate B.
 - J1 round 5: APPROVE on all five items, but void: the judge read `git log` itself and saw the earlier rounds
   (blinding broken by the judge, not the prompt). Re-spawned as round 6 with the one added line "do not read git
   history"; no artifact changed between 5 and 6.
+- J1 round 6: APPROVE, blinding intact (no git history, no reviews folder read). J1 and J2 both stand approved;
+  implementation starts.
+- Implementation: gate green (black, isort, flake8, mypy exit 0; 3249 passed, 269 integration deselected, the
+  repo's recorded deviation). Mutation spot-check, 12 mutants over the new rules (the not-you check, the readers'
+  share, the per-reader cap, the tool-call estimate, the `reader` name, the digest bucket, the cap before sign-in,
+  the store error to 503, the tools type check, `allow_nan`, the rate check, the readers switch): all 12 killed.
+  While moving the drafts in, two test-draft bugs were fixed (the slot-share test expected "busy" with a slot free;
+  the sign-in override skipped the cap, so `keep_capped_body` was split out and the override runs it).

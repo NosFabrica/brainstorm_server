@@ -118,7 +118,11 @@ check in `user_service.py`.
   `validate_mcp_call_allowed(pubkey)` (`MCP_RATE_LIMIT_PER_MINUTE` per person, every app together).
 - `validate_subscription_refresh_allowed(pubkey)` (12 / 60s) and
   `validate_flash_record_read_allowed(operator_pubkey)` (30 / 60s) — per-pubkey
-  billing throttles. All limiters share `_enforce_window`.
+  billing throttles.
+- `validate_ai_reader_call_allowed(pubkey)` — a signed-in reader's chat calls to the AI gateway
+  (`AI_GATEWAY_READER_CALLS_PER_MINUTE`, 30 / 60s; ADR ai-gateway/0002 D6). Its bucket is
+  `rate_limit:ai_reader:<sha256(pubkey)[:32]>`, a digest, because `_enforce_window` logs bucket keys
+  and the gateway logs no pubkey. All limiters share `_enforce_window`.
 - `resolve_client_ip(request)` — the caller's address, for limiter keys. **Reads
   the hop our own proxy wrote, not the first one.** The ingress *appends* to
   `X-Forwarded-For` rather than replacing it, so anything the client sends

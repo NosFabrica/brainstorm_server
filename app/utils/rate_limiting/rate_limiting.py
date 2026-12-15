@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ class RateLimitPolicy:
 
 
 GRAPERANK_POLICY = RateLimitPolicy(key_prefix="graperank", limit=3, window_seconds=1800)
+AI_READER_WINDOW_SECONDS = 60
 
 
 async def _enforce_window(key: str, limit: int, window_seconds: int) -> None:
@@ -224,6 +226,18 @@ async def validate_mcp_call_allowed(pubkey: str) -> None:
         f"rate_limit:mcp:{pubkey}",
         settings.mcp_rate_limit_per_minute,
         MCP_WINDOW_SECONDS,
+    )
+
+
+async def validate_ai_reader_call_allowed(pubkey: str) -> None:
+    """A signed-in reader's chat calls to the AI gateway, per minute, across
+    replicas (ADR ai-gateway/0002 D6). The bucket is named by a digest of the
+    pubkey, since `_enforce_window` logs bucket keys."""
+    digest = hashlib.sha256(pubkey.encode()).hexdigest()[:32]
+    await _enforce_window(
+        f"rate_limit:ai_reader:{digest}",
+        settings.ai_gateway_reader_calls_per_minute,
+        AI_READER_WINDOW_SECONDS,
     )
 
 

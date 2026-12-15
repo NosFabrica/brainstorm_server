@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.core.config import settings
 
 GATEWAY_PREFIX = "/ai"
+READER_PREFIX = "/user/ai"
 USER_USAGE_PREFIX = "/user"
 ADMIN_USAGE_PREFIX = "/admin/aiUsage"
 
@@ -22,9 +23,10 @@ async def _no_ai_usage() -> None:
 
 def include_ai_gateway_routers(target: APIRouter) -> None:
     """Mount the gateway, the reader's usage and the admin's, only where the
-    gateway is on. Call it before `/admin` and before the public `/user`
-    router, so `/admin/aiUsage` is matched first and `/user/aiUsage` is never
-    read as `/user/{pubkey}`."""
+    gateway is on, and the signed-in readers' routes where those are on too.
+    Call it before `/admin` and before the public `/user` router, so
+    `/admin/aiUsage` is matched first and `/user/aiUsage` and `/user/ai/v1/...`
+    are never read as `/user/{pubkey}`."""
     if not settings.ai_gateway_enabled:
         target.include_router(_off_router)
         return
@@ -40,6 +42,17 @@ def include_ai_gateway_routers(target: APIRouter) -> None:
         tags=["ai-gateway"],
         dependencies=[Depends(verify_ai_caller)],
     )
+    if settings.ai_gateway_readers_enabled:
+        from app.routers.ai_gateway.reader import reader_router, verify_reader_session
+
+        # Its own sign-in check, not verify_token's get_db session, which
+        # would stay open until a streamed answer ends (ADR ai-gateway/0002 D1).
+        target.include_router(
+            router=reader_router,
+            prefix=READER_PREFIX,
+            tags=["ai-gateway"],
+            dependencies=[Depends(verify_reader_session)],
+        )
     target.include_router(
         router=user_router,
         prefix=USER_USAGE_PREFIX,

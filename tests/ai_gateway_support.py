@@ -203,3 +203,40 @@ def fake_db_session(db: FakeDb) -> Any:
         yield db
 
     return _session
+
+
+READER_CHAT = "/user/ai/v1/chat/completions"
+READER_MODELS = "/user/ai/v1/models"
+
+
+class FakeRedis:
+    """The rate limiter's Redis: INCR/EXPIRE/TTL over a dict. `down` names
+    what every command raises instead: "ConnectionError" (redis.asyncio's,
+    when the server is gone) or "OSError"."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self.ttls: dict[str, int] = {}
+        self.down: str | None = None
+
+    def _check(self) -> None:
+        if self.down == "OSError":
+            raise OSError(111, "Connection refused")
+        if self.down:
+            import redis.exceptions
+
+            raise redis.exceptions.ConnectionError("Error 111 connecting")
+
+    async def incr(self, key: str) -> int:
+        self._check()
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        self._check()
+        self.ttls[key] = seconds
+        return True
+
+    async def ttl(self, key: str) -> int:
+        self._check()
+        return self.ttls.get(key, -1)

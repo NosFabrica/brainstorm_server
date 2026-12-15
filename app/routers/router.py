@@ -85,9 +85,11 @@ def include_billing_routers(target: APIRouter) -> None:
 include_billing_routers(router)
 
 # The AI gateway (ADR ai-gateway/0001): /ai/v1 (the metered way to SoundAI),
-# /user/aiUsage and /admin/aiUsage, only where AI_GATEWAY_ENABLED. Before
-# admin_router, like /admin/billing, and before public_user_router, whose
-# /{pubkey} would otherwise answer /user/aiUsage.
+# /user/aiUsage and /admin/aiUsage, only where AI_GATEWAY_ENABLED, and
+# /user/ai/v1 (a signed-in reader's own calls, ADR ai-gateway/0002) where
+# AI_GATEWAY_READERS_ENABLED too. Before admin_router, like /admin/billing, and
+# before public_user_router, whose /{pubkey} would otherwise answer
+# /user/aiUsage.
 include_ai_gateway_routers(router)
 
 # Always mounted: an instance with no billing answers an empty plans list, which

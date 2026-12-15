@@ -861,7 +861,8 @@ class AiUsage(Base):
     __table_args__ = (Index("ix_ai_usage_pubkey_started_at", "pubkey", "started_at"),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     pubkey: Mapped[str] = mapped_column(String(64), nullable=False)
-    # The caller key's name (AI_GATEWAY_CALLER_KEYS), never the key.
+    # The caller key's name (AI_GATEWAY_CALLER_KEYS), never the key; `reader`
+    # for a signed-in reader's own call (ADR ai-gateway/0002).
     caller: Mapped[str] = mapped_column(String(32), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     admission: Mapped[str] = mapped_column(String(16), nullable=False)

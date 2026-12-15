@@ -360,7 +360,7 @@ def test_unreachable_models_is_a_502(gw):  # U4
 
 
 def test_models_is_not_limited_by_the_slots(gw):
-    assert slots().take() is not None
+    assert not isinstance(slots().take(), str)
     gw.upstream.reply = lambda r: httpx.Response(200, json={"data": []})
     assert TestClient(mounted_app()).get(MODELS, headers=caller()).status_code == 200
 
@@ -933,7 +933,7 @@ def test_settle_is_called_once_per_call(gw, name, reply, body):  # U9f
 def test_calls_past_the_slot_limit_get_429_busy(gw, monkeypatch, limit):  # U10
     monkeypatch.setattr(settings, "ai_gateway_max_concurrent_calls", limit)
     held = [slots().take() for _ in range(limit)]
-    assert None not in held
+    assert not any(isinstance(t, str) for t in held)
     answer = post(TestClient(mounted_app()), chat_body())
     assert answer.status_code == 429
     assert answer.headers["retry-after"] == "30"
@@ -1074,14 +1074,14 @@ def test_a_slot_held_past_the_reclaim_is_taken_as_leaked(gw, monkeypatch):  # U1
     now = [1_000.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
     leaked = slots().take()
-    assert leaked is not None
+    assert not isinstance(leaked, str)
     now[0] += module.SLOT_LEAK_SECONDS - 1
-    assert slots().take() is None
+    assert slots().take() == "ai-gateway-busy"
     now[0] += 2
     successor = slots().take()
-    assert successor is not None
+    assert not isinstance(successor, str)
     slots().free(leaked)  # the leaked holder's late cleanup
-    assert slots().take() is None, "it must not free its successor's slot"
+    assert slots().take() == "ai-gateway-busy", "it must not free its successor's slot"
 
 
 @pytest.mark.parametrize("refusal", ["401", "422", "busy", "quota"])

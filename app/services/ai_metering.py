@@ -65,9 +65,23 @@ def _count(n: Any) -> int | None:
 
 
 def _text_in(part: Any) -> int:
+    """The characters the model wrote in a delta or a message: its text and
+    reasoning, and each tool call's name and arguments (ADR ai-gateway/0002
+    D8), as a tool-call answer carries no `content`."""
     if not isinstance(part, dict):
         return 0
-    return sum(len(v) for f in _TEXT_FIELDS if isinstance(v := part.get(f), str))
+    chars = sum(len(v) for f in _TEXT_FIELDS if isinstance(v := part.get(f), str))
+    calls = part.get("tool_calls")
+    if isinstance(calls, list):
+        for call in calls:
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict):
+                chars += sum(
+                    len(v)
+                    for f in ("name", "arguments")
+                    if isinstance(v := function.get(f), str)
+                )
+    return chars
 
 
 def _choices(obj: dict[str, Any]) -> list[Any]:

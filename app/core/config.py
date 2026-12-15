@@ -6,6 +6,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _CALLER_NAME = re.compile(r"[a-z0-9-]{1,32}")
 _CALLER_KEY = re.compile(r"[!-~]{32,256}")
+# The ledger's caller for a signed-in reader's own calls (ADR ai-gateway/0002
+# D2): no service may take the name.
+READER_CALLER = "reader"
 
 
 def parse_caller_keys(raw: str) -> list[tuple[str, str]]:
@@ -19,6 +22,11 @@ def parse_caller_keys(raw: str) -> list[tuple[str, str]]:
         if not colon or not _CALLER_NAME.fullmatch(name):
             raise ValueError(
                 "AI_GATEWAY_CALLER_KEYS entries are name:key, the name 1-32 of a-z0-9-"
+            )
+        if name == READER_CALLER:
+            raise ValueError(
+                "AI_GATEWAY_CALLER_KEYS must not name a caller 'reader': "
+                "it is the signed-in readers' own"
             )
         if not _CALLER_KEY.fullmatch(key) or ":" in key:
             raise ValueError(
@@ -322,9 +330,29 @@ class Settings(BaseSettings):
     # After a call admitted under the limit, the same reader's calls for this
     # long are admitted too, so a print is never stopped between its calls.
     ai_quota_grace_seconds: int = Field(default=600, ge=0)
+    # --- AI gateway for signed-in readers (ADR ai-gateway/0002) ---------------
+    # /user/ai/v1/models and /user/ai/v1/chat/completions: a reader's own app
+    # calls SoundAI with their session, charged to them. Needs
+    # AI_GATEWAY_ENABLED. Off by default: until each Policy has an
+    # ai_token_limit, every Policy is uncapped.
+    ai_gateway_readers_enabled: bool = Field(default=False)
+    # Of the process's slots, the most readers' calls may hold together, so
+    # some can be kept for the Observer. At most AI_GATEWAY_MAX_CONCURRENT_CALLS.
+    ai_gateway_max_reader_calls: int = Field(default=1, gt=0)
+    # Calls one reader may have running at once in this process.
+    ai_gateway_max_calls_per_reader: int = Field(default=1, gt=0)
+    # Chat calls one reader may make a minute, across replicas (Redis).
+    ai_gateway_reader_calls_per_minute: int = Field(default=30, gt=0)
 
     @model_validator(mode="after")
     def _ai_gateway_needs_keys_and_https(self) -> "Settings":
+        if self.ai_gateway_readers_enabled and not self.ai_gateway_enabled:
+            raise ValueError("AI_GATEWAY_READERS_ENABLED needs AI_GATEWAY_ENABLED")
+        if self.ai_gateway_max_reader_calls > self.ai_gateway_max_concurrent_calls:
+            raise ValueError(
+                "AI_GATEWAY_MAX_READER_CALLS must be at most "
+                "AI_GATEWAY_MAX_CONCURRENT_CALLS"
+            )
         # Checked only when on, so a deployment without the gateway needs none.
         if not self.ai_gateway_enabled:
             return self

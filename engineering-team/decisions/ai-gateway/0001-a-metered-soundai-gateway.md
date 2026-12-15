@@ -210,5 +210,6 @@ metered like anyone (on the `user` they name).
 
 ## Out of scope
 
-Signed-in readers calling the gateway themselves (JWT/NIP-98 callers); per-caller rate limits; pricing tokens in
+Signed-in readers calling the gateway themselves (JWT/NIP-98 callers; since decided in
+[ADR 0002](0002-signed-in-readers-call-the-gateway.md)); per-caller rate limits; pricing tokens in
 money; NIP-98 caller authentication (Options, above); pruning the ledger; the Observer's and the UI's changes.

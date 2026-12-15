@@ -516,6 +516,43 @@ def test_stream_reader_counts_reasoning_fields():  # U9d
     assert meter.usage is None and meter.done is False
 
 
+def test_tool_calls_count_in_the_estimate():  # R11 (story 2)
+    # A tool-call answer carries no `content`: its name and arguments are
+    # what the model wrote (ADR ai-gateway/0002 D8).
+    pieces = [
+        {"tool_calls": [{"index": 0, "function": {"name": "search", "arguments": ""}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": '{"q":'}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": '"x"}'}}]},
+        {"tool_calls": "not a list"},
+        {"tool_calls": [{"function": "not an object"}, 7]},
+    ]
+    frames = "".join(
+        f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in pieces
+    )
+    meter = _feed(StreamMeter(), [frames.encode()])
+    assert meter.text_chars == len("search") + len('{"q":') + len('"x"}')
+
+    message = {
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "find", "arguments": "{}"},
+            },
+            {
+                "id": "c2",
+                "type": "function",
+                "function": {"name": "go", "arguments": None},
+            },
+        ],
+    }
+    body = BodyMeter()
+    body.feed(json.dumps({"choices": [{"message": message}]}).encode())
+    body.finish()
+    assert body.text_chars == len("find") + len("{}") + len("go")
+
+
 def test_stream_reader_without_done_is_not_done():  # U9d
     meter = _feed(StreamMeter(), [b'data: {"choices":[]}\n\n'])
     assert meter.done is False
