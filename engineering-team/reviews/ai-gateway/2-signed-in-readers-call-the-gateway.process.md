@@ -52,3 +52,11 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   R14 signed in through the override, so its "never the token" check could not fail. R14 now signs in with a real
   token through `verify_reader_session`; a mutant logging the Authorization header is killed. Re-spawned as round 2
   with the reviews folder excluded from the diff's pathspec.
+- End to end on the local stack (Brainstorm-UI's `e2e:local`: real Postgres and Redis, this branch's server, a
+  fake SoundAI over TLS that answers with a usage block): a real `/authChallenge` login, then `/user/ai/v1/models`
+  401 unsigned and 200 signed in (from settings); chat with no `user` 200, `user` someone else's 422, `user` the
+  reader's own 200, with `tools` and `tool_choice` 200; 3 MiB unsigned 413; the session token on `/ai/v1` 401; a
+  NIP-98 streamed call 200 with `[DONE]`; the sixth counted call in a minute (limit 5) 429 `ai-reader-rate`,
+  `Retry-After: 60`. `ai_usage` holds five rows, caller `reader`, the reader's pubkey, 300/500 tokens; `/user/aiUsage`
+  says 4,000 used. The server log names `caller=reader` and the rate bucket by digest; the pubkey appears only on
+  the login lines, which predate this story; no token appears.
