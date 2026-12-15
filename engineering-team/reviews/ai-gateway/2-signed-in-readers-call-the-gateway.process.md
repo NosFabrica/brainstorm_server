@@ -32,3 +32,7 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   tested nor listed; R7b tested only `ConnectionError`. Fixed: R2f, R7b over both, plus R4b and R8e (its notes).
   Per the operator's answer, fixed and re-judged without paging: the order of refusals is the one design change,
   inside the design. Both judges again saw from `git log` that earlier rounds ran; both say it didn't bear.
+- J2 round 4: APPROVE. J1 round 4 kicked back on the blast radius alone: `app/routers/router.py` (its comment on
+  the gateway's mounts, and its include order D1 rests on) and the `ai_usage.caller` column comment. Both named as
+  changed (comments only). Its note on the legacy `access_token` header: `verify_reader_session` takes it through
+  `Security(auth_jwt_header)` and passes it on.

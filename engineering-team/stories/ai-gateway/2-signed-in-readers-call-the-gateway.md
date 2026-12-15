@@ -104,7 +104,10 @@ The decisions, with options considered, are ADR 0002's. In short:
   plan, ADR 0002. Changed: `app/routers/ai_gateway/router.py`, `app/routers/ai_gateway/__init__.py`,
   `app/core/config.py`, `app/utils/rate_limiting/rate_limiting.py`, `app/services/ai_metering.py`, `env.example`,
   `tests/test_ai_gateway.py` (the tool fields on the service route, the `reader` key name, `Slots`'s new argument),
-  `tests/test_ai_quota.py` (the tool-call estimate, where the metering tests live), `tests/ai_gateway_support.py`
+  `tests/test_ai_quota.py` (the tool-call estimate, where the metering tests live), two comments that would go
+  stale: `app/routers/router.py` (the comment above `include_ai_gateway_routers`, whose place before
+  `public_user_router` D1's routing rests on, lists what the gateway mounts) and `app/db_models/__init__.py` (the
+  `ai_usage.caller` column's comment says it is a caller key's name; it becomes that or `reader`; no schema change), `tests/ai_gateway_support.py`
   (fakes the reader tests share), the CLAUDE.md files of `app/routers/ai_gateway/`, `app/routers/`, `app/utils/`,
   `app/services/` (its `ai_metering` row says which text is counted) and the root. **Affected but not edited:**
   `tests/test_ai_usage_reads.py` (it builds its app with `include_ai_gateway_routers` and imports
@@ -115,7 +118,7 @@ The decisions, with options considered, are ADR 0002's. In short:
   `/{pubkey}` (it answers `/user/ai`, one segment, as it does any; the reader paths have three and never reach it); `app/services/ai_quota.py` (`admit` takes the caller name as given and the
   pubkey from `forward_chat`); `app/repos/ai_usage_repo.py` and the `ai_usage` table (`caller` is a free string up to
   32 characters); `app/api.py` (CORS and GZip already serve AC12: checked, not changed); `app/utils/api_validators.py`
-  (`verify_token` as it is). **Not changed:** the migrations and `app/db_models/`, `/user/aiUsage` and
+  (`verify_token` as it is). **Not changed:** the migrations and the models' schema, `/user/aiUsage` and
   `/admin/aiUsage`, billing, the MCP. Outside this repo (OPEN.md rows): Brainstorm-UI's default model, brainstorm-k8s'
   variables, and checking that SoundAI's model takes tool calls.
 - **Beyond the blast radius, and why.** `engineering-team/OPEN.md` (the follow-ups above), the intake line
