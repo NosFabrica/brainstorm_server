@@ -69,3 +69,5 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   a reason. Five mutants of the fixes, all killed. Gate: 3251 passed. D9 changes `ai_quota.py` and
   `ai_usage_repo.py`, which the story had as affected but not edited: the blast radius now names them. Awaiting the
   human Gate B verdict.
+- Gate B: the human accepted the verdict (PASS, should-fix answered) on 2026-12-15. Story 2's server side is done;
+  the Brainstorm-UI half follows in its own repo.

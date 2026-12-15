@@ -374,3 +374,7 @@ Both kept for the trial's process findings. (1) is real: J3 matched handles to t
 plan's wording. (2) is the reviewer's own and is noted in the process record.
 
 Gate after the fixes: black, isort, flake8, mypy exit 0; 3251 passed, 269 deselected.
+
+## Verdict (human, 2026-12-15)
+
+Accepted: PASS, with the should-fix items answered above.
