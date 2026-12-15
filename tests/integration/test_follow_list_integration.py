@@ -22,6 +22,7 @@ running.
 
 import asyncio
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 from neo4j import AsyncGraphDatabase
@@ -34,6 +35,13 @@ from app.services.onboarding_service import ingest_follow_list
 from tests.conftest import signed_kind3
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def search_relay_publish(monkeypatch) -> AsyncMock:
+    publish = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.services.onboarding_service.publish_event", publish)
+    return publish
 
 
 async def _followees_in_neo4j(caller_pubkey: str, neo4j=neo4j_driver) -> set[str]:
@@ -73,18 +81,18 @@ async def _fresh_driver():
         await neo4j.close()
 
 
-def test_ingest_writes_follows_to_neo4j():
+def test_ingest_writes_follows_to_neo4j(search_relay_publish):
     caller = Keys.generate()
     caller_pubkey = caller.public_key().to_hex()
     followees = [Keys.generate().public_key().to_hex() for _ in range(3)]
 
     async def _run():
         try:
-            count = await ingest_follow_list(
-                caller_pubkey, signed_kind3(caller, followees)
-            )
+            event = signed_kind3(caller, followees)
+            count = await ingest_follow_list(caller_pubkey, event)
 
             assert count == 3
+            search_relay_publish.assert_awaited_once_with(event)
             assert await _followees_in_neo4j(caller_pubkey) == set(followees)
         finally:
             await _cleanup([caller_pubkey, *followees])

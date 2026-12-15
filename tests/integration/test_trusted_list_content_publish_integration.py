@@ -7,8 +7,7 @@ transfer relay, which stands in for the lookup relay, and the lists are
 published to the Trusted List relay and read back from it.
 
 One scenario in one event loop, for the reason story 1's publish test gives:
-the service's asyncpg pool and Neo4j driver bind to the first loop that
-touches them.
+the service's asyncpg pool binds to the first loop that touches it.
 """
 from __future__ import annotations
 
@@ -29,7 +28,6 @@ from nostr_sdk import (
 )
 from sqlalchemy import delete, select
 
-import app.services.trusted_list_service as svc_module
 from app.core.config import settings
 from app.core.database import async_session_factory, engine
 from app.db_models import NostrEventTagging, NostrTaggedEvent
@@ -136,9 +134,8 @@ def test_content_lists_publish_cache_retract_and_empty():
         fetches.extend(f.as_json() for f in filters)
         return await real_fetch(url, filters)
 
-    async def _go(fresh_neo):
+    async def _go():
         await engine.dispose()
-        svc_module.neo4j_driver = fresh_neo
         settings.trusted_list_target_relays = [LOOKUP_RELAY]
         tts._fetch_from_relay = counting_fetch
         await seed_scored_users({asserter: 0.9}, observer)
@@ -259,15 +256,11 @@ def test_content_lists_publish_cache_retract_and_empty():
             await engine.dispose()
 
     async def _outer():
-        fresh_neo = fresh_driver()
-        original_neo = svc_module.neo4j_driver
         original_relays = settings.trusted_list_target_relays
         try:
-            return await _go(fresh_neo)
+            return await _go()
         finally:
-            svc_module.neo4j_driver = original_neo
             settings.trusted_list_target_relays = original_relays
-            await fresh_neo.close()
 
     (
         note,
