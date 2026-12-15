@@ -23,3 +23,12 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   radius missed `tests/test_ai_usage_reads.py`; two more triggers (values in more than one repo, a wire format) went
   unnamed. Fixed: the bucket is a digest of the pubkey, AC14 says what `verify_token` still logs, the file is named,
   the triggers listed. Two consecutive kick-backs on J1: the operator is paged, per the profile.
+- Operator answered the J1 page: "Re-judge and continue" (to the question: re-judge and go on to the code, fixing
+  small kick-backs without paging unless the design itself must change). J1 and J2 re-spawned (J2 because two
+  handles were reworded after its approval).
+- J1 round 3 kicked back: a NIP-98 sign-in reads the whole body (`nip98.py`) before the cap could, so the cap
+  bounded nothing for it. Fixed: the cap is read in `verify_reader_session` before the session check, the bytes kept
+  on the request; a too-large body is a 413 before a 401 (D4, D6). J2 round 3 kicked back: Redis at sign-in neither
+  tested nor listed; R7b tested only `ConnectionError`. Fixed: R2f, R7b over both, plus R4b and R8e (its notes).
+  Per the operator's answer, fixed and re-judged without paging: the order of refusals is the one design change,
+  inside the design. Both judges again saw from `git log` that earlier rounds ran; both say it didn't bear.

@@ -97,7 +97,8 @@ Mounted with the rest, before the public `/user` router. With readers off the pa
 `/{pubkey}` patterns have one or two segments and never match `/user/ai/v1/…`. (`/user/ai` itself, one segment, is
 the public profile lookup's, as any one-segment path is; nothing is mounted there.)
 
-`verify_reader_session` (`reader.py`) runs `verify_token` unchanged, on a session of its own (`db_session()`), closed
+`verify_reader_session` (`reader.py`) first reads the body under D4's cap, then runs `verify_token` unchanged, on a
+session of its own (`db_session()`), closed
 before the handler runs: no connection is held through the call. A store that can't be used for the check
 (`ai_quota`'s store errors, or a 5xx `HTTPException` from a repo) is a 503 `X-Reason: ai-usage-unavailable`, not a
 500; every 401 is `verify_token`'s own. Settings refuse
@@ -123,8 +124,12 @@ sent.
 ### D4 — A reader's body is at most 2 MiB
 
 Read up to `READER_MAX_BODY_BYTES` (2 MiB: well past a 128k-token context), refused with a 413 before it is parsed:
-on a `Content-Length` above it, or as soon as the bytes read pass it. Nothing sent, no row. The service route keeps
-no cap (its callers are configured).
+on a `Content-Length` above it, or as soon as the bytes read pass it. Nothing sent, no row. It is read in
+`verify_reader_session`, before the session is checked: a NIP-98 sign-in hashes the whole body
+(`app/utils/auth/nip98.py`, `request.body()`), so checked after it the cap would bound nothing. The bytes read are
+kept on the request (`request._body`, where Starlette's `body()` caches them), so `nip98` and the handler read the
+same capped bytes and the stream isn't read twice. A body too large is thus a 413 before it is a 401: a caller
+learns only the cap. The service route keeps no cap (its callers are configured).
 
 ### D5 — The rules, and the tool fields
 
@@ -135,7 +140,7 @@ takes no tools answers with its own error, passed through, nothing charged. A re
 
 ### D6 — Rate, then slots, then quota
 
-In this order, after 401 (no or bad session, `verify_token`'s own), 413 (D4) and 422 (D3, D5):
+In this order, after 413 (D4), 401 (no or bad session, `verify_token`'s own) and 422 (D3, D5):
 
 | Refusal | Answer |
 |---|---|

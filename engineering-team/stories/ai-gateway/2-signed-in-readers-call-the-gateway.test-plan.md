@@ -33,6 +33,7 @@
 | AC2 the session signs in | R2 | `test_reader_routes_need_a_session` (parametrized: no header, garbage, expired JWT, revoked session, a caller key, a `Nostr` header that won't verify: 401; nothing sent, no admit) |
 | AC2 the sign-in store down | R2d | `test_a_store_failure_at_sign_in_is_a_503` (parametrized over story 1's `STORE_FAILURES`, raised by `read_session_version_on_db`: 503 `X-Reason: ai-usage-unavailable`; nothing sent, no admit) |
 | AC2 the session is closed before the call | R2e | `test_the_sign_in_session_is_closed_before_admission` (`db_session` patched with a recorder: closed before `admit` is called, on a streamed call) |
+| AC2 Redis down at sign-in | R2f | `test_redis_down_at_sign_in_falls_back_to_the_database` (the real `verify_token` and `read_session_version_on_db`, the session-version cache's Redis raising `redis.exceptions.ConnectionError` on get and set, the database read patched to 0: admitted, 200) |
 | AC2 a real token passes | R2b | `test_a_real_session_token_is_admitted` (real `verify_token`, a fresh `create_jwt_token`, session version 0) |
 | AC2/edge: neither door opens with the other's key | R2c | `test_a_session_token_is_no_caller_key` (a valid JWT to `/ai/v1/chat/completions`: 401) |
 | AC3 `user` left out or the reader's | R3 | `test_user_left_out_or_yours_is_charged_to_you` (both: `admit(pubkey=READER, caller="reader")`; SoundAI's body has `user` = READER) |
@@ -40,16 +41,18 @@
 | AC3/edge: `user` repeated | R3c | `test_a_repeated_user_is_a_422` (raw body with READER then STRANGER) |
 | AC3 `reader` isn't a caller-key name | R3d | `test_reader_is_not_a_caller_key_name` |
 | AC4 2 MiB cap | R4 | `test_a_body_over_2_mib_is_a_413` (parametrized: declared `Content-Length`, and a chunked body with none; 2,097,152 bytes passes the cap and 2,097,153 is a 413; nothing sent, no admit, no slot) |
+| AC4 the cap comes before sign-in | R4b | `test_the_cap_is_checked_before_sign_in` (the real sign-in check; a body over the cap with an `Authorization: Nostr` header: 413, and `validate_nip98_event` never called; under the cap, the NIP-98 check reads the same bytes the handler forwards) |
 | AC5 the same rules | R5 | `test_reader_bodies_break_the_same_rules` (the service route's U5 cases, `user` aside, through the reader route: same 422 text) |
 | AC5 NaN / Infinity | R5b | `test_nan_or_infinity_is_a_422` (`temperature: NaN`, `top_p: Infinity`) |
 | AC6 tool fields accepted, both routes | R6 | `test_tool_fields_are_forwarded` (service: byte for byte; reader: `tools`/`tool_choice` reach SoundAI as sent) |
 | AC6 tool fields' types | R6b | `test_tool_fields_of_the_wrong_type_are_a_422` (`tools`: an object, a list holding a string; `tool_choice`: a number, a list) |
 | AC6/edge: re-serialized body | R6c | `test_a_readers_body_keeps_text_and_numbers` (non-ASCII `content` arrives as UTF-8, `temperature: 0.7` as `0.7`) |
 | AC7 rate | R7 | `test_past_the_rate_is_a_429` (limit 2: third call 429 `ai-reader-rate` with `Retry-After`; no admit, no slot; the rate key is the pubkey's digest, the same for every call by one reader and different for another) |
-| AC7 Redis down | R7b | `test_redis_down_is_a_503` (`X-Reason: ai-usage-unavailable`; nothing sent) |
+| AC7 Redis down | R7b | `test_redis_down_is_a_503` (parametrized: `redis.exceptions.ConnectionError` and `OSError` from the limiter; `X-Reason: ai-usage-unavailable`; nothing sent) |
 | AC7 refused bodies and the model list aren't counted | R7c | `test_refused_bodies_and_the_model_list_are_not_counted` |
 | AC8 per-reader cap | R8 | `test_a_second_call_from_one_reader_is_reader_busy` (a stream held open: the second call is 429 `ai-reader-busy`, `Retry-After: 10`; another reader's is admitted when the share allows) |
-| AC8 the share | R8b | `test_readers_share_of_the_slots` (`Slots` directly: total 3, share 2, per reader 1: two readers take two, a third reader is refused as busy, a service still takes the third slot) |
+| AC8 the share | R8b | `test_readers_share_of_the_slots` (`Slots` directly: total 3, share 2, per reader 1: two readers take two, a third reader is refused with `ai-gateway-busy`, a service still takes the third slot) |
+| AC8 the share used up, slots to spare, through the route | R8e | `test_readers_share_used_up_is_gateway_busy` (total 2, share 1: one reader's call held, another reader's is 429 `ai-gateway-busy`, `Retry-After: 30`; a service call is admitted) |
 | AC8 the slots are full | R8c | `test_every_slot_held_is_gateway_busy` (a service holds the one slot: a reader's call is 429 `ai-gateway-busy`, `Retry-After: 30`) |
 | AC8 freed on every ending, reclaimed | R8d | `test_a_readers_slot_is_freed_on_every_ending` (answered, SoundAI refused, unreachable, quota refused, the caller leaving mid-stream) and `test_a_readers_leaked_slot_is_reclaimed` |
 | AC9 the rest is story 1's | R9 | `test_quota_refusal_reaches_the_reader` (429 `ai-token-quota`), `test_usage_unavailable_reaches_the_reader` (503), `test_a_readers_stream_is_relayed_and_settled` (chunks unchanged, settled `answered` with the reported usage) |
@@ -64,13 +67,13 @@
 ## AC → handle lines
 
 - AC1 → R1, R1b, R1c
-- AC2 → R2, R2b, R2c, R2d, R2e
+- AC2 → R2, R2b, R2c, R2d, R2e, R2f
 - AC3 → R3, R3b, R3c, R3d
-- AC4 → R4
+- AC4 → R4, R4b
 - AC5 → R5, R5b
 - AC6 → R6, R6b, R6c
 - AC7 → R7, R7b, R7c
-- AC8 → R8, R8b, R8c, R8d
+- AC8 → R8, R8b, R8c, R8d, R8e
 - AC9 → R9
 - AC10 → R10
 - AC11 → R11, R11b
@@ -91,8 +94,8 @@
   regression to re-serializing for services would change the bytes.
 - **Sentinel S4:** a rate refusal leaves the quota untouched: no admit was recorded (inside R7).
 - **Error paths:** SoundAI unreachable and undecodable answers (story 1's U8c) go through the same `forward_chat`
-  and are covered there; R8d runs "unreachable" through the reader route. Redis down for the rate: R7b. PostgreSQL
-  down at sign-in: R2d; at admission: R9's 503 (story 1's U7c covers the real exceptions). A NIP-98 header that
+  and are covered there; R8d runs "unreachable" through the reader route. Redis down for the rate: R7b. Redis down at sign-in: R2f (the cache falls back to
+  PostgreSQL). PostgreSQL down at sign-in: R2d; at admission: R9's 503 (story 1's U7c covers the real exceptions). A NIP-98 header that
   doesn't verify: R2.
 - **Not covered:** a NIP-98 sign-in that succeeds, and one of an unregistered pubkey: `verify_token` is unchanged
   and its NIP-98 paths are tested where it is (`tests/test_session_revocation.py`); the reader route only wraps it,

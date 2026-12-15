@@ -44,7 +44,8 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
       forwarded with `user` = the signed-in pubkey, and its ledger row's `caller` is `reader`. `AI_GATEWAY_CALLER_KEYS`
       refuses an entry named `reader`.
 - [ ] **AC4 — a body is at most 2 MiB.** A reader's body over 2 MiB (2,097,152 bytes) is a 413, whether its
-      `Content-Length` says so or the bytes read pass it; nothing sent, no row, no slot.
+      `Content-Length` says so or the bytes read pass it; nothing sent, no row, no slot. The cap is checked before
+      the session, so no sign-in (a NIP-98 one hashes the body) reads past it.
 - [ ] **AC5 — the same rules as the service route.** A reader's body is refused with 422 on every rule `/ai/v1`
       refuses (story 1 AC5), checked by the same function. A body holding `NaN` or `Infinity` is a 422 "the body must
       be JSON".
@@ -53,7 +54,7 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
       type, is a 422 naming the field. A reader's body is forwarded as parsed, with `user` set; a service's is still
       forwarded byte for byte.
 - [ ] **AC7 — a reader's rate.** More than `AI_GATEWAY_READER_CALLS_PER_MINUTE` chat calls by one reader in a minute
-      (counted in Redis, across replicas, after the 401, 413 and 422 checks) is a 429 with `X-Reason: ai-reader-rate`
+      (counted in Redis, across replicas, after the 413, 401 and 422 checks) is a 429 with `X-Reason: ai-reader-rate`
       and `Retry-After`; when Redis can't be asked, a 503 with `X-Reason: ai-usage-unavailable`. Neither takes a slot,
       writes a row or reaches SoundAI. The model list is not counted.
 - [ ] **AC8 — readers share the slots.** A reader's call takes one of the process's slots. When every slot is held, or
@@ -83,9 +84,9 @@ allowance, as the Observer's prints for them do. Nothing changes until an operat
 
 The decisions, with options considered, are ADR 0002's. In short:
 
-- **Approach.** A new module `app/routers/ai_gateway/reader.py`: `verify_reader_session` (`verify_token` on its own
-  `db_session()`, closed before the handler; a store failure a 503), `reader_router` with the two routes, the capped
-  body read, `checked(raw, user_required=False)`, the `user` rule, the re-serialization and the rate check (the
+- **Approach.** A new module `app/routers/ai_gateway/reader.py`: `verify_reader_session` (the capped body read,
+  kept on the request, then `verify_token` on its own `db_session()`, closed before the handler; a store failure a
+  503), `reader_router` with the two routes, `checked(raw, user_required=False)`, the `user` rule, the re-serialization and the rate check (the
   limiter's 429 answered with `X-Reason: ai-reader-rate`, a Redis error the 503; the bucket named by a digest of the
   pubkey, since the limiter logs bucket keys), then
   `router.forward_chat(raw, body, caller="reader", reader=pubkey)`. `router.py`: `ALLOWED_FIELDS` gains `tools` and
@@ -108,6 +109,7 @@ The decisions, with options considered, are ADR 0002's. In short:
   `app/services/` (its `ai_metering` row says which text is counted) and the root. **Affected but not edited:**
   `tests/test_ai_usage_reads.py` (it builds its app with `include_ai_gateway_routers` and imports
   `tests/ai_gateway_support.py`; both change only by addition, with readers off by default);
+  `app/utils/auth/nip98.py` (its `request.body()` returns the capped bytes kept on the request);
   `app/routers/ai_gateway/auth.py` (`verify_ai_caller` calls `parse_caller_keys`, which now refuses `reader`: a
   deployment naming a key `reader` fails at settings load, never at a call); `app/routers/user/router.py`'s public
   `/{pubkey}` (it answers `/user/ai`, one segment, as it does any; the reader paths have three and never reach it); `app/services/ai_quota.py` (`admit` takes the caller name as given and the
