@@ -14,6 +14,7 @@ from app.repos.brainstorm_nsec import (
 )
 from app.repos.user_id_repo import ids_for
 from app.schemas.schemas import AuthSuccessfulToken
+from app.services.login_client_service import login_source, record_login_client
 from app.services.session_service import current_session_version
 from app.utils.auth.auth_util import create_jwt_token
 from app.utils.nostr import event_tags, first_tag_value
@@ -86,7 +87,11 @@ async def verify_nostr_auth_challenge(
     if not await brainstorm_nsec_exists_by_pubkey_on_db(db, pubkey):
         await rate_limit_login_new_observer(request)
 
-    await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, pubkey)
+    _, created = await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(
+        db, pubkey
+    )
+    await record_login_client(db, pubkey, login_source(request, tags), signup=created)
+    await db.commit()
     await _ensure_user_id(pubkey)
     return generate_authentication_token(
         pubkey, session_version=await current_session_version(db, pubkey)

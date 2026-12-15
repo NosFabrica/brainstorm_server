@@ -156,7 +156,7 @@ def login(api, versions, monkeypatch):
     monkeypatch.setattr(
         auth_service,
         "get_or_create_brainstorm_observer_nsec_by_pubkey_on_db",
-        AsyncMock(),
+        AsyncMock(return_value=(object(), False)),
     )
 
     def _login(keys: Keys) -> str:

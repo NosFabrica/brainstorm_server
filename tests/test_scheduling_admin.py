@@ -191,6 +191,8 @@ def test_admin_user_list_exposes_scheduling():
         "latest_ta_status": "success",
         "latest_algorithm": "graperank",
         "nsec": None,
+        "signup_client": None,
+        "last_client": None,
     }
 
     # Unassigned user (NULL) -> default policy name filled in by the transformer.

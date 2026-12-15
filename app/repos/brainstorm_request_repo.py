@@ -25,6 +25,7 @@ from app.db_models import (
     Scheduling,
     TriggerSource,
 )
+from app.repos.login_client_repo import build_last_login_client_subquery
 from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.error_codes import ErrorCode
 from app.utils.datetimes import as_naive_utc, utc_now
@@ -178,6 +179,7 @@ def build_recent_active_pubkeys_stmt(
     direction = asc if order == SortOrder.asc else desc
 
     br_latest = BrainstormRequest.__table__.alias("br_latest")
+    last_client = build_last_login_client_subquery(latest_subq.c.pubkey)
     return (
         select(
             latest_subq.c.pubkey,
@@ -192,6 +194,8 @@ def build_recent_active_pubkeys_stmt(
             # router fills NULL with the default policy's name in one lookup).
             Scheduling.id.label("scheduling_id"),
             Scheduling.name.label("scheduling_name"),
+            BrainstormNsec.signup_client.label("signup_client"),
+            last_client.label("last_client"),
         )
         .join(br_latest, br_latest.c.private_id == latest_subq.c.latest_id)
         .outerjoin(BrainstormNsec, BrainstormNsec.pubkey == latest_subq.c.pubkey)

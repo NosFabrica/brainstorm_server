@@ -48,7 +48,7 @@ Dispatches incoming Nostr events by kind:
 through `_write_with_ids`: each node gets its `user_id` where it has none, never overwritten. A node already
 holding a different id raises `UserIdMismatch` inside the transaction, so the event is not applied. A new place
 that creates user nodes must do the same; `tests/test_user_ids_at_ingest.py` fails until it is listed there.
-The uniqueness constraint on `user_id` is part of the graph's schema ([`../neo4j_db/schema.py`](../neo4j_db/schema.py)), ensured when this consumer starts, as is a temporary index on `nip05_status` the GrapeRank worker reads penalised statuses through until the score properties are off the nodes.
+The uniqueness constraint on `user_id` is part of the graph's schema ([`../neo4j_db/schema.py`](../neo4j_db/schema.py)), ensured when this consumer starts, as is an index on `nip05_status` the GrapeRank worker's Neo4j path reads penalised statuses through.
 
 **`ingest:hold` (operator tool, permanent).** While the key exists every `strfry:events` consumer stops taking
 events; events wait in the queue. Nothing in the server sets or clears it. Used for cutover read comparisons, Neo4j maintenance and any window that needs the

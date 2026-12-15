@@ -25,9 +25,11 @@ from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.request_body_schemas import SetUserSchedulingBody
 from app.schemas.request_response_schemas import (
     BrainstormRequestResponse,
+    GetAdminLoginClientsResponse,
     GetRelayAuditResponse,
 )
 from app.schemas.schemas import (
+    AdminLoginClient,
     AdminUserDetail,
     AdminUserListItem,
     BrainstormRequestInstance,
@@ -39,6 +41,7 @@ from app.services.brainstorm_request_service import (
     brainstorm_request_db_obj_to_schema_converter,
     create_brainstorm_request,
 )
+from app.services.login_client_service import list_login_clients
 from app.services.publish_drift import RESYNC_TARGETS, ResyncTarget
 from app.services.relay_audit_service import audit_observer_relay
 from app.services.session_service import revoke_sessions
@@ -175,6 +178,21 @@ async def revoke_user_sessions_endpoint(
 ) -> None:
     if await revoke_sessions(db, pubkey) is None:
         raise HTTPException(status_code=404, detail="Unknown user")
+
+
+@router.get(
+    path="/{pubkey}/clients",
+    response_model=GetAdminLoginClientsResponse,
+    summary="Admin: the clients a user logged in from, most recent first",
+)
+async def get_user_login_clients_endpoint(
+    pubkey: str,
+    db: AsyncDBSession = Depends(dependency=get_db),
+) -> GetAdminLoginClientsResponse:
+    rows = await list_login_clients(db, pubkey)
+    return GetAdminLoginClientsResponse(
+        data=[AdminLoginClient.model_validate(r) for r in rows]
+    )
 
 
 @router.get(

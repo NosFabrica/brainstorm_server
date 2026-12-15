@@ -14,7 +14,7 @@ A new user must sign in with a session login first: accounts are created only on
 ## Session login
 
 1. `GET /authChallenge/{pubkey}` (hex) returns `{"data": {"challenge": "<hex>"}}`. It is short-lived and works once.
-2. Sign a kind 22242 event with empty content and these tags. `client` is optional but please send it: it is how we attribute users to apps.
+2. Sign a kind 22242 event with empty content and these tags. `client` is optional but please send it, with the name your app uses in its NIP-89 `client` tag: it is how we attribute users to apps (see [integrating.md](integrating.md)).
 
    ```json
    [["t", "brainstorm_login"], ["challenge", "<challenge>"], ["client", "<your app name>"]]

@@ -114,6 +114,7 @@ file. Briefly:
 | `c7a1e5f3b902_mcp_grant_refresh_siblings.py` | `mcp_grant.sibling_refresh_hash` (indexed) and `retired_refresh_hashes` (varchar(64)[], GIN); `superseded_refresh_hash` carried into the array and dropped — the revised refresh grace (ADR public-mcp/0001 D15, round 3) |
 | `e5b7a9c1d3f2_drop_observerwhitelist.py` | drops `observerwhitelist`: the whitelist is read from Scorecards. Downgrade recreates it empty |
 | `d2c4f6a8b1e3_mcp_retired_token_times_and_client_age_index.py` | `mcp_grant.retired_refresh_times` (timestamp[]; existing retired tokens dated at `refresh_rotated_at`) and `ix_mcp_client_created_at` — retired tokens age out, the registration cap's range scan (ADR public-mcp/0001 D15, D18; the audit) |
+| `a3e7c1f9d2b4_add_login_client.py` | `login_client` (one row per pubkey and client, `client` generated from `coalesce(client_tag, origin_host)`, unique `NULLS NOT DISTINCT`) and `brainstorm_nsec.signup_client` |
 
 **Orphaned columns (intentional):** `brainstorm_request.force_full_vespa` and
 `brainstorm_nsec.is_observer_search_available` stay in the database but are no longer mapped or used
