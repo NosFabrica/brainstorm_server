@@ -49,9 +49,14 @@ ALLOWED_FIELDS = frozenset(
     }
 )
 _PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
+# The most a whole call may take, admission to the answer's last byte. The
+# client's timeouts are between bytes, so without it a slow answer could run on
+# past the reclaim below and a second call would share SoundAI's key with it.
+# Reaching it is a timeout like the client's own at the same point.
+CALL_DEADLINE_SECONDS = 30 * 60
 # A slot held this long is taken as leaked: the backstop, should a call's
-# cleanup never run.
-SLOT_LEAK_SECONDS = 15 * 60
+# cleanup never run. Past the deadline, so it never takes a live call's slot.
+SLOT_LEAK_SECONDS = CALL_DEADLINE_SECONDS + 5 * 60
 BUSY_RETRY_AFTER_SECONDS = "30"
 UNREACHABLE_REASON = "soundai-unreachable"
 # On the gateway's own 429s, so neither can be taken for SoundAI's.
@@ -303,6 +308,7 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
     if token is None:
         return _busy()
     started = time.monotonic()
+    deadline = started + CALL_DEADLINE_SECONDS
     try:
         admitted = await ai_quota.admit(
             pubkey=body["user"],
@@ -351,8 +357,9 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
             )
 
     try:
-        upstream = await client.send(outgoing, stream=True)
-    except httpx.RequestError:
+        with anyio.fail_after(_left(deadline)):
+            upstream = await client.send(outgoing, stream=True)
+    except (httpx.RequestError, TimeoutError):
         await settle(AiUsageStatus.UNREACHABLE, None, NOTHING)
         return _unreachable()
     except BaseException:
@@ -361,8 +368,9 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
 
     if not upstream.is_success:
         try:
-            refused_body = await upstream.aread()
-        except httpx.RequestError:
+            with anyio.fail_after(_left(deadline)):
+                refused_body = await upstream.aread()
+        except (httpx.RequestError, TimeoutError):
             await settle(AiUsageStatus.UNREACHABLE, upstream.status_code, NOTHING)
             return _unreachable()
         except BaseException:
@@ -376,7 +384,7 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
 
     is_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")
     if not is_stream:
-        return await _answer_whole(upstream, len(raw), settle)
+        return await _answer_whole(upstream, len(raw), settle, deadline)
 
     meter = StreamMeter()
     ended = False
@@ -402,11 +410,19 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
         try:
             # Decoded: httpx asks for gzip, and only Content-Type is passed on,
             # so raw bytes could reach the caller compressed and unlabelled.
-            async for chunk in upstream.aiter_bytes():
+            chunks = upstream.aiter_bytes().__aiter__()
+            while True:
+                # The deadline covers each wait for a chunk, never the yield:
+                # a cancel scope must not stay open across it.
+                with anyio.fail_after(_left(deadline)):
+                    try:
+                        chunk = await chunks.__anext__()
+                    except StopAsyncIteration:
+                        break
                 meter.feed(chunk)
                 yield chunk
             status = AiUsageStatus.ANSWERED
-        except httpx.RequestError:
+        except (httpx.RequestError, TimeoutError):
             # The caller's stream just ends: an answer without its last frame
             # (`[DONE]`, `finish_reason`) reads as cut off, which it is.
             status = AiUsageStatus.DROPPED
@@ -427,16 +443,23 @@ async def forward_chat(raw: bytes, body: dict[str, Any], *, caller: str) -> Resp
     )
 
 
+def _left(deadline: float) -> float:
+    """Seconds until the call's deadline; 0 once it has passed."""
+    return max(0.0, deadline - time.monotonic())
+
+
 async def _answer_whole(
     upstream: httpx.Response,
     body_bytes: int,
     settle: Callable[[AiUsageStatus, int | None, Charge], Awaitable[None]],
+    deadline: float,
 ) -> Response:
     """A non-streamed 2xx: read whole before anything is sent, so a body that
     won't decode is still a 502 (AC8) rather than a 200 cut short."""
     try:
-        content = await upstream.aread()
-    except httpx.RequestError:
+        with anyio.fail_after(_left(deadline)):
+            content = await upstream.aread()
+    except (httpx.RequestError, TimeoutError):
         # SoundAI answered, and billed it: charged by estimate, the answer
         # text unseen.
         await settle(

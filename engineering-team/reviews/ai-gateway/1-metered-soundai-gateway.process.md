@@ -33,3 +33,13 @@ progress (light-profile.md, Interior gates). Read at Gate B.
 - Gate B (independent reviewer): PASS with should-fix, four should-fixes and six notes. All four should-fixes and
   notes 2–6 fixed after the first commit; note 1 is an OPEN.md row. Fixing should-fix 1 turned up a bug in the admin
   read (`model_dump()` re-parsed the `Z` as an aware time), also fixed. See the review's Response.
+- Audit after Gate B (an independent agent, 2026-12-15): two low bugs, both fixed.
+  - Admission read `used` and the reset's rows in two statements, so a settlement committed between them could
+    refuse a capped reader with the limit-0 message and no `Retry-After` (reproduced on PostgreSQL). `admit` now reads
+    the window once, picks the message from the limit, and reads nothing for a limit of 0 or none. The same
+    interleaving now admits the reader. The reset in the 429's detail is now said to the second, rounded up.
+  - The 15-minute slot reclaim could take a live call's slot: nothing bounded a whole call. A call now has 30
+    minutes, checked at each wait on SoundAI, and the reclaim is 35. Each of the three deadline sites, removed,
+    hangs its test.
+  - Its performance notes (settling before the answer ends, the body read whole, the stream meter's buffer, the
+    round trips at admission, no upper bound on the window) were not acted on here.

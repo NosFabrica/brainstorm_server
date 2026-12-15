@@ -34,7 +34,10 @@ profile.
 - **Answers**: a stream is relayed as it arrives (`_Relayed` ends the call when the response ends, the caller
   leaving included, since Starlette never closes its body); a non-streamed 2xx is read whole first, so a body that
   won't decode is still a 502. Every ending frees the slot and settles once (`end` is idempotent); the settlement
-  is shielded from the caller's cancellation. A slot held 15 minutes is taken as leaked.
+  is shielded from the caller's cancellation. A whole call has 30 minutes (`CALL_DEADLINE_SECONDS`), checked at each
+  wait on SoundAI: reaching it is a timeout like the client's own there (sending: `unreachable`, nothing charged;
+  reading the answer: `dropped`, by estimate). A slot held 35 minutes (`SLOT_LEAK_SECONDS`, past the deadline, so
+  never a live call's) is taken as leaked.
 - **Logs** carry the outcome, caller name, model, upstream status, duration and tokens charged: never a key, a
   message's text or the `user` value.
 - The client (`client.py`) is not closed in the lifespan; the process exiting closes its sockets.

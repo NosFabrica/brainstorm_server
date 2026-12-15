@@ -1069,13 +1069,13 @@ def test_a_caller_cancelled_mid_stream_is_still_settled(gw):  # U9b, U10
     assert stream.closed
 
 
-def test_a_slot_held_15_minutes_is_taken_as_leaked(gw, monkeypatch):  # U10
+def test_a_slot_held_past_the_reclaim_is_taken_as_leaked(gw, monkeypatch):  # U10
     module = gateway_router_module()
     now = [1_000.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
     leaked = slots().take()
     assert leaked is not None
-    now[0] += 899
+    now[0] += module.SLOT_LEAK_SECONDS - 1
     assert slots().take() is None
     now[0] += 2
     successor = slots().take()
@@ -1192,3 +1192,66 @@ def test_user_ai_usage_is_not_answered_as_a_profile(gw, monkeypatch):  # U12b
     finally:
         monkeypatch.setattr(settings, "ai_gateway_enabled", False)
         importlib.reload(router_module)
+
+
+# --- The call's deadline (audit 2): a live call never outlasts the reclaim ------------------
+
+
+def test_the_reclaim_is_past_the_deadline():  # U10
+    module = gateway_router_module()
+    assert module.SLOT_LEAK_SECONDS > module.CALL_DEADLINE_SECONDS
+
+
+def _short_deadline(monkeypatch) -> None:
+    monkeypatch.setattr(gateway_router_module(), "CALL_DEADLINE_SECONDS", 0.05)
+
+
+def test_a_stream_past_the_deadline_ends_and_settles_dropped(gw, monkeypatch):  # U10
+    _short_deadline(monkeypatch)
+    stream = Endless()
+    gw.upstream.reply = lambda r: httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=stream
+    )
+
+    async def run() -> int:
+        answer = await forward(streamed_body())
+        return sum([1 async for _ in answer.body_iterator])
+
+    assert asyncio.run(run()) > 0, "chunks before the deadline still reach the caller"
+    [settled] = gw.metering.settles
+    assert settled["status"] is AiUsageStatus.DROPPED
+    assert settled["charge"].estimated is True
+    assert slots().in_use == 0 and stream.closed
+
+
+def test_a_body_past_the_deadline_is_a_502_settled_dropped(gw, monkeypatch):  # U8c
+    _short_deadline(monkeypatch)
+    stream = Endless()
+    gw.upstream.reply = lambda r: httpx.Response(
+        200, headers={"content-type": "application/json"}, stream=stream
+    )
+    answer = asyncio.run(forward(chat_body()))
+    assert answer.status_code == 502
+    assert answer.headers["X-Reason"] == "soundai-unreachable"
+    [settled] = gw.metering.settles
+    assert settled["status"] is AiUsageStatus.DROPPED
+    assert slots().in_use == 0 and stream.closed
+
+
+def test_no_answer_by_the_deadline_is_unreachable(gw, monkeypatch):  # U8
+    _short_deadline(monkeypatch)
+
+    async def never(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+    fake = httpx.AsyncClient(transport=httpx.MockTransport(never))
+    from app.routers.ai_gateway import client as soundai_client
+
+    monkeypatch.setattr(soundai_client, "get_client", lambda: fake)
+    answer = asyncio.run(forward(chat_body()))
+    assert answer.status_code == 502
+    [settled] = gw.metering.settles
+    assert settled["status"] is AiUsageStatus.UNREACHABLE
+    assert settled["charge"].charged_tokens == 0
+    assert slots().in_use == 0

@@ -159,7 +159,6 @@ class Ledger:
         self.policy = SimpleNamespace(
             ai_token_limit=limit, ai_token_window_seconds=WINDOW, name="Paid"
         )
-        self.used = used
         self.grace = False
         self.rows: list[tuple[datetime, int]] = [(NOW - timedelta(days=1), used)]
         self.inserted: list[dict[str, Any]] = []
@@ -177,7 +176,6 @@ class Ledger:
         for name in (
             "lock_reader_for_admission_on_db",
             "get_scheduling_for_pubkey_on_db",
-            "used_tokens_since_on_db",
             "has_under_limit_admission_since_on_db",
             "counted_rows_since_on_db",
             "insert_reservation_on_db",
@@ -192,11 +190,6 @@ class Ledger:
         self.calls.append("policy")
         return self.policy
 
-    async def _used_tokens_since_on_db(self, db, pubkey, window_start):
-        self.calls.append("used")
-        assert window_start == NOW - timedelta(seconds=WINDOW)
-        return self.used
-
     async def _has_under_limit_admission_since_on_db(self, db, pubkey, since):
         self.calls.append("grace")
         self.grace_since.append(since)
@@ -204,6 +197,7 @@ class Ledger:
 
     async def _counted_rows_since_on_db(self, db, pubkey, window_start):
         self.calls.append("rows")
+        assert window_start == NOW - timedelta(seconds=WINDOW)
         return self.rows
 
     async def _insert_reservation_on_db(self, db, **kwargs):
@@ -236,7 +230,7 @@ def test_admit_locks_reads_decides_inserts_and_commits(monkeypatch, frozen):  # 
     ledger = Ledger(monkeypatch, limit=1000, used=10)
     admitted = admit()
     assert admitted == ai_quota.Admitted(usage_id=42, admission=AiAdmission.UNDER_LIMIT)
-    assert ledger.calls == ["lock", "policy", "used", "insert", "commit"]
+    assert ledger.calls == ["lock", "policy", "rows", "insert", "commit"]
     assert ledger.inserted == [
         {
             "pubkey": READER,
@@ -279,8 +273,44 @@ def test_a_limit_of_zero_refuses_without_a_grace_lookup(monkeypatch, frozen):  #
     with pytest.raises(ai_quota.QuotaRefused) as refused:
         admit()
     assert refused.value.resets_at is None and refused.value.retry_after is None
-    assert "grace" not in ledger.calls
+    assert ledger.calls == ["lock", "policy"], "a limit of 0 reads no usage"
     assert ledger.inserted == []
+    assert refused.value.detail.startswith("AI isn't included in your plan")
+
+
+def test_a_refusal_reads_the_window_once(monkeypatch, frozen):  # U6c, audit 1
+    """`used` and the reset come from one read: two reads let a settlement
+    committed between them say "AI isn't included" to a capped reader."""
+    ledger = Ledger(monkeypatch, limit=100, used=120)
+    with pytest.raises(ai_quota.QuotaRefused) as refused:
+        admit()
+    assert ledger.calls == ["lock", "policy", "rows", "grace"]
+    assert refused.value.retry_after is not None
+    assert refused.value.detail.startswith("AI token limit reached")
+
+
+def test_a_capped_refusal_never_says_ai_isnt_included():  # U6c, audit 1
+    refusal = ai_quota.QuotaRefused(
+        limit=100, window_seconds=WINDOW, resets_at=None, now=NOW
+    )
+    assert refusal.detail == "AI token limit reached: 100 tokens per 30 days."
+    assert refusal.retry_after is None
+
+
+def test_the_reset_is_said_to_the_second_rounded_up():  # U6c
+    refusal = ai_quota.QuotaRefused(
+        limit=100,
+        window_seconds=WINDOW,
+        resets_at=datetime(2027, 1, 14, 15, 54, 0, 104587),
+        now=NOW,
+    )
+    assert refusal.detail.endswith("Resets at 2027-01-14T15:54:01Z.")
+
+
+def test_uncapped_reads_no_usage(monkeypatch, frozen):  # U7
+    ledger = Ledger(monkeypatch, limit=None, used=10**9)
+    assert admit().admission is AiAdmission.UNCAPPED
+    assert ledger.calls == ["lock", "policy", "insert", "commit"]
 
 
 def test_grace_does_not_chain():  # S4
@@ -312,7 +342,7 @@ def test_relimit_applies_to_the_next_admission_only(monkeypatch, frozen):  # S7
     assert first.admission is AiAdmission.UNDER_LIMIT
     # The admin lowers the limit while the first call runs.
     ledger.policy.ai_token_limit = 100
-    ledger.used = 500  # the first call's reservation, in flight
+    ledger.rows = [(NOW, 500)]  # the first call's reservation, in flight
     with pytest.raises(ai_quota.QuotaRefused):
         admit()
     # The call in flight still ends and settles as usual.

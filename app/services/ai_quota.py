@@ -38,7 +38,6 @@ from app.repos.ai_usage_repo import (
     insert_reservation_on_db,
     lock_reader_for_admission_on_db,
     settle_usage_on_db,
-    used_tokens_since_on_db,
 )
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
 from app.schemas.schemas import AdminAiUsageView, AiUsageCallItem, AiUsageSummary
@@ -69,7 +68,7 @@ class QuotaRefused(Exception):
     def retry_after(self) -> int | None:
         """Whole seconds until the reset, at least 1; None when it never
         resets (a limit of 0)."""
-        if self.resets_at is None:
+        if self.limit <= 0 or self.resets_at is None:
             return None
         return max(1, math.ceil((self.resets_at - self.now).total_seconds()))
 
@@ -77,13 +76,17 @@ class QuotaRefused(Exception):
     def detail(self) -> str:
         days = self.window_seconds / 86400
         window = f"{days:g} day" + ("" if days == 1 else "s")
-        if self.resets_at is None:
+        if self.limit <= 0:
             return f"AI isn't included in your plan ({self.limit} tokens per {window})."
-        return (
-            f"AI token limit reached: {self.limit} tokens per {window}. "
-            # Stored naive UTC: said as an instant.
-            f"Resets at {self.resets_at.isoformat()}Z."
-        )
+        reached = f"AI token limit reached: {self.limit} tokens per {window}."
+        if self.resets_at is None:
+            return reached
+        # Stored naive UTC: said as an instant, to the second, rounded up so it
+        # never names a moment before the reset.
+        at = self.resets_at
+        if at.microsecond:
+            at = at.replace(microsecond=0) + timedelta(seconds=1)
+        return f"{reached} Resets at {at.isoformat()}Z."
 
 
 class AiUsageUnavailable(Exception):
@@ -167,10 +170,21 @@ async def admit(
             limit = policy.ai_token_limit
             window = policy.ai_token_window_seconds
             now = utc_now()
-            window_start = now - timedelta(seconds=window)
-            used = await used_tokens_since_on_db(db, pubkey, window_start)
+            if limit is not None and limit <= 0:
+                # No AI on this Policy: nothing to read, and no reset.
+                raise QuotaRefused(
+                    limit=limit, window_seconds=window, resets_at=None, now=now
+                )
+            # One read of the window: `used` and the reset come from the same
+            # rows, so a settlement committed meanwhile can't make them disagree.
+            rows: list[tuple[datetime, int]] = []
+            if limit is not None:
+                rows = await counted_rows_since_on_db(
+                    db, pubkey, now - timedelta(seconds=window)
+                )
+            used = sum(amount for _, amount in rows)
             in_grace = False
-            if limit is not None and 0 < limit <= used:
+            if limit is not None and used >= limit:
                 in_grace = await has_under_limit_admission_since_on_db(
                     db, pubkey, now - timedelta(seconds=settings.ai_quota_grace_seconds)
                 )
@@ -179,7 +193,6 @@ async def admit(
             )
             if admission is None:
                 assert limit is not None  # refusals need a limit
-                rows = await counted_rows_since_on_db(db, pubkey, window_start)
                 raise QuotaRefused(
                     limit=limit,
                     window_seconds=window,

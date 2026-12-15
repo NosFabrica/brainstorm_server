@@ -88,8 +88,8 @@ by the Policy their plan grants, so that each plan's AI allowance is enforced an
       A settlement that can't be written leaves the row `in_flight`, counted at its reservation, and is logged.
 - [ ] **AC10 — at most `AI_GATEWAY_MAX_CONCURRENT_CALLS` chat calls per process** (default 1, a SoundAI key's own
       limit). Past it: 429 with `Retry-After: 30` and `X-Reason: ai-gateway-busy`, before the quota is read, nothing
-      sent and no row. A slot is freed when its call ends, the caller leaving included; one held 15 minutes is taken as
-      leaked.
+      sent and no row. A slot is freed when its call ends, the caller leaving included. A whole call has 30 minutes, so
+      one held 35 minutes is taken as leaked and never a live call's (the audit of 2026-12-15).
 - [ ] **AC11 — the limit lives on the Policy.** `scheduling` gains `ai_token_limit` (integer, nullable: null =
       uncapped) and `ai_token_window_seconds` (integer, default 2,592,000 = 30 days). The migration leaves every
       existing Policy uncapped. `GET /admin/scheduling` shows both; create takes them (`ai_token_limit` ≥ 0 or null,

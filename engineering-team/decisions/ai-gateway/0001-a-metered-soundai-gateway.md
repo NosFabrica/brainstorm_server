@@ -199,6 +199,9 @@ metered like anyone (on the `user` they name).
   limit by at most one print's worth inside the grace window; an unsettled row over-counts until it leaves the window.
 - Concurrency is per process: with several replicas the total is replicas × `AI_GATEWAY_MAX_CONCURRENT_CALLS`, while
   the quota (in Postgres) holds across replicas.
+- A whole call has 30 minutes, admission to the answer's last byte; the client's own timeouts are only between bytes.
+  An answer slower than that (32,000 tokens under about 18 a second) ends cut off and is charged by estimate. The
+  leaked-slot reclaim is 35 minutes, so it never takes a live call's slot (the audit of 2026-12-15).
 - Ops, outside this repo: brainstorm-k8s sets `AI_GATEWAY_ENABLED`, `AI_GATEWAY_CALLER_KEYS` (a Secret) and drops
   `SOUNDAI_TRIAL_ENABLED`; GetSoundAI allowlists the API's egress address in each environment; the Observer's
   `FALLBACK_URL` becomes `https://<api host>/ai/v1` and `FALLBACK_KEY` its caller key. Brainstorm-UI shows
