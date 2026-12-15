@@ -60,3 +60,6 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   `Retry-After: 60`. `ai_usage` holds five rows, caller `reader`, the reader's pubkey, 300/500 tokens; `/user/aiUsage`
   says 4,000 used. The server log names `caller=reader` and the rate bucket by digest; the pubkey appears only on
   the login lines, which predate this story; no token appears.
+- J3 round 2: APPROVE, blinding intact, bound to `eba1020` (re-run on an exact export; 3249 passed; eight more
+  mutants of its own, all killed). Non-blocking: R14 patches loggers rather than caplog; R12's preflight is sent
+  to the chat path only; R8d's mid-stream case calls `forward_chat` directly. Gate B next.
