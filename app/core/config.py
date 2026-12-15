@@ -327,8 +327,10 @@ class Settings(BaseSettings):
     # Chat calls at once in this process; past it a call is told to come back.
     # A SoundAI staging key takes one at a time.
     ai_gateway_max_concurrent_calls: int = Field(default=1, gt=0)
-    # After a call admitted under the limit, the same reader's calls for this
-    # long are admitted too, so a print is never stopped between its calls.
+    # After a service's call for a reader is admitted under the limit, that
+    # same service's calls for the reader are admitted for this long too, past
+    # the limit, so a print is never stopped between its calls. Never for a
+    # reader's own calls (ADR ai-gateway/0002 D9). 0 turns grace off.
     ai_quota_grace_seconds: int = Field(default=600, ge=0)
     # --- AI gateway for signed-in readers (ADR ai-gateway/0002) ---------------
     # /user/ai/v1/models and /user/ai/v1/chat/completions: a reader's own app

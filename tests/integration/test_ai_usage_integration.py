@@ -127,16 +127,12 @@ def test_used_counts_charged_settled_and_reserved_in_flight_inside_the_window():
         await _row(_other := _pubkey(), status="answered", charged_tokens=5000)
         try:
             async with db_session() as db:
-                used = await ai_usage_repo.used_tokens_since_on_db(
-                    db, pubkey, now - timedelta(seconds=WINDOW)
-                )
                 rows = await ai_usage_repo.counted_rows_since_on_db(
                     db, pubkey, now - timedelta(seconds=WINDOW)
                 )
                 summary = await ai_quota.usage_summary(db, pubkey)
-            assert used == 30 + 200 + 0 + 7
             assert [amount for _, amount in rows] == [30, 0, 200, 7]
-            assert summary.used_tokens == used
+            assert summary.used_tokens == 30 + 200 + 0 + 7
             assert summary.limit_tokens == 100
             assert summary.resets_at is not None  # 237 >= 100
         finally:
@@ -262,12 +258,10 @@ def test_admit_then_settle_round_trip():  # I4
             assert row.charged_tokens == 49 and row.estimated is False
             assert row.upstream_status == 200 and row.ended_at is not None
             assert row.admission == "under_limit" and row.caller == "observer"
-            assert (
-                await ai_usage_repo.used_tokens_since_on_db(
-                    db, pubkey, utc_now() - timedelta(seconds=WINDOW)
-                )
-                == 49
+            rows = await ai_usage_repo.counted_rows_since_on_db(
+                db, pubkey, utc_now() - timedelta(seconds=WINDOW)
             )
+            assert sum(amount for _, amount in rows) == 49
 
     _run(body)
 

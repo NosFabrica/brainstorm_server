@@ -8,21 +8,19 @@ Nothing here logs the pubkey, a token or a message's text.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request, Response, Security
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
-from sqlalchemy.exc import SQLAlchemyError
-from starlette.requests import ClientDisconnect
 
 from app.core.config import READER_CALLER
 from app.core.database import db_session
 from app.core.loggr import loggr
 from app.routers.ai_gateway import router as gateway
-from app.routers.ai_gateway.usage import USAGE_UNAVAILABLE_REASON
+from app.routers.ai_gateway.usage import unavailable, unavailable_response
+from app.services.ai_quota import STORE_ERRORS
 from app.utils.api_validators import auth_jwt_header, verify_token
 from app.utils.auth.auth_models import JWTData
 from app.utils.rate_limiting.rate_limiting import validate_ai_reader_call_allowed
@@ -31,20 +29,10 @@ logger = loggr.get_logger(__name__)
 
 reader_router = APIRouter()
 
-# What the stores raise when they can't be used: as `ai_quota` reads them.
-_STORE_ERRORS = (SQLAlchemyError, OSError, asyncio.TimeoutError)
 # Well past a 128k-token context: a body larger than this is no chat call.
 READER_MAX_BODY_BYTES = 2 * 1024 * 1024
 RATE_REASON = "ai-reader-rate"
 _NOT_YOU = "user must be left out, or be you"
-
-
-def _unavailable_exception() -> HTTPException:
-    return HTTPException(
-        status_code=503,
-        detail="AI usage can't be checked right now; try again shortly.",
-        headers={"X-Reason": USAGE_UNAVAILABLE_REASON},
-    )
 
 
 async def verify_reader_session(
@@ -66,11 +54,11 @@ async def verify_reader_session(
     except HTTPException as e:
         if e.status_code >= 500:
             logger.error("ai gateway: the session couldn't be checked")
-            raise _unavailable_exception() from e
+            raise unavailable() from e
         raise
-    except _STORE_ERRORS as e:
+    except STORE_ERRORS as e:
         logger.error(f"ai gateway: the session couldn't be checked: {type(e).__name__}")
-        raise _unavailable_exception() from e
+        raise unavailable() from e
 
 
 class _TooLarge(Exception):
@@ -81,11 +69,7 @@ async def keep_capped_body(request: Request) -> None:
     """The body read under READER_MAX_BODY_BYTES (413 past it) and kept where
     Starlette's `Request.body()` caches it, for every later reader."""
     try:
-        request._body = await _capped_body(request)
-    except ClientDisconnect:
-        # Gone before the body was whole: nobody reads this answer, and a
-        # client hanging up is no server error to log.
-        raise HTTPException(status_code=400, detail="the body was not sent whole")
+        request._body = await gateway.whole_body(_capped_body(request))
     except _TooLarge:
         raise HTTPException(
             status_code=413,
@@ -116,14 +100,6 @@ def _rate_refused(refusal: HTTPException) -> Response:
         status_code=429,
         content={"detail": "Too many AI calls this minute; try again shortly."},
         headers=headers,
-    )
-
-
-def _usage_unavailable() -> Response:
-    return JSONResponse(
-        status_code=503,
-        content={"detail": "AI usage can't be checked right now; try again shortly."},
-        headers={"X-Reason": USAGE_UNAVAILABLE_REASON},
     )
 
 
@@ -173,5 +149,5 @@ async def reader_chat_completions(request: Request) -> Response:
         return _rate_refused(refusal)
     except (RedisError, OSError):
         logger.warning("ai gateway: the reader rate can't be read")
-        return _usage_unavailable()
+        return unavailable_response()
     return await gateway.forward_chat(sent, body, caller=READER_CALLER, reader=pubkey)

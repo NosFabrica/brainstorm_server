@@ -32,6 +32,12 @@ async def _enforce_window(key: str, limit: int, window_seconds: int) -> None:
         await redis_client.expire(key, window_seconds)
     if current > limit:
         retry_after = await redis_client.ttl(key)
+        if retry_after == -1:
+            # A counter with no expiry: the EXPIRE after its first INCR never
+            # landed (a timeout, a cancelled request). Without one it would
+            # refuse its caller for good, so it gets one now and this window
+            # is the last it refuses for.
+            await redis_client.expire(key, window_seconds)
         if retry_after < 1:
             retry_after = window_seconds
         logger.warning(

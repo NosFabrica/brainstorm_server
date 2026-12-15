@@ -96,7 +96,7 @@ window, and no per-call record to show or audit. Rejected.
 **Option A — under the limit, or inside a print already under way** *(chosen)*. Admit while `used < limit`; past it,
 admit only within `AI_QUOTA_GRACE_SECONDS` (600) of the reader's last `under_limit` admission. A print (a plan call,
 the page, up to three repairs, at most 438 s on the Observer's side) is never stopped halfway, and the overshoot is
-bounded by one print. **Option B — strict**: admit only if `used + reservation ≤ limit`. A 32,000-token maximum with a
+bounded by what the caller sends within the grace window: one print for the Observer (see Consequences). **Option B — strict**: admit only if `used + reservation ≤ limit`. A 32,000-token maximum with a
 small actual answer would be refused with most of the quota left, and a print could stop between its calls, wasting
 what it had already spent. Rejected.
 
@@ -195,8 +195,12 @@ metered like anyone (on the `user` they name).
   502/503 as `HTTP`) as "no plan" and goes on to the page call (`FrontPagePress.kt`, `FrontPageNetwork.kt`), which is
   refused too; the same holds for `ai-gateway-busy` and `ai-usage-unavailable`. Cheap (neither reaches SoundAI or
   writes a row) but noisy; teaching it `X-Reason: ai-token-quota` is an Observer follow-up.
-- Reported usage is SoundAI's word; estimates (≈ 4 bytes a token) are marked `estimated`. A reader can go over their
-  limit by at most one print's worth inside the grace window; an unsettled row over-counts until it leaves the window.
+- Reported usage is SoundAI's word; estimates (≈ 4 bytes a token) are marked `estimated`. Past their limit, a reader
+  can be charged for whatever one caller sends for them within `AI_QUOTA_GRACE_SECONDS` of that caller's last
+  `under_limit` admission for them (grace is per caller, and never for a reader's own calls: ADR 0002 D9). A grace
+  admission doesn't renew the window, so the bound is the calls one caller makes in 600 s, not "one print": for the
+  Observer, whose print takes at most 438 s, that is one print, but nothing in the gateway caps a service's calls
+  to a print's (audit, 2026-12-15). An unsettled row over-counts until it leaves the window.
 - Concurrency is per process: with several replicas the total is replicas × `AI_GATEWAY_MAX_CONCURRENT_CALLS`, while
   the quota (in Postgres) holds across replicas.
 - A whole call has 30 minutes, admission to the answer's last byte; the client's own timeouts are only between bytes.

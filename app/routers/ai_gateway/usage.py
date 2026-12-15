@@ -3,9 +3,8 @@ and anyone's, for admins (`/admin/aiUsage/{pubkey}`). ADR ai-gateway/0001 D7."""
 
 from __future__ import annotations
 
-import re
-
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi.responses import JSONResponse
 from fastapi_pagination import Params
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
@@ -14,17 +13,30 @@ from app.schemas.request_response_schemas import GetAiUsageResponse
 from app.schemas.schemas import AdminAiUsageView
 from app.services import ai_quota
 from app.utils.auth.auth_models import JWTData
+from app.utils.nostr import HEX64_PUBKEY
 
 USAGE_UNAVAILABLE_REASON = "ai-usage-unavailable"
+# Every 503 the gateway answers for a ledger, Policy or store it can't use.
+_UNAVAILABLE_DETAIL = "AI usage can't be checked right now; try again shortly."
 
 user_router = APIRouter()
 admin_router = APIRouter()
 
 
 def unavailable() -> HTTPException:
+    """The 503 to raise when usage can't be read or checked."""
     return HTTPException(
         status_code=503,
-        detail="AI usage can't be read right now; try again shortly.",
+        detail=_UNAVAILABLE_DETAIL,
+        headers={"X-Reason": USAGE_UNAVAILABLE_REASON},
+    )
+
+
+def unavailable_response() -> JSONResponse:
+    """The same 503, to return."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": _UNAVAILABLE_DETAIL},
         headers={"X-Reason": USAGE_UNAVAILABLE_REASON},
     )
 
@@ -45,9 +57,6 @@ async def get_own_ai_usage(
     return GetAiUsageResponse(data=summary)
 
 
-_PUBKEY = re.compile(r"^[0-9a-f]{64}$")
-
-
 @admin_router.get(
     "/{pubkey}",
     # Raw, as the admin surface answers (routers guide, response wrapper).
@@ -55,7 +64,7 @@ _PUBKEY = re.compile(r"^[0-9a-f]{64}$")
     summary="Admin: a reader's SoundAI usage and their calls, newest first",
 )
 async def get_ai_usage_of(
-    pubkey: str = Path(pattern=_PUBKEY.pattern),
+    pubkey: str = Path(pattern=HEX64_PUBKEY.pattern),
     params: Params = Depends(),
     db: AsyncDBSession = Depends(get_db),
 ) -> AdminAiUsageView:

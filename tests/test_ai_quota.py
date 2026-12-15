@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +23,7 @@ from app.repos import ai_usage_repo
 from app.services import ai_quota
 from app.services.ai_metering import (
     MAX_PARSED_BODY_BYTES,
+    MAX_STREAM_LINE_BYTES,
     NOTHING,
     BodyMeter,
     Charge,
@@ -626,6 +628,33 @@ def test_a_later_malformed_usage_does_not_erase_a_good_one():  # S8
     good = b'data: {"usage":{"prompt_tokens":3,"completion_tokens":4}}\n\n'
     bad = b'data: {"usage":"bad"}\n\n'
     assert _feed(StreamMeter(), [good, bad]).usage == Usage(3, 4)
+
+
+def test_a_stream_of_one_endless_line_is_read_in_linear_time():
+    # 16 MB with no line end, in 16 KiB chunks: each byte is looked at once and
+    # none past MAX_STREAM_LINE_BYTES is held, and the frames after it still count.
+    meter = StreamMeter()
+    chunk = b"x" * (16 * 1024)
+    started = time.monotonic()
+    for _ in range(1024):
+        meter.feed(chunk)
+    assert len(meter._pending) == 0
+    meter.feed(b'\ndata: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+    meter.feed(b'data: {"usage":{"prompt_tokens":3,"completion_tokens":4}}\n\n')
+    meter.feed(b"data: [DONE]\n\n")
+    meter.finish()
+    assert time.monotonic() - started < 2
+    assert meter.usage == Usage(3, 4) and meter.done
+    assert meter.text_chars == 16 * 1024 * 1024 + 2
+
+
+def test_a_line_at_the_bound_is_still_parsed():
+    frame = b'data: {"usage":{"prompt_tokens":1,"completion_tokens":2}}'
+    line = frame + b" " * (MAX_STREAM_LINE_BYTES - len(frame))
+    meter = _feed(StreamMeter(), [line[:7], line[7:], b"\n"])
+    assert meter.usage == Usage(1, 2) and meter.text_chars == 0
+    over = _feed(StreamMeter(), [line + b" ", b"\n"])
+    assert over.usage is None and over.text_chars == MAX_STREAM_LINE_BYTES + 1
 
 
 def test_body_meter_reads_usage_and_message_text():

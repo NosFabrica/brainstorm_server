@@ -177,6 +177,8 @@ and one caller's calls would open grace for another's. So `admit` looks for grac
 than `reader`), and only among that same caller's rows for the reader (`has_under_limit_admission_since_on_db`
 takes the caller). A reader past their limit is refused at once; the Observer's print keeps its grace, opened by its
 own calls only. Rejected: keeping a shared grace and recording readers' limit as soft (no bound a plan can state).
+A service's grace is bounded by what that service sends in `AI_QUOTA_GRACE_SECONDS`, which is one print only for the
+Observer (ADR 0001 Consequences, corrected 2026-12-15).
 
 ## Consequences
 

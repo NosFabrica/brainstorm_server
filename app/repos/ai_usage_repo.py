@@ -32,15 +32,6 @@ async def lock_reader_for_admission_on_db(db: AsyncDBSession, pubkey: str) -> No
     )
 
 
-async def used_tokens_since_on_db(
-    db: AsyncDBSession, pubkey: str, window_start: datetime
-) -> int:
-    statement = select(func.coalesce(func.sum(_COUNTED), 0)).where(
-        AiUsage.pubkey == pubkey, AiUsage.started_at >= window_start
-    )
-    return int((await db.execute(statement)).scalar_one())
-
-
 async def counted_rows_since_on_db(
     db: AsyncDBSession, pubkey: str, window_start: datetime
 ) -> list[tuple[datetime, int]]:

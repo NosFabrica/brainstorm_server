@@ -23,6 +23,10 @@ _TEXT_FIELDS = ("content", "reasoning_content", "reasoning")
 # A non-streamed answer is read whole to find its usage, up to this much; past
 # it the text is still counted as it passes, but not parsed.
 MAX_PARSED_BODY_BYTES = 8 * 1024 * 1024
+# A stream's line is parsed up to this much; past it the line is counted as
+# answer text as it passes and never held or parsed, so one endless line costs
+# no more than any other stream.
+MAX_STREAM_LINE_BYTES = 1024 * 1024
 
 
 def estimate_tokens(characters: int) -> int:
@@ -110,24 +114,44 @@ class StreamMeter:
     """Reads a Chat Completions event stream as it passes: the last `usage`
     any frame carried, how much text the model wrote, and whether `[DONE]` was
     seen. Chunks may split lines anywhere; a line that isn't a JSON `data:`
-    frame is skipped."""
+    frame is skipped, and one longer than MAX_STREAM_LINE_BYTES is counted as
+    text, unparsed. Each byte is looked at once: only the new chunk is searched
+    for line ends."""
 
     def __init__(self) -> None:
         self.usage: Usage | None = None
         self.text_chars = 0
         self.done = False
-        self._pending = b""
+        self._pending = bytearray()
+        self._overlong = False
 
     def feed(self, chunk: bytes) -> None:
-        self._pending += chunk
-        *lines, self._pending = self._pending.split(b"\n")
-        for line in lines:
-            self._line(line)
+        start = 0
+        while (end := chunk.find(b"\n", start)) >= 0:
+            self._keep(chunk[start:end])
+            self._end_line()
+            start = end + 1
+        self._keep(chunk[start:])
 
     def finish(self) -> None:
-        if self._pending:
-            self._line(self._pending)
-            self._pending = b""
+        self._end_line()
+
+    def _keep(self, part: bytes) -> None:
+        if self._overlong:
+            self.text_chars += len(part)
+        elif len(self._pending) + len(part) > MAX_STREAM_LINE_BYTES:
+            self.text_chars += len(self._pending) + len(part)
+            self._pending.clear()
+            self._overlong = True
+        else:
+            self._pending += part
+
+    def _end_line(self) -> None:
+        if self._overlong:
+            self._overlong = False
+        elif self._pending:
+            self._line(bytes(self._pending))
+            self._pending.clear()
 
     def _line(self, raw: bytes) -> None:
         line = raw.strip()

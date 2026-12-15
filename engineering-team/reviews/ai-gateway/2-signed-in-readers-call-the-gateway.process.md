@@ -71,3 +71,29 @@ progress (light-profile.md, Interior gates). Read at Gate B.
   human Gate B verdict.
 - Gate B: the human accepted the verdict (PASS, should-fix answered) on 2026-12-15. Story 2's server side is done;
   the Brainstorm-UI half follows in its own repo.
+- Audit fixes, 2026-12-15 (an audit of both stories' server code; each fix has a test that fails before it and
+  passes after):
+  - The call's deadline now covers a stream's sends too: `_Relayed` holds the whole response inside
+    `CALL_DEADLINE_SECONDS`, so a caller that stops reading is cut off and the call settles `dropped` and frees its
+    slot by the deadline, not at the 35-minute reclaim (`test_a_caller_that_stops_reading_is_cut_off_at_the_deadline`,
+    ASGI 2.3 and 2.4).
+  - `_enforce_window`: a counter refused with no expiry (its first `EXPIRE` lost) gets one then, so it can't lock
+    its bucket out for good (`test_a_counter_whose_expiry_never_landed_gets_one_when_it_refuses`). OPEN.md's row
+    closed.
+  - `/ai/v1/chat/completions`: a client gone before its body is whole is a quiet 400, as on the reader route, through
+    one helper (`router.whole_body`) (`test_a_client_gone_mid_body_is_a_quiet_400`).
+  - A Policy's `ai_token_limit` and `ai_token_window_seconds` past INTEGER are a 422, not a 500 at the write
+    (`test_a_new_policy_past_integer_is_a_422`, two new cases of `test_patch_null_window_is_a_422`).
+  - `StreamMeter.feed` is linear: only the new chunk is searched for line ends, and a line past 1 MiB is counted
+    as text, never held (`test_a_stream_of_one_endless_line_is_read_in_linear_time`,
+    `test_a_line_at_the_bound_is_still_parsed`).
+  - Grace: behaviour kept; ADR 0001 no longer says "at most one print's worth" (the bound is what one caller sends
+    within the grace window of its last `under_limit` admission), and the settings comment no longer says "the
+    same reader's calls". ADR 0002 D9 points at the correction.
+  - Refactors, no behaviour change: one 503 for usage that can't be read or checked (`usage.unavailable()` and
+    `unavailable_response()`, one wording, the reader route's and the chat route's copies gone); `ai_quota.STORE_ERRORS`
+    exported and used by the reader route; one pubkey regex (`app/utils/nostr.HEX64_PUBKEY`); the unread body's
+    estimate computed once in `_answer_whole`; the streaming half of `forward_chat` is `_Stream`; the unused
+    `used_tokens_since_on_db` deleted, its integration checks now sum `counted_rows_since_on_db`.
+  - Gate green (fmt, imports, lint, types exit 0; 3261 passed, 269 integration deselected). The integration suite
+    was not run: no Postgres or Docker daemon in this container; the edited file collects (8 tests).

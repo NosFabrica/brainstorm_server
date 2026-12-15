@@ -149,7 +149,9 @@ def reservation_for(body_bytes: int, max_tokens: int) -> int:
     return max_tokens + estimate_tokens(body_bytes)
 
 
-_STORE_ERRORS = (SQLAlchemyError, OSError, asyncio.TimeoutError)
+# What the stores raise when they can't be used: asyncpg's OSErrors, SQLAlchemy's
+# errors, a pool or statement timeout. The reader route reads its sign-in the same way.
+STORE_ERRORS = (SQLAlchemyError, OSError, asyncio.TimeoutError)
 
 
 async def admit(
@@ -222,7 +224,7 @@ async def admit(
     except NoPolicy as e:
         logger.error("ai quota: no Policy resolves (is there a default Policy?)")
         raise AiUsageUnavailable from e
-    except _STORE_ERRORS as e:
+    except STORE_ERRORS as e:
         logger.error(f"ai quota: the ledger couldn't be used: {type(e).__name__}")
         raise AiUsageUnavailable from e
     except HTTPException as e:
@@ -272,7 +274,7 @@ async def usage_summary(db: AsyncDBSession, pubkey: str) -> AiUsageSummary:
         window = policy.ai_token_window_seconds
         window_start = utc_now() - timedelta(seconds=window)
         rows = await counted_rows_since_on_db(db, pubkey, window_start)
-    except (NoPolicy, *_STORE_ERRORS) as e:
+    except (NoPolicy, *STORE_ERRORS) as e:
         raise AiUsageUnavailable from e
     except HTTPException as e:
         if e.status_code >= 500:
@@ -302,7 +304,7 @@ async def admin_usage_view(
                     AiUsageCallItem.model_validate(r) for r in rows
                 ],
             )
-    except _STORE_ERRORS as e:
+    except STORE_ERRORS as e:
         raise AiUsageUnavailable from e
     # dict(), not model_dump(): the dump runs the Instant serializer, and the
     # string it makes would come back as an aware datetime.

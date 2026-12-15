@@ -38,24 +38,27 @@ profile.
   (`READER_MAX_BODY_BYTES`; 413 by `Content-Length` or as it streams) and keeps it in `request._body`, so
   NIP-98's hash and the handler read the same bytes and a larger body is refused before sign-in; then it runs
   `verify_token`, unchanged, on its own `db_session()`, closed before the handler, never `get_db`'s, which would
-  stay open through a stream. A store it can't use is 503 `ai-usage-unavailable`. The name `reader` is refused in
+  stay open through a stream. A store it can't use (`ai_quota.STORE_ERRORS`) is 503 `ai-usage-unavailable`, the
+  one 503 `usage.unavailable()` / `unavailable_response()` build for every route. The name `reader` is refused in
   `AI_GATEWAY_CALLER_KEYS`. Order: 413, 401, 422, 429 `ai-reader-rate` (`AI_GATEWAY_READER_CALLS_PER_MINUTE`
   across replicas, by a digest of the pubkey; Redis down is 503 `ai-usage-unavailable`), 429 `ai-gateway-busy`
   (every slot held, or the readers' share, `AI_GATEWAY_MAX_READER_CALLS`, so the rest stay free for services),
   429 `ai-reader-busy` with `Retry-After: 10` (`AI_GATEWAY_MAX_CALLS_PER_READER` running), then the quota as above,
   with no grace: a reader past their limit is refused at once (D9). A client gone before its body is whole is a
-  quiet 400.
+  quiet 400, on both chat routes (`router.whole_body`).
   `Slots.take(reader)` answers a token or the `X-Reason` it refused with.
 - **Metering** is `app/services/ai_quota.py` (`admit` reserves `max_tokens` + ⌈body/4⌉, committed before SoundAI
   is called; `settle` writes the cost once the call ends) and `app/services/ai_metering.py` (reading `usage`, the
-  estimate when there is none, which counts tool calls' names and arguments too). The chat route takes no `get_db` session: both open and commit their own.
-- **Answers**: a stream is relayed as it arrives (`_Relayed` ends the call when the response ends, the caller
-  leaving included, since Starlette never closes its body); a non-streamed 2xx is read whole first, so a body that
-  won't decode is still a 502. Every ending frees the slot and settles once (`end` is idempotent); the settlement
-  is shielded from the caller's cancellation. A whole call has 30 minutes (`CALL_DEADLINE_SECONDS`), checked at each
-  wait on SoundAI: reaching it is a timeout like the client's own there (sending: `unreachable`, nothing charged;
-  reading the answer: `dropped`, by estimate). A slot held 35 minutes (`SLOT_LEAK_SECONDS`, past the deadline, so
-  never a live call's) is taken as leaked.
+  estimate when there is none, which counts tool calls' names and arguments too; a stream is read in one pass, and a
+  line past 1 MiB is counted as text, unparsed). The chat route takes no `get_db` session: both open and commit their own.
+- **Answers**: a stream is relayed as it arrives by a `_Stream` (its meter, `relay()` and the one `end()`), served
+  by `_Relayed`, which ends the call when the response ends, the caller leaving included, since Starlette never
+  closes its body; a non-streamed 2xx is read whole first, so a body that won't decode is still a 502. Every ending
+  frees the slot and settles once (`end` is idempotent); the settlement is shielded from the caller's cancellation.
+  A whole call has 30 minutes (`CALL_DEADLINE_SECONDS`), checked at each wait on SoundAI and, for a stream, around
+  the whole response, sends to a caller that stopped reading included: reaching it is a timeout like the client's
+  own (sending: `unreachable`, nothing charged; once answering: `dropped`, by estimate, the connection cut). A slot
+  held 35 minutes (`SLOT_LEAK_SECONDS`, past the deadline, so never a live call's) is taken as leaked.
 - **Logs** carry the outcome, caller name (`reader` for a reader's own call), model, upstream status, duration and tokens charged: never a key, a
   message's text or the `user` value.
 - The client (`client.py`) is not closed in the lifespan; the process exiting closes its sockets.

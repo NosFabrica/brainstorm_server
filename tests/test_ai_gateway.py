@@ -1255,3 +1255,84 @@ def test_no_answer_by_the_deadline_is_unreachable(gw, monkeypatch):  # U8
     assert settled["status"] is AiUsageStatus.UNREACHABLE
     assert settled["charge"].charged_tokens == 0
     assert slots().in_use == 0
+
+
+@pytest.mark.parametrize("spec", ["2.3", "2.4"])
+def test_a_caller_that_stops_reading_is_cut_off_at_the_deadline(
+    gw, monkeypatch, spec
+):  # U10 (audit, 2026-12-15)
+    """A send held by a caller that stopped reading is inside the deadline: the
+    call settles `dropped` and frees its slot then, long before the reclaim."""
+    module = gateway_router_module()
+    monkeypatch.setattr(module, "CALL_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(module, "SLOT_LEAK_SECONDS", 30)
+    stream = Endless()
+    gw.upstream.reply = lambda r: httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=stream
+    )
+
+    async def run() -> tuple[list[Any], int, float]:
+        never = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await never.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.body":
+                await asyncio.sleep(30)  # not reading: the socket's buffer is full
+
+        answer = await forward(streamed_body())
+        scope = {"type": "http", "asgi": {"spec_version": spec}, "headers": []}
+        task = asyncio.create_task(answer(scope, receive, send))
+        started = asyncio.get_running_loop().time()
+        await asyncio.wait_for(task, 5)
+        took = asyncio.get_running_loop().time() - started
+        return [s["status"] for s in gw.metering.settles], slots().in_use, took
+
+    settled, in_use, took = asyncio.run(run())
+    assert settled == [AiUsageStatus.DROPPED]
+    assert in_use == 0 and stream.closed
+    assert took < 2, "the call outlived its deadline"
+
+
+def test_a_client_gone_mid_body_is_a_quiet_400(gw):  # audit, 2026-12-15
+    """Hung up before the body was whole: a 400 nobody reads, nothing sent."""
+    app = mounted_app()
+
+    async def run() -> list[dict[str, Any]]:
+        sent: list[dict[str, Any]] = []
+        parts = [
+            {"type": "http.request", "body": b'{"model":', "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+
+        async def receive() -> dict[str, Any]:
+            return parts.pop(0)
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": CHAT,
+            "raw_path": CHAT.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"authorization", f"Bearer {OBSERVER_KEY}".encode()),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("test", 80),
+        }
+        await app(scope, receive, send)
+        return sent
+
+    [start, *_] = asyncio.run(run())
+    assert start["type"] == "http.response.start" and start["status"] == 400
+    assert gw.upstream.requests == [] and gw.metering.settles == []

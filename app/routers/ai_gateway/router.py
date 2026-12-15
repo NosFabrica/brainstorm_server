@@ -9,24 +9,25 @@ a key, a message's text or the `user` value.
 from __future__ import annotations
 
 import json
-import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any
 
 import anyio
 import httpx
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.loggr import loggr
 from app.db_models import AiUsageStatus
 from app.routers.ai_gateway import client as soundai
-from app.routers.ai_gateway.usage import USAGE_UNAVAILABLE_REASON
+from app.routers.ai_gateway.usage import unavailable_response
 from app.services import ai_quota
 from app.services.ai_metering import NOTHING, BodyMeter, Charge, StreamMeter, charge_for
+from app.utils.nostr import HEX64_PUBKEY
 
 logger = loggr.get_logger(__name__)
 
@@ -51,11 +52,13 @@ ALLOWED_FIELDS = frozenset(
         "tool_choice",
     }
 )
-_PUBKEY_HEX = re.compile(r"[0-9a-f]{64}")
-# The most a whole call may take, admission to the answer's last byte. The
-# client's timeouts are between bytes, so without it a slow answer could run on
-# past the reclaim below and a second call would share SoundAI's key with it.
-# Reaching it is a timeout like the client's own at the same point.
+# The most a whole call may take, admission to the last byte sent to the
+# caller. The client's timeouts are between bytes, and a caller that stops
+# reading holds a stream's send, so without it a call could run on past the
+# reclaim below and a second call would share SoundAI's key with it. It is
+# checked at each wait on SoundAI and around the whole streamed response, sends
+# included (`_Relayed`). Reaching it is a timeout like the client's own at the
+# same point: before an answer, `unreachable`; during one, `dropped`.
 CALL_DEADLINE_SECONDS = 30 * 60
 # A slot held this long is taken as leaked: the backstop, should a call's
 # cleanup never run. Past the deadline, so it never takes a live call's slot.
@@ -165,7 +168,7 @@ def _breaks_a_rule(body: Any, *, user_required: bool = True) -> str | None:
         return f"model must be one of: {', '.join(sorted(models))}"
     if user_required or "user" in body:
         user = body.get("user")
-        if not isinstance(user, str) or not _PUBKEY_HEX.fullmatch(user):
+        if not isinstance(user, str) or not HEX64_PUBKEY.fullmatch(user):
             return "user must be the end user's pubkey, 64 lowercase hex characters"
     max_tokens = body.get("max_tokens")
     if (
@@ -211,31 +214,108 @@ def _passed(status_code: int, body: bytes, headers: Mapping[str, str]) -> Respon
     )
 
 
+class _Stream:
+    """SoundAI's streamed answer as it is relayed: its meter, and the one
+    ending that closes it and settles the call."""
+
+    def __init__(
+        self,
+        upstream: httpx.Response,
+        *,
+        body_bytes: int,
+        settle: Callable[[AiUsageStatus, int | None, Charge], Awaitable[None]],
+        deadline: float,
+    ) -> None:
+        self.upstream = upstream
+        self.deadline = deadline
+        self.meter = StreamMeter()
+        self._body_bytes = body_bytes
+        self._settle = settle
+        self._ended = False
+
+    async def end(self, status: AiUsageStatus) -> None:
+        """Close SoundAI's answer and settle the call: once, whichever of the
+        body's `finally` and `_Relayed` gets here first. Torn down once the
+        deadline has passed, the call ended by it, not by the caller."""
+        if self._ended:
+            return
+        self._ended = True
+        with anyio.CancelScope(shield=True):  # a cancelled caller still closes it
+            await self.upstream.aclose()
+        self.meter.finish()
+        if status is AiUsageStatus.LEFT and _left(self.deadline) == 0:
+            status = AiUsageStatus.DROPPED
+        if status is AiUsageStatus.ANSWERED and not self.meter.done:
+            # The stream ended without `[DONE]`: an answer cut off.
+            status = AiUsageStatus.CUT_SHORT
+        charge = charge_for(self.meter.usage, self._body_bytes, self.meter.text_chars)
+        await self._settle(status, self.upstream.status_code, charge)
+
+    async def relay(self) -> AsyncIterator[bytes]:
+        status = AiUsageStatus.LEFT
+        try:
+            # Decoded: httpx asks for gzip, and only Content-Type is passed on,
+            # so raw bytes could reach the caller compressed and unlabelled.
+            chunks = self.upstream.aiter_bytes().__aiter__()
+            while True:
+                # The deadline covers each wait for a chunk, never the yield:
+                # a cancel scope must not stay open across it. The sends are
+                # `_Relayed`'s to bound.
+                with anyio.fail_after(_left(self.deadline)):
+                    try:
+                        chunk = await chunks.__anext__()
+                    except StopAsyncIteration:
+                        break
+                self.meter.feed(chunk)
+                yield chunk
+            status = AiUsageStatus.ANSWERED
+        except (httpx.RequestError, TimeoutError):
+            # The caller's stream just ends: an answer without its last frame
+            # (`[DONE]`, `finish_reason`) reads as cut off, which it is.
+            status = AiUsageStatus.DROPPED
+        except Exception:
+            status = AiUsageStatus.FAILED
+            raise
+        except BaseException:  # GeneratorExit, cancellation: the caller left
+            status = AiUsageStatus.LEFT
+            raise
+        finally:
+            await self.end(status)
+
+    def response(self) -> _Relayed:
+        return _Relayed(
+            self,
+            status_code=self.upstream.status_code,
+            headers=_passed_headers(self.upstream.headers),
+        )
+
+
 class _Relayed(StreamingResponse):
     """A StreamingResponse that ends the call whenever the response ends, the
     caller's leaving included. Starlette never closes the body iterator, and
     closing one that never started (the caller was gone before the first
-    chunk) doesn't run its `finally`: so `on_end`, which is idempotent, is
-    called here as well as from the body's own `finally`."""
+    chunk) doesn't run its `finally`: so `end`, which is idempotent, is called
+    here as well as from the body's own `finally`.
+
+    The call's deadline covers the whole response here, the sends included: a
+    caller that stops reading blocks a send, where `relay`'s per-chunk deadline
+    never looks. Reached, the response is cut off (the server closes the
+    connection) and the call settles `dropped`."""
 
     def __init__(
-        self,
-        content: AsyncIterator[bytes],
-        *,
-        on_end: Callable[[AiUsageStatus], Awaitable[None]],
-        status_code: int,
-        headers: Mapping[str, str],
+        self, stream: _Stream, *, status_code: int, headers: Mapping[str, str]
     ) -> None:
-        super().__init__(content, status_code=status_code, headers=headers)
-        self._on_end = on_end
+        super().__init__(stream.relay(), status_code=status_code, headers=headers)
+        self._stream = stream
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            await super().__call__(scope, receive, send)
+            with anyio.move_on_after(_left(self._stream.deadline)):
+                await super().__call__(scope, receive, send)
         finally:
             with anyio.CancelScope(shield=True):
                 await self.body_iterator.aclose()  # type: ignore[attr-defined]
-                await self._on_end(AiUsageStatus.LEFT)
+                await self._stream.end(AiUsageStatus.LEFT)
 
 
 def _unreachable() -> Response:
@@ -271,14 +351,6 @@ def _over_quota(refusal: ai_quota.QuotaRefused) -> Response:
         headers["Retry-After"] = str(refusal.retry_after)
     return JSONResponse(
         status_code=429, content={"detail": refusal.detail}, headers=headers
-    )
-
-
-def _usage_unavailable() -> Response:
-    return JSONResponse(
-        status_code=503,
-        content={"detail": "AI usage can't be checked right now; try again shortly."},
-        headers={"X-Reason": USAGE_UNAVAILABLE_REASON},
     )
 
 
@@ -320,11 +392,21 @@ async def models() -> Response:
 )
 async def chat_completions(request: Request) -> Response:
     # No get_db session: admission and settlement open their own.
-    raw = await request.body()
+    raw = await whole_body(request.body())
     body, why = checked(raw)
     if body is None:
         return JSONResponse(status_code=422, content={"detail": why})
     return await forward_chat(raw, body, caller=request.state.ai_caller)
+
+
+async def whole_body(read: Awaitable[bytes]) -> bytes:
+    """The body `read` gives, or a quiet 400 when the client hung up before it
+    was whole: nobody reads that answer, and a client hanging up is no server
+    error to log."""
+    try:
+        return await read
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="the body was not sent whole")
 
 
 async def forward_chat(
@@ -375,7 +457,7 @@ async def forward_chat(
             status=None,
             started=started,
         )
-        return _usage_unavailable()
+        return unavailable_response()
     except BaseException:
         slots.free(token)
         raise
@@ -432,61 +514,9 @@ async def forward_chat(
     if not is_stream:
         return await _answer_whole(upstream, len(raw), settle, deadline)
 
-    meter = StreamMeter()
-    ended = False
-
-    async def end(status: AiUsageStatus) -> None:
-        """Close SoundAI's answer and settle the call: once, whichever of the
-        body's `finally` and `_Relayed` gets here first."""
-        nonlocal ended
-        if ended:
-            return
-        ended = True
-        with anyio.CancelScope(shield=True):  # a cancelled caller still closes it
-            await upstream.aclose()
-        meter.finish()
-        if status is AiUsageStatus.ANSWERED and not meter.done:
-            # The stream ended without `[DONE]`: an answer cut off.
-            status = AiUsageStatus.CUT_SHORT
-        charge = charge_for(meter.usage, len(raw), meter.text_chars)
-        await settle(status, upstream.status_code, charge)
-
-    async def relay() -> AsyncIterator[bytes]:
-        status = AiUsageStatus.LEFT
-        try:
-            # Decoded: httpx asks for gzip, and only Content-Type is passed on,
-            # so raw bytes could reach the caller compressed and unlabelled.
-            chunks = upstream.aiter_bytes().__aiter__()
-            while True:
-                # The deadline covers each wait for a chunk, never the yield:
-                # a cancel scope must not stay open across it.
-                with anyio.fail_after(_left(deadline)):
-                    try:
-                        chunk = await chunks.__anext__()
-                    except StopAsyncIteration:
-                        break
-                meter.feed(chunk)
-                yield chunk
-            status = AiUsageStatus.ANSWERED
-        except (httpx.RequestError, TimeoutError):
-            # The caller's stream just ends: an answer without its last frame
-            # (`[DONE]`, `finish_reason`) reads as cut off, which it is.
-            status = AiUsageStatus.DROPPED
-        except Exception:
-            status = AiUsageStatus.FAILED
-            raise
-        except BaseException:  # GeneratorExit, cancellation: the caller left
-            status = AiUsageStatus.LEFT
-            raise
-        finally:
-            await end(status)
-
-    return _Relayed(
-        relay(),
-        on_end=end,
-        status_code=upstream.status_code,
-        headers=_passed_headers(upstream.headers),
-    )
+    return _Stream(
+        upstream, body_bytes=len(raw), settle=settle, deadline=deadline
+    ).response()
 
 
 def _left(deadline: float) -> float:
@@ -502,25 +532,20 @@ async def _answer_whole(
 ) -> Response:
     """A non-streamed 2xx: read whole before anything is sent, so a body that
     won't decode is still a 502 (AC8) rather than a 200 cut short."""
+    # Any ending before the body is read: SoundAI answered, and billed it, so
+    # it is charged by estimate, the answer text unseen.
+    unread = charge_for(None, body_bytes, 0)
     try:
         with anyio.fail_after(_left(deadline)):
             content = await upstream.aread()
     except (httpx.RequestError, TimeoutError):
-        # SoundAI answered, and billed it: charged by estimate, the answer
-        # text unseen.
-        await settle(
-            AiUsageStatus.DROPPED, upstream.status_code, charge_for(None, body_bytes, 0)
-        )
+        await settle(AiUsageStatus.DROPPED, upstream.status_code, unread)
         return _unreachable()
     except Exception:
-        await settle(
-            AiUsageStatus.FAILED, upstream.status_code, charge_for(None, body_bytes, 0)
-        )
+        await settle(AiUsageStatus.FAILED, upstream.status_code, unread)
         raise
     except BaseException:  # cancellation: the caller left
-        await settle(
-            AiUsageStatus.LEFT, upstream.status_code, charge_for(None, body_bytes, 0)
-        )
+        await settle(AiUsageStatus.LEFT, upstream.status_code, unread)
         raise
     finally:
         with anyio.CancelScope(shield=True):

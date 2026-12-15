@@ -74,7 +74,7 @@ or you'll have rows that can't be decrypted.
 
 ## nostr.py
 
-Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `first_tag_value` over raw JSON tags, or `event_tags(event)` for a parsed `Event`), and `resolve_pubkey_or_400` (hex or npub in, canonical hex out, 400 on anything else — shared by `/networkAlerts` and `/shortestPath`). Treat it as a place to drop small helpers; if it grows past ~50 LOC, split by topic.
+Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `first_tag_value` over raw JSON tags, or `event_tags(event)` for a parsed `Event`), `HEX64_PUBKEY` (the stored hex form, 64 lowercase hex; the AI gateway's `user` and admin path check), and `resolve_pubkey_or_400` (hex or npub in, canonical hex out, 400 on anything else — shared by `/networkAlerts` and `/shortestPath`). Treat it as a place to drop small helpers; if it grows past ~50 LOC, split by topic.
 
 ## signed_event.py
 
@@ -82,7 +82,9 @@ Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `
 
 ## rate_limiting/
 
-Redis-backed fixed-window counters (`INCR` + `EXPIRE` on first hit). Used for
+Redis-backed fixed-window counters (`INCR` + `EXPIRE` on first hit; a counter
+refused with no expiry, its first `EXPIRE` lost, gets one then, so it never locks
+its bucket out for good). Used for
 endpoints that need throttling beyond the per-user "frequent graperank request"
 check in `user_service.py`.
 
