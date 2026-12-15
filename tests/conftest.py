@@ -18,8 +18,10 @@ Settings env is populated here, BEFORE any ``app.*`` import, because
 ``app.core.config.settings`` is constructed at import time.
 """
 
+import ipaddress
 import json
 import os
+import socket
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -98,6 +100,30 @@ _DUMMY_ENV["MCP_SIGNING_KEY"] = _test_mcp_signing_key()
 
 for _key, _value in _DUMMY_ENV.items():
     os.environ.setdefault(_key, _value)
+
+# Several settings default to real hosts (search relay, public relays), so a
+# test that forgets a mock would write to them: only this machine is reachable.
+_real_connect = socket.socket.connect
+
+
+def _is_local(address: object) -> bool:
+    if not isinstance(address, tuple):
+        return True
+    host = str(address[0]).split("%")[0]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host == "localhost"
+    return ip.is_loopback or ip.is_private
+
+
+def _local_only_connect(self, address):
+    if not _is_local(address):
+        raise RuntimeError(f"a test tried to reach {address[0]}:{address[1]}")
+    return _real_connect(self, address)
+
+
+socket.socket.connect = _local_only_connect  # type: ignore[method-assign]
 
 # Ensure the project root is importable when pytest is invoked from elsewhere.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
