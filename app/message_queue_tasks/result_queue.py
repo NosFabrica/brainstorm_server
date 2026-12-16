@@ -13,6 +13,7 @@ finished would wait for the next server start.
 Assumes one consumer per queue: recovery requeues everything in `:processing`.
 """
 
+import time
 from collections.abc import Awaitable, Callable
 
 import orjson
@@ -102,16 +103,27 @@ async def handle_one(
             # inline payload: failure results, pre-cutover worker
             await handler(message)
         else:
+            started = time.perf_counter()
             blob = await read_payload(redis_client, key)
             if blob is None:
                 reason = f"result payload {key} missing (evicted or expired)"
                 logger.error(f"{queue}: run={message['private_id']} {reason}")
                 await on_lost(message, reason)
             else:
+                size_mb = len(blob) / 1e6
+                read = time.perf_counter()
                 message["result"] = orjson.loads(blob)["result"]
                 del blob
+                parsed = time.perf_counter()
                 await name_by_pubkey(message["result"])
+                named = time.perf_counter()
                 await handler(message)
+                done = time.perf_counter()
+                logger.info(
+                    f"{queue}: run={message['private_id']} payload={size_mb:.0f}MB "
+                    f"read={read - started:.2f}s parse={parsed - read:.2f}s "
+                    f"names={named - parsed:.2f}s handler={done - named:.2f}s"
+                )
     except Exception as e:
         # No retry: a handler exception would fail the same way again. Close the
         # stage instead, or the run stays in-pipeline and holds scheduler admission.
