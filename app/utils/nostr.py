@@ -5,7 +5,8 @@ from typing import Any
 from fastapi import HTTPException, status
 from nostr_sdk import Event, Keys, PublicKey
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# A hex pubkey as it is stored: 64 lowercase hex characters.
+HEX64_PUBKEY = re.compile(r"^[0-9a-f]{64}$")
 
 
 def generate_random_nsec() -> str:
@@ -48,7 +49,7 @@ def p_tag_pubkeys(tags: list) -> list[str]:
     for tag in tags:
         if tag and tag[0] == "p" and len(tag) > 1 and isinstance(tag[1], str):
             pubkey = tag[1].lower()
-            if _HEX64.match(pubkey):
+            if HEX64_PUBKEY.match(pubkey):
                 seen[pubkey] = None
     return list(seen)
 

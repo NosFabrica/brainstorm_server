@@ -74,7 +74,7 @@ or you'll have rows that can't be decrypted.
 
 ## nostr.py
 
-Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `first_tag_value` over raw JSON tags, or `event_tags(event)` for a parsed `Event`), and `resolve_pubkey_or_400` (hex or npub in, canonical hex out, 400 on anything else — shared by `/networkAlerts` and `/shortestPath`). Treat it as a place to drop small helpers; if it grows past ~50 LOC, split by topic.
+Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `first_tag_value` over raw JSON tags, or `event_tags(event)` for a parsed `Event`), `HEX64_PUBKEY` (the stored hex form, 64 lowercase hex; the AI gateway's `user` and admin path check), and `resolve_pubkey_or_400` (hex or npub in, canonical hex out, 400 on anything else — shared by `/networkAlerts` and `/shortestPath`). Treat it as a place to drop small helpers; if it grows past ~50 LOC, split by topic.
 
 ## signed_event.py
 
@@ -82,7 +82,9 @@ Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `
 
 ## rate_limiting/
 
-Redis-backed fixed-window counters (`INCR` + `EXPIRE` on first hit). Used for
+Redis-backed fixed-window counters (`INCR` + `EXPIRE` on first hit; a counter
+refused with no expiry, its first `EXPIRE` lost, gets one then, so it never locks
+its bucket out for good). Used for
 endpoints that need throttling beyond the per-user "frequent graperank request"
 check in `user_service.py`.
 
@@ -118,7 +120,11 @@ check in `user_service.py`.
   `validate_mcp_call_allowed(pubkey)` (`MCP_RATE_LIMIT_PER_MINUTE` per person, every app together).
 - `validate_subscription_refresh_allowed(pubkey)` (12 / 60s) and
   `validate_flash_record_read_allowed(operator_pubkey)` (30 / 60s) — per-pubkey
-  billing throttles. All limiters share `_enforce_window`.
+  billing throttles.
+- `validate_ai_reader_call_allowed(pubkey)` — a signed-in reader's chat calls to the AI gateway
+  (`AI_GATEWAY_READER_CALLS_PER_MINUTE`, 30 / 60s; ADR ai-gateway/0002 D6). Its bucket is
+  `rate_limit:ai_reader:<sha256(pubkey)[:32]>`, a digest, because `_enforce_window` logs bucket keys
+  and the gateway logs no pubkey. All limiters share `_enforce_window`.
 - `resolve_client_ip(request)` — the caller's address, for limiter keys. **Reads
   the hop our own proxy wrote, not the first one.** The ingress *appends* to
   `X-Forwarded-For` rather than replacing it, so anything the client sends

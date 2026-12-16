@@ -313,6 +313,10 @@ def mock_kind3_write(monkeypatch, snapshot_redis) -> AsyncMock:
         "app.services.onboarding_service.compromised_authors",
         AsyncMock(return_value=frozenset()),
     )
+    process_mock.forwarded = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "app.services.onboarding_service.publish_event", process_mock.forwarded
+    )
 
     return process_mock
 

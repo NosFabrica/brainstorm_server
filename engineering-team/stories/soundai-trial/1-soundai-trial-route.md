@@ -1,6 +1,8 @@
 # Story 1: A switched-off trial route to SoundAI's model, for staging
 
-**Status:** Awaiting Gate B (Gate A approved 2026-12-08; J1, J2, J3 approved; review PASS, its should-fix done)
+**Status:** Superseded 2026-12-15 by [story ai-gateway/1](../ai-gateway/1-metered-soundai-gateway.md): the trial
+route and its settings are removed, replaced by the metered gateway at `/ai/v1` (ADR ai-gateway/0001 D8). Before that:
+awaiting Gate B (Gate A approved 2026-12-08; J1, J2, J3 approved; review PASS, its should-fix done)
 **Created:** 2026-12-08
 **Type:** Feature
 **Source spec:** the operator's request in the session that benchmarked the Observer's writer: "add an easy to

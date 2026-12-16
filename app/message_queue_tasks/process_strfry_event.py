@@ -64,11 +64,11 @@ def _set_id_if_none(node: str, value: str) -> str:
     )
 
 
-def _merge_with_ids_cypher(rel: str, prelude: str = "") -> str:
+def _merge_with_ids_cypher(rel: str) -> str:
     return f"""
     MERGE (pub:NostrUser {{pubkey: $publisher}})
     {_set_id_if_none("pub", "$publisher_id")}
-    WITH pub{prelude}
+    WITH pub
     UNWIND $targets AS row
         MERGE (t:NostrUser {{pubkey: row.pubkey}})
         {_set_id_if_none("t", "row.user_id")}
@@ -79,18 +79,24 @@ def _merge_with_ids_cypher(rel: str, prelude: str = "") -> str:
     """
 
 
+def _raise_on_mismatch(record) -> None:
+    mismatched = record["mismatched"] if record else []
+    if mismatched:
+        raise UserIdMismatch(
+            f"{len(mismatched)} nodes hold another user_id: {mismatched[:5]}"
+        )
+
+
 async def _write_with_ids(
     session: AsyncNeoSession,
     rel: str,
     publisher: str,
     targets: list[str],
     ids: dict[str, int],
-    prelude: str = "",
-    **params,
 ):
     """Merge the author, the targets and their `rel` edges, giving each node its
     id. A node holding a different id fails the event: the transaction rolls back."""
-    cypher = _merge_with_ids_cypher(rel, prelude)
+    cypher = _merge_with_ids_cypher(rel)
     rows = [{"pubkey": pk, "user_id": ids[pk]} for pk in targets]
 
     async def work(tx):
@@ -99,14 +105,8 @@ async def _write_with_ids(
             publisher=publisher,
             publisher_id=ids[publisher],
             targets=rows,
-            **params,
         )
-        record = await result.single()
-        mismatched = record["mismatched"] if record else []
-        if mismatched:
-            raise UserIdMismatch(
-                f"{len(mismatched)} nodes hold another user_id: {mismatched[:5]}"
-            )
+        _raise_on_mismatch(await result.single())
 
     try:
         await session.execute_write(work)
@@ -160,100 +160,137 @@ async def process_event_kind_1984(session: AsyncNeoSession, event: dict):
     await _write_with_ids(session, "REPORTS", publisher, reported_pubkeys, ids)
 
 
-async def process_event_kind_10000(session: AsyncNeoSession, event: dict):
+# A list replaces its author's edges only if it is newer than the one they came from. The
+# bookkeeping names are graph-streamer's (its `GraphRules` / `Neo4jGraph`): both apply the
+# same rule to the same properties, so either can take over from the other.
+LIST_KINDS = {
+    3: ("FOLLOWS", "follows"),
+    10000: ("MUTES", "mutes"),
+    DESIGNATION_KIND: ("DESIGNATES", "designations"),
+}
+
+
+def is_newer(event_id: str, created_at: int, head_id, head_at) -> bool:
+    """NIP-01: the newer list wins; on the same second, the lower id.
+    The same event is not newer."""
+    if head_id is None or head_at is None:
+        return True
+    return created_at > head_at or (created_at == head_at and event_id < head_id)
+
+
+class _Overtaken(Exception):
+    """A newer list landed while this one created its author's node: roll back."""
+
+
+async def _head(run, publisher: str, prop: str, lock: bool = False) -> tuple:
+    # In a transaction the read takes the author's write lock, held to commit, so a
+    # second writer's check waits for this one's write instead of racing it.
+    take = (
+        "FOREACH (_ IN CASE WHEN pub IS NULL THEN [] ELSE [1] END"
+        " | SET pub._lock = true REMOVE pub._lock) "
+        if lock
+        else ""
+    )
+    result = await run(
+        f"OPTIONAL MATCH (pub:NostrUser {{pubkey: $publisher}}) {take}"
+        f"RETURN pub.{prop}_event AS id, pub.{prop}_at AS at",
+        publisher=publisher,
+    )
+    record = await result.single()
+    return (record.get("id"), record.get("at")) if record else (None, None)
+
+
+async def replace_list(
+    session: AsyncNeoSession,
+    kind: int,
+    event: dict,
+    targets: list[str],
+) -> bool:
+    """Replace the author's edges of the event's list kind with `targets` and record the event
+    as their source, in one transaction. Skipped (False) unless the event is newer than the
+    recorded one. An empty list removes the edges; an author with no node gets none."""
+    edge, prop = LIST_KINDS[kind]
     publisher = event["pubkey"]
-    # Extract followed pubkeys from tags [["p","pubkey1"], ...]
-    muted_pubkeys = p_tag_pubkeys(event.get("tags", []))
+    event_id = event["id"]
+    created_at = int(event["created_at"])
 
-    # if not muted_pubkeys and event["content"]:
-    #     return
+    # Checked before asking for ids, so a stale list commits none.
+    if not is_newer(event_id, created_at, *await _head(session.run, publisher, prop)):
+        return False
+    ids = await _user_ids(publisher, targets) if targets else {}
 
-    if not muted_pubkeys:
-        cypher = """
-        MATCH (:NostrUser {pubkey: $publisher})-[r:MUTES]->()
-        DELETE r
-        """
-        await _write(session, cypher, publisher=publisher)
-        return
+    async def work(tx) -> bool:
+        head = await _head(tx.run, publisher, prop, lock=True)
+        if not is_newer(event_id, created_at, *head):
+            return False
+        if targets:
+            result = await tx.run(
+                _merge_with_ids_cypher(edge),
+                publisher=publisher,
+                publisher_id=ids[publisher],
+                targets=[{"pubkey": pk, "user_id": ids[pk]} for pk in targets],
+            )
+            _raise_on_mismatch(await result.single())
+            # No node to lock before the merge: another writer may have created it first.
+            if head == (None, None) and not is_newer(
+                event_id, created_at, *await _head(tx.run, publisher, prop, lock=True)
+            ):
+                raise _Overtaken
+        result = await tx.run(
+            f"MATCH (:NostrUser {{pubkey: $publisher}})-[r:{edge}]->(t:NostrUser) "
+            "WHERE NOT t.pubkey IN $targets DELETE r",
+            publisher=publisher,
+            targets=targets,
+        )
+        await result.single()
+        result = await tx.run(
+            f"MATCH (pub:NostrUser {{pubkey: $publisher}}) "
+            f"SET pub.{prop}_event = $event_id, pub.{prop}_at = $created_at",
+            publisher=publisher,
+            event_id=event_id,
+            created_at=created_at,
+        )
+        await result.single()
+        return True
 
-    ids = await _user_ids(publisher, muted_pubkeys)
-    await _write_with_ids(session, "MUTES", publisher, muted_pubkeys, ids)
+    try:
+        applied = await session.execute_write(work)
+    except _Overtaken:
+        applied = False
+    except UserIdMismatch as exc:
+        logger.error("event from %s not applied: %s", publisher, exc)
+        raise
+    if not applied:
+        logger.debug(
+            "kind %s from %s not newer than the graph's; skipped", kind, publisher
+        )
+    return applied
 
-    cleanup_cypher = """
-    MATCH (pub:NostrUser {pubkey: $publisher})-[r:MUTES]->(oldF)
-    WHERE NOT oldF.pubkey IN $muted_pubkeys
-    DELETE r
-    """
-    await _write(
-        session, cleanup_cypher, publisher=publisher, muted_pubkeys=muted_pubkeys
+
+async def process_event_kind_10000(session: AsyncNeoSession, event: dict) -> bool:
+    return await replace_list(
+        session, 10000, event, p_tag_pubkeys(event.get("tags", []))
     )
 
 
-async def process_event_kind_3(session: AsyncNeoSession, event: dict):
-    publisher = event["pubkey"]
-    # Extract followed pubkeys from tags [["p","pubkey1"], ...]
-    followed_pubkeys = p_tag_pubkeys(event.get("tags", []))
-
-    if not followed_pubkeys:
-        cypher = """
-        MATCH (:NostrUser {pubkey: $publisher})-[r:FOLLOWS]->()
-        DELETE r
-        """
-        await _write(session, cypher, publisher=publisher)
-        return
-
-    ids = await _user_ids(publisher, followed_pubkeys)
-    await _write_with_ids(session, "FOLLOWS", publisher, followed_pubkeys, ids)
-
-    cleanup_cypher = """
-    MATCH (pub:NostrUser {pubkey: $publisher})-[r:FOLLOWS]->(oldF)
-    WHERE NOT oldF.pubkey IN $followed_pubkeys
-    DELETE r
-    """
-    await _write(
-        session, cleanup_cypher, publisher=publisher, followed_pubkeys=followed_pubkeys
-    )
+async def process_event_kind_3(session: AsyncNeoSession, event: dict) -> bool:
+    return await replace_list(session, 3, event, p_tag_pubkeys(event.get("tags", [])))
 
 
-_DROP_UNLISTED_DESIGNATIONS = """
-    OPTIONAL MATCH (pub)-[r:DESIGNATES]->(old:NostrUser)
-    WHERE NOT old.pubkey IN $designated
-    DELETE r
-    WITH DISTINCT pub"""
-
-
-async def process_event_kind_10040(session: AsyncNeoSession, event: dict):
+async def process_event_kind_10040(session: AsyncNeoSession, event: dict) -> bool:
     """A kind-10040 replaces its author's `DESIGNATES` edges.
 
     Only the public designation rows count — entries encrypted into the content
     need the author's key. Any assertion kind counts (`30382:rank`, `30392`, …):
     the edge says "I trust this key to publish assertions for me".
     """
-    publisher = event["pubkey"]
     tags = [t for t in event.get("tags") or [] if isinstance(t, list)]
-    designated = parse_designated_pubkeys(tags, publisher)
-
-    if designated:
-        ids = await _user_ids(publisher, designated)
-        await _write_with_ids(
-            session,
-            "DESIGNATES",
-            publisher,
-            designated,
-            ids,
-            prelude=_DROP_UNLISTED_DESIGNATIONS,
-            designated=designated,
-        )
-    else:
-        # Nobody to create: the author's edges go, and no id is asked for.
-        await _write(
-            session,
-            """
-            MATCH (:NostrUser {pubkey: $publisher})-[r:DESIGNATES]->()
-            DELETE r
-            """,
-            publisher=publisher,
-        )
+    return await replace_list(
+        session,
+        DESIGNATION_KIND,
+        event,
+        parse_designated_pubkeys(tags, event["pubkey"]),
+    )
 
 
 async def _current_report_targets(session: AsyncNeoSession, author: str) -> set[str]:

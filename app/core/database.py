@@ -82,7 +82,16 @@ async def execute_db_statement(db: AsyncDBSession, statement, current_function: 
         return existing_data
 
     except SQLAlchemyError as ex:
-        logger.error(f"SQLAlchemyError at {current_function} method", ex)
+        # The error's kinds, not its text: SQLAlchemy's carries the statement's
+        # parameters (pubkeys, a ledger row), and the driver's message can quote a
+        # key's value. `ex` itself once went as a stray argument with no slot in
+        # the message, which printed a "Logging error" traceback in its place.
+        orig = getattr(ex, "orig", None)  # a DBAPIError's driver error
+        cause = type(orig).__name__ if orig is not None else None
+        logger.error(
+            f"SQLAlchemyError at {current_function} method: {type(ex).__name__}"
+            + (f" ({cause})" if cause else "")
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=repr(ex)
         )

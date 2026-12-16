@@ -8,10 +8,10 @@ from the right.
 """
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from unittest.mock import AsyncMock
 from starlette.requests import Request
 
 from app.core.config import settings
@@ -190,8 +190,8 @@ def test_a_burst_is_throttled_whether_or_not_the_caller_spoofs(
     The shortener's storage is mocked out: this exercises the limiter, which
     runs as a route dependency before the handler is ever entered.
     """
-    from app.core.database import get_db
     from app.api import app as fastapi_app
+    from app.core.database import get_db
     from app.schemas.schemas import CreatedShortUrl
 
     async def _no_db():
@@ -225,3 +225,32 @@ def test_a_burst_is_throttled_whether_or_not_the_caller_spoofs(
         assert statuses[1:] == [429, 429, 429], statuses
     finally:
         fastapi_app.dependency_overrides.pop(get_db, None)
+
+
+def test_a_counter_whose_expiry_never_landed_gets_one_when_it_refuses(
+    fake_redis, monkeypatch
+):
+    """INCR and EXPIRE are two calls. One EXPIRE lost (a timeout, a cancelled
+    request) left a counter that never expired, so its caller was refused for
+    good once past the limit. Now the first refusal gives it its expiry."""
+    expire = fake_redis.expire
+    lost = {"once": True}
+
+    async def expire_lost_once(key: str, seconds: int) -> bool:
+        if lost.pop("once", False):
+            raise TimeoutError("socket timeout")
+        return await expire(key, seconds)
+
+    monkeypatch.setattr(fake_redis, "expire", expire_lost_once)
+    key = "rate_limit:test:lost"
+    count = lambda: asyncio.run(rate_limiting._enforce_window(key, 2, 60))  # noqa: E731
+    with pytest.raises(TimeoutError):
+        count()
+    assert fake_redis.expiries == {}  # the counter has no expiry
+
+    count()
+    with pytest.raises(HTTPException) as refused:
+        count()
+    assert refused.value.status_code == 429
+    assert refused.value.headers == {"Retry-After": "60"}
+    assert fake_redis.expiries == {key: 60}  # it expires now, and starts over then

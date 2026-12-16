@@ -1,6 +1,6 @@
-"""The SoundAI trial's HTTP client: one shared keep-alive client, built on first
+"""The AI gateway's HTTP client to SoundAI: one shared keep-alive client, built on first
 use (the shape of `app/core/search_relay.py`). Not closed in the lifespan, so
-removing the trial touches nothing outside this package; the process exiting
+the gateway touches nothing outside its package; the process exiting
 closes its sockets."""
 
 from __future__ import annotations
