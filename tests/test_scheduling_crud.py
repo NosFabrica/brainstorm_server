@@ -14,14 +14,33 @@ from app.repos.scheduling_repo import build_scheduling_users_stmt
 from app.routers.admin.router import verify_admin_access
 
 
-def _policy(id=1, name="Weekly", interval=604800, priority=0, enabled=True,
-            is_default=True, limit=20, window=604800, is_public=False,
-            support_included=False):
+def _policy(
+    id=1,
+    name="Weekly",
+    interval=604800,
+    priority=0,
+    enabled=True,
+    is_default=True,
+    limit=20,
+    window=604800,
+    is_public=False,
+    support_included=False,
+    ai_token_limit=None,
+    ai_token_window_seconds=2592000,
+):
     return SimpleNamespace(
-        id=id, name=name, schedule_interval_seconds=interval, priority=priority,
-        enabled=enabled, is_default=is_default, manual_quota_limit=limit,
-        manual_quota_window_seconds=window, is_public=is_public,
+        id=id,
+        name=name,
+        schedule_interval_seconds=interval,
+        priority=priority,
+        enabled=enabled,
+        is_default=is_default,
+        manual_quota_limit=limit,
+        manual_quota_window_seconds=window,
+        is_public=is_public,
         support_included=support_included,
+        ai_token_limit=ai_token_limit,
+        ai_token_window_seconds=ai_token_window_seconds,
     )
 
 
@@ -40,7 +59,9 @@ def admin_client(client):
 def test_list_scheduling_policies(admin_client, monkeypatch):
     monkeypatch.setattr(
         "app.routers.admin.scheduling.router.list_scheduling_on_db",
-        AsyncMock(return_value=[_policy(id=1, name="Weekly"), _policy(id=2, name="Daily")]),
+        AsyncMock(
+            return_value=[_policy(id=1, name="Weekly"), _policy(id=2, name="Daily")]
+        ),
     )
 
     response = admin_client.get("/admin/scheduling")
@@ -190,10 +211,12 @@ def test_listing_policies_reports_whether_each_includes_support(
 ):
     monkeypatch.setattr(
         "app.routers.admin.scheduling.router.list_scheduling_on_db",
-        AsyncMock(return_value=[
-            _policy(id=1, name="Free"),
-            _policy(id=2, name="Priority", support_included=True),
-        ]),
+        AsyncMock(
+            return_value=[
+                _policy(id=1, name="Free"),
+                _policy(id=2, name="Priority", support_included=True),
+            ]
+        ),
     )
 
     response = admin_client.get("/admin/scheduling")
@@ -241,21 +264,27 @@ def _mock_delete_deps(monkeypatch, policy, user_count):
 
 
 def test_delete_policy_in_use_returns_409(admin_client, monkeypatch):
-    delete = _mock_delete_deps(monkeypatch, _policy(id=2, is_default=False), user_count=3)
+    delete = _mock_delete_deps(
+        monkeypatch, _policy(id=2, is_default=False), user_count=3
+    )
     response = admin_client.delete("/admin/scheduling/2")
     assert response.status_code == 409
     assert delete.await_count == 0
 
 
 def test_delete_default_policy_rejected(admin_client, monkeypatch):
-    delete = _mock_delete_deps(monkeypatch, _policy(id=1, is_default=True), user_count=0)
+    delete = _mock_delete_deps(
+        monkeypatch, _policy(id=1, is_default=True), user_count=0
+    )
     response = admin_client.delete("/admin/scheduling/1")
     assert response.status_code == 409
     assert delete.await_count == 0
 
 
 def test_delete_unused_policy(admin_client, monkeypatch):
-    delete = _mock_delete_deps(monkeypatch, _policy(id=2, is_default=False), user_count=0)
+    delete = _mock_delete_deps(
+        monkeypatch, _policy(id=2, is_default=False), user_count=0
+    )
     response = admin_client.delete("/admin/scheduling/2")
     assert response.status_code == 204
     assert delete.await_count == 1
@@ -361,7 +390,9 @@ def test_bulk_assign_unknown_policy_404(admin_client, monkeypatch):
         "app.routers.admin.scheduling.router.scheduling_exists_on_db",
         AsyncMock(return_value=False),
     )
-    response = admin_client.put("/admin/scheduling/9/users", json={"pubkeys": ["a" * 64]})
+    response = admin_client.put(
+        "/admin/scheduling/9/users", json={"pubkeys": ["a" * 64]}
+    )
     assert response.status_code == 404
 
 
@@ -488,3 +519,150 @@ def test_un_defaulting_a_policy_that_is_not_the_default_is_a_no_op(
 
     assert response.status_code == 200
     update.assert_awaited_once()
+
+
+# --- AI gateway token limits (stories/ai-gateway/1, AC11) --------------------------
+
+
+def _patching(monkeypatch, returned=None):
+    update = AsyncMock(return_value=returned or _policy(id=4))
+    monkeypatch.setattr(
+        "app.routers.admin.scheduling.router.scheduling_exists_on_db",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        "app.routers.admin.scheduling.router.update_scheduling_on_db", update
+    )
+    return update
+
+
+def test_scheduling_item_shows_ai_fields(admin_client, monkeypatch):  # U11
+    monkeypatch.setattr(
+        "app.routers.admin.scheduling.router.list_scheduling_on_db",
+        AsyncMock(
+            return_value=[
+                _policy(id=1, name="Free", ai_token_limit=0),
+                _policy(
+                    id=2,
+                    name="Paid",
+                    ai_token_limit=500000,
+                    ai_token_window_seconds=86400,
+                ),
+                _policy(id=3, name="Staff"),
+            ]
+        ),
+    )
+    rows = admin_client.get("/admin/scheduling").json()
+    assert [(r["ai_token_limit"], r["ai_token_window_seconds"]) for r in rows] == [
+        (0, 2592000),
+        (500000, 86400),
+        (None, 2592000),
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"ai_token_limit": 0}, (0, 2592000)),
+        ({"ai_token_limit": None}, (None, 2592000)),
+        ({}, (None, 2592000)),
+        ({"ai_token_limit": 1000, "ai_token_window_seconds": 3600}, (1000, 3600)),
+    ],
+    ids=["limit 0", "limit null", "left out", "both set"],
+)
+def test_create_takes_ai_fields(admin_client, monkeypatch, fields, expected):  # U11
+    create = AsyncMock(return_value=_policy(id=7))
+    monkeypatch.setattr(
+        "app.routers.admin.scheduling.router.create_scheduling_on_db", create
+    )
+    response = admin_client.post(
+        "/admin/scheduling",
+        json={"name": "AI", "schedule_interval_seconds": 86400, **fields},
+    )
+    assert response.status_code == 201
+    kwargs = create.await_args.kwargs
+    assert (kwargs["ai_token_limit"], kwargs["ai_token_window_seconds"]) == expected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"ai_token_limit": -1},
+        {"ai_token_window_seconds": 0},
+        {"ai_token_window_seconds": -60},
+        {"ai_token_window_seconds": None},
+    ],
+    ids=["negative refused", "window 0 refused", "negative window", "null window"],
+)
+def test_create_refuses_bad_ai_fields(admin_client, monkeypatch, fields):  # U11
+    create = AsyncMock()
+    monkeypatch.setattr(
+        "app.routers.admin.scheduling.router.create_scheduling_on_db", create
+    )
+    response = admin_client.post(
+        "/admin/scheduling",
+        json={"name": "AI", "schedule_interval_seconds": 86400, **fields},
+    )
+    assert response.status_code == 422
+    create.assert_not_awaited()
+
+
+def test_patch_null_uncaps_and_omitted_keeps(admin_client, monkeypatch):  # U11
+    update = _patching(monkeypatch)
+    response = admin_client.patch("/admin/scheduling/4", json={"ai_token_limit": None})
+    assert response.status_code == 200
+    assert update.await_args.kwargs == {"ai_token_limit": None}
+
+    update = _patching(monkeypatch)
+    admin_client.patch("/admin/scheduling/4", json={"name": "Renamed"})
+    assert "ai_token_limit" not in update.await_args.kwargs
+    assert "ai_token_window_seconds" not in update.await_args.kwargs
+
+    update = _patching(monkeypatch)
+    admin_client.patch(
+        "/admin/scheduling/4",
+        json={"ai_token_limit": 250, "ai_token_window_seconds": 604800},
+    )
+    assert update.await_args.kwargs == {
+        "ai_token_limit": 250,
+        "ai_token_window_seconds": 604800,
+    }
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"ai_token_window_seconds": None},
+        {"ai_token_window_seconds": 0},
+        {"ai_token_limit": -5},
+        {"ai_token_limit": 2_147_483_648},
+        {"ai_token_window_seconds": 2_147_483_648},
+    ],
+    ids=[
+        "null window",
+        "window 0",
+        "negative limit",
+        "limit past INTEGER",
+        "window past INTEGER",
+    ],
+)
+def test_patch_null_window_is_a_422(admin_client, monkeypatch, fields):  # U11
+    """The window is NOT NULL: an explicit null must be refused here, not
+    reach the database as a 500."""
+    update = _patching(monkeypatch)
+    response = admin_client.patch("/admin/scheduling/4", json=fields)
+    assert response.status_code == 422
+    update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["ai_token_limit", "ai_token_window_seconds"])
+def test_a_new_policy_past_integer_is_a_422(field):
+    """Both columns are INTEGER: a larger value would pass the schema and be a
+    500 at the write."""
+    from pydantic import ValidationError
+
+    from app.schemas.request_body_schemas import CreateSchedulingBody
+
+    with pytest.raises(ValidationError):
+        CreateSchedulingBody(name="Big", schedule_interval_seconds=60, **{field: 2**31})
+    CreateSchedulingBody(name="Big", schedule_interval_seconds=60, **{field: 2**31 - 1})

@@ -1,7 +1,44 @@
+import re
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_CALLER_NAME = re.compile(r"[a-z0-9-]{1,32}")
+_CALLER_KEY = re.compile(r"[!-~]{32,256}")
+# The ledger's caller for a signed-in reader's own calls (ADR ai-gateway/0002
+# D2): no service may take the name.
+READER_CALLER = "reader"
+
+
+def parse_caller_keys(raw: str) -> list[tuple[str, str]]:
+    """AI_GATEWAY_CALLER_KEYS as (name, key) pairs, or a ValueError naming the
+    variable and the rule, never a key (ADR ai-gateway/0001 D2)."""
+    pairs: list[tuple[str, str]] = []
+    for entry in (part.strip() for part in raw.split(",")):
+        if not entry:
+            continue
+        name, colon, key = entry.partition(":")
+        if not colon or not _CALLER_NAME.fullmatch(name):
+            raise ValueError(
+                "AI_GATEWAY_CALLER_KEYS entries are name:key, the name 1-32 of a-z0-9-"
+            )
+        if name == READER_CALLER:
+            raise ValueError(
+                "AI_GATEWAY_CALLER_KEYS must not name a caller 'reader': "
+                "it is the signed-in readers' own"
+            )
+        if not _CALLER_KEY.fullmatch(key) or ":" in key:
+            raise ValueError(
+                "AI_GATEWAY_CALLER_KEYS keys are 32-256 printable ASCII characters "
+                "with no comma, colon or space"
+            )
+        pairs.append((name, key))
+    if not pairs:
+        raise ValueError("AI_GATEWAY_ENABLED needs AI_GATEWAY_CALLER_KEYS")
+    if len({key for _, key in pairs}) != len(pairs):
+        raise ValueError("AI_GATEWAY_CALLER_KEYS must not hold a key twice")
+    return pairs
 
 
 class Settings(BaseSettings):
@@ -267,34 +304,78 @@ class Settings(BaseSettings):
     # (scheme://host[:port]); "*" allows any well-formed origin (the escape
     # hatch). A request with no Origin is always allowed.
     mcp_allowed_origins: str = Field(default="")
-    # --- SoundAI trial (stories/soundai-trial/1) ------------------------------
-    # A staging-only, admin-only pass-through to GetSoundAI's OpenAI-compatible
-    # model server, to benchmark it. Off by default; never on in production.
-    # Remove these with app/routers/soundai_trial/ when the trial ends.
-    soundai_trial_enabled: bool = Field(default=False)
-    # The server's /v1 root; https only.
+    # --- AI gateway (ADR ai-gateway/0001) -------------------------------------
+    # The metered gateway to GetSoundAI's OpenAI-compatible model server:
+    # /ai/v1/models, /ai/v1/chat/completions, /user/aiUsage and
+    # /admin/aiUsage/{pubkey}. Each call is charged to the reader its `user`
+    # names and limited by their Policy's ai_token_limit. Off by default.
+    ai_gateway_enabled: bool = Field(default=False)
+    # SoundAI's /v1 root; https only.
     soundai_base_url: str = Field(
         default="https://brainstorm-nostr-observer.getsoundai.ai/v1"
     )
-    # The observer key GetSoundAI issued for this deployment. A secret; required
-    # when SOUNDAI_TRIAL_ENABLED.
+    # The key GetSoundAI issued for this deployment. A secret; required when
+    # AI_GATEWAY_ENABLED. Never forwarded to a caller, never logged.
     soundai_observer_key: str = Field(default="", repr=False)
     # Model names a call may ask for, comma-separated.
-    soundai_trial_models: str = Field(default="brainstorm-observer")
+    ai_gateway_models: str = Field(default="brainstorm-observer")
+    # Who may call the gateway: comma-separated `name:key` entries (the Observer
+    # service as `observer:<key>`, a benchmark as `bench:<key>`). The name goes
+    # in the ledger; one name may hold two keys while one is rotated out. A
+    # secret; required when AI_GATEWAY_ENABLED.
+    ai_gateway_caller_keys: str = Field(default="", repr=False)
+    # Chat calls at once in this process; past it a call is told to come back.
+    # A SoundAI staging key takes one at a time.
+    ai_gateway_max_concurrent_calls: int = Field(default=1, gt=0)
+    # After a service's call for a reader is admitted under the limit, that
+    # same service's calls for the reader are admitted for this long too, past
+    # the limit, so a print is never stopped between its calls. Never for a
+    # reader's own calls (ADR ai-gateway/0002 D9). 0 turns grace off.
+    ai_quota_grace_seconds: int = Field(default=600, ge=0)
+    # --- AI gateway for signed-in readers (ADR ai-gateway/0002) ---------------
+    # /user/ai/v1/models and /user/ai/v1/chat/completions: a reader's own app
+    # calls SoundAI with their session, charged to them. Needs
+    # AI_GATEWAY_ENABLED. Off by default: until each Policy has an
+    # ai_token_limit, every Policy is uncapped.
+    ai_gateway_readers_enabled: bool = Field(default=False)
+    # Of the process's slots, the most readers' calls may hold together, so
+    # some can be kept for the Observer. At most AI_GATEWAY_MAX_CONCURRENT_CALLS.
+    ai_gateway_max_reader_calls: int = Field(default=1, gt=0)
+    # Calls one reader may have running at once in this process.
+    ai_gateway_max_calls_per_reader: int = Field(default=1, gt=0)
+    # Chat calls one reader may make a minute, across replicas (Redis).
+    ai_gateway_reader_calls_per_minute: int = Field(default=30, gt=0)
 
     @model_validator(mode="after")
-    def _soundai_trial_needs_a_key_and_https(self) -> "Settings":
-        # Checked only when on, so a deployment without the trial needs neither.
-        if not self.soundai_trial_enabled:
+    def _ai_gateway_needs_keys_and_https(self) -> "Settings":
+        if self.ai_gateway_readers_enabled and not self.ai_gateway_enabled:
+            raise ValueError("AI_GATEWAY_READERS_ENABLED needs AI_GATEWAY_ENABLED")
+        if (
+            self.ai_gateway_readers_enabled
+            and self.ai_gateway_max_reader_calls > self.ai_gateway_max_concurrent_calls
+        ):
+            raise ValueError(
+                "AI_GATEWAY_MAX_READER_CALLS must be at most "
+                "AI_GATEWAY_MAX_CONCURRENT_CALLS"
+            )
+        # Checked only when on, so a deployment without the gateway needs none.
+        if not self.ai_gateway_enabled:
             return self
         if not self.soundai_observer_key.strip():
-            raise ValueError("SOUNDAI_TRIAL_ENABLED needs SOUNDAI_OBSERVER_KEY")
+            raise ValueError("AI_GATEWAY_ENABLED needs SOUNDAI_OBSERVER_KEY")
         if not self.soundai_observer_key.isascii():
             # It goes in a header: a request that can't be built is a 500.
             raise ValueError("SOUNDAI_OBSERVER_KEY must be ASCII")
         base = urlsplit(self.soundai_base_url)
         if base.scheme != "https" or not base.hostname:
             raise ValueError("SOUNDAI_BASE_URL must be an https:// URL with a host")
+        parse_caller_keys(self.ai_gateway_caller_keys)
+        models = [m.strip() for m in self.ai_gateway_models.split(",") if m.strip()]
+        if not models or any(len(m) > 100 for m in models):
+            # The ledger's `model` column holds 100 characters.
+            raise ValueError(
+                "AI_GATEWAY_MODELS needs 1+ model names of at most 100 characters"
+            )
         return self
 
     @model_validator(mode="after")

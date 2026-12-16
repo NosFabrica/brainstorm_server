@@ -25,6 +25,9 @@ from app.utils.shorturl_entities import (
     normalize_entity_key,
 )
 
+# The largest value a PostgreSQL INTEGER column holds.
+INT32_MAX = 2_147_483_647
+
 
 class CreateBrainstormRequestBody(BaseModel):
     algorithm: str
@@ -166,6 +169,11 @@ class CreateSchedulingBody(BaseModel):
     support_included: bool = False
     manual_quota_limit: int = Field(default=20, ge=1)
     manual_quota_window_seconds: int = Field(default=604800, gt=0)
+    # The AI gateway's allowance (ADR ai-gateway/0001 D4): tokens per rolling
+    # window; null is uncapped, 0 is no AI. Both columns are INTEGER: past
+    # INT32_MAX is a 422 here, not a 500 at the write.
+    ai_token_limit: int | None = Field(default=None, ge=0, le=INT32_MAX)
+    ai_token_window_seconds: int = Field(default=2592000, gt=0, le=INT32_MAX)
 
 
 class BulkAssignSchedulingBody(BaseModel):
@@ -184,6 +192,18 @@ class UpdateSchedulingBody(BaseModel):
     support_included: bool | None = None
     manual_quota_limit: int | None = Field(default=None, ge=1)
     manual_quota_window_seconds: int | None = Field(default=None, gt=0)
+    # An explicit null uncaps the Policy; left out, the limit is kept.
+    ai_token_limit: int | None = Field(default=None, ge=0, le=INT32_MAX)
+    ai_token_window_seconds: int | None = Field(default=None, gt=0, le=INT32_MAX)
+
+    @model_validator(mode="after")
+    def _window_is_never_null(self) -> "UpdateSchedulingBody":
+        # Its column is NOT NULL: an explicit null would be a 500 at the write.
+        if "ai_token_window_seconds" in self.model_fields_set and (
+            self.ai_token_window_seconds is None
+        ):
+            raise ValueError("ai_token_window_seconds can't be null")
+        return self
 
 
 _DIAGNOSTICS_MAX_KEYS = 50

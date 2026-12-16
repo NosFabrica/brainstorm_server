@@ -9,6 +9,7 @@ from app.routers.admin.billing.dev import router as billing_dev_router
 from app.routers.admin.billing.router import router as billing_admin_router
 from app.routers.admin.billing.router import verify_billing_access
 from app.routers.admin.router import router as admin_router
+from app.routers.ai_gateway import include_ai_gateway_routers
 from app.routers.auth_challenge.router import router as auth_challenge_router
 from app.routers.billing.router import router as billing_public_router
 from app.routers.compromised.router import router as compromised_router
@@ -24,7 +25,6 @@ from app.routers.passkey_vault.router import (
 from app.routers.passkey_vault.router import router as passkey_vault_router
 from app.routers.setup.router import router as setup_router
 from app.routers.shorturl.router import router as shorturl_router
-from app.routers.soundai_trial import include_soundai_trial_router
 from app.routers.support.router import router as support_router
 from app.routers.user.router import public_router as public_user_router
 from app.routers.user.router import router as user_router
@@ -84,10 +84,13 @@ def include_billing_routers(target: APIRouter) -> None:
 
 include_billing_routers(router)
 
-# The SoundAI trial (stories/soundai-trial/1): an admin-only pass-through to
-# GetSoundAI's model server, mounted only where SOUNDAI_TRIAL_ENABLED (staging).
-# Before admin_router, like /admin/billing.
-include_soundai_trial_router(router)
+# The AI gateway (ADR ai-gateway/0001): /ai/v1 (the metered way to SoundAI),
+# /user/aiUsage and /admin/aiUsage, only where AI_GATEWAY_ENABLED, and
+# /user/ai/v1 (a signed-in reader's own calls, ADR ai-gateway/0002) where
+# AI_GATEWAY_READERS_ENABLED too. Before admin_router, like /admin/billing, and
+# before public_user_router, whose /{pubkey} would otherwise answer
+# /user/aiUsage.
+include_ai_gateway_routers(router)
 
 # Always mounted: an instance with no billing answers an empty plans list, which
 # is how the UI knows to hide the pricing surface.

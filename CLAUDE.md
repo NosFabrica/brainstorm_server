@@ -21,6 +21,7 @@ The map of the estate's repos and deployments is
 | **Neo4j** | Graph DB. Stores follow/mute/report and kind-10040 designation (`DESIGNATES`) relationships per `NostrUser` pubkey. |
 | **Redis** | Message queue (between strfry plugin → kind-event consumer, and between graperank workers → score uploader) and rate-limit counters (including the shortener's — its *records* live in PostgreSQL, see [`app/routers/shorturl/`](app/routers/shorturl/CLAUDE.md)). |
 | **Search relay** | The shared vespa-relay (`SEARCH_RELAY_URL`). Mirrors the 30382s we publish and answers `POST /search/pubkeys` (public, no capability document); our ORE-05 proxies to it, and ORE-04 `merchants` reads kind-30402 listings from it over NIP-FE. See `app/core/search_relay.py`. |
+| **GetSoundAI** | The AI model server (OpenAI-compatible), reached only through the metered gateway, off unless `AI_GATEWAY_ENABLED`: services call `/ai/v1` with a caller key, each call charged to the reader its body names; signed-in readers call `/user/ai/v1` with their session (also needs `AI_GATEWAY_READERS_ENABLED`), charged to themselves. Both count against the reader's Policy's token limit. See [`app/routers/ai_gateway/`](app/routers/ai_gateway/CLAUDE.md). |
 | **strfry / neofry** | Local Nostr relays. The server publishes signed TA (Trusted Assertions) events to them and consumes incoming events. |
 | **Nostr SDK** | `nostr_sdk` Python bindings, used for parsing pubkeys (npub ↔ hex), event signing, and relay clients. |
 
