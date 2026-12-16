@@ -197,6 +197,9 @@ class SchedulingItem(BaseModel):
     support_included: bool
     manual_quota_limit: int
     manual_quota_window_seconds: int
+    # The AI gateway's allowance (ADR ai-gateway/0001 D4): null is uncapped.
+    ai_token_limit: int | None
+    ai_token_window_seconds: int
 
     model_config = {"from_attributes": True}
 
@@ -1036,3 +1039,42 @@ class CompromisedStatus(BaseModel):
 
 class CompromisedStatusesData(BaseModel):
     results: list[CompromisedStatus]
+
+
+class AiUsageSummary(BaseModel):
+    """A reader's SoundAI usage in their Policy's rolling window (ADR
+    ai-gateway/0001 D7). `resets_at` is set only when they are at or over
+    `limit_tokens`, and stays null for a limit of 0, which never resets."""
+
+    used_tokens: int
+    limit_tokens: int | None
+    window_seconds: int
+    # An instant (`Z`), as the browser reads it.
+    resets_at: Instant
+    # The Policy's name. Not `tier`: that is a GrapeRank band elsewhere.
+    policy: str | None
+
+
+class AiUsageCallItem(BaseModel):
+    """One gateway call, as the admin sees it. Never a message's text."""
+
+    id: int
+    caller: str
+    model: str
+    admission: str
+    status: str
+    reserved_tokens: int
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    charged_tokens: int | None
+    estimated: bool
+    upstream_status: int | None
+    started_at: Instant
+    ended_at: Instant
+
+    model_config = {"from_attributes": True}
+
+
+class AdminAiUsageView(AiUsageSummary):
+    pubkey: str
+    calls: Page[AiUsageCallItem]

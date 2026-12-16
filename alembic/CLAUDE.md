@@ -115,6 +115,8 @@ file. Briefly:
 | `e5b7a9c1d3f2_drop_observerwhitelist.py` | drops `observerwhitelist`: the whitelist is read from Scorecards. Downgrade recreates it empty |
 | `d2c4f6a8b1e3_mcp_retired_token_times_and_client_age_index.py` | `mcp_grant.retired_refresh_times` (timestamp[]; existing retired tokens dated at `refresh_rotated_at`) and `ix_mcp_client_created_at` — retired tokens age out, the registration cap's range scan (ADR public-mcp/0001 D15, D18; the audit) |
 | `a3e7c1f9d2b4_add_login_client.py` | `login_client` (one row per pubkey and client, `client` generated from `coalesce(client_tag, origin_host)`, unique `NULLS NOT DISTINCT`) and `brainstorm_nsec.signup_client` |
+| `68c5bddada4c_add_ai_usage_and_policy_ai_limits.py` | `ai_usage` (the AI gateway's ledger, `ix_ai_usage_pubkey_started_at`) and `scheduling.ai_token_limit` (null) / `ai_token_window_seconds` (default 2592000), existing Policies uncapped (ADR ai-gateway/0001 D4, D5) |
+| `3ece6bb95c1a_merge_ai_usage_and_login_client_heads.py` | No schema change: joins the two heads written on `e5b7a9c1d3f2` (`68c5bddada4c` on main, `a3e7c1f9d2b4` on staging) |
 
 **Orphaned columns (intentional):** `brainstorm_request.force_full_vespa` and
 `brainstorm_nsec.is_observer_search_available` stay in the database but are no longer mapped or used

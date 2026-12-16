@@ -236,6 +236,12 @@ A user's support ticket. `status` / `category` / `last_message_author` are open 
 
 A ticket's thread and its lifecycle log; both append-only (no `TimestampMixin`), `ON DELETE CASCADE` from the ticket, ordered by `id` via `(ticket_id, id)` indexes. `author` / `actor` are the coarse `"user"` / `"support"` the wire uses; `actor_pubkey` is which human, internal only. The event column is `actor`, not `by` — reserved in PostgreSQL. `SupportEventType` names the known `type`s; open set, no CHECK. `support_message.body` is user-written.
 
+### `AiUsage` — `ai_usage`
+
+The AI gateway's ledger ([ADR ai-gateway/0001](../../engineering-team/decisions/ai-gateway/0001-a-metered-soundai-gateway.md)): one row per chat call, inserted `in_flight` with its reservation before SoundAI is called and settled once the call ends. `admission` (`AiAdmission`: `uncapped`, `under_limit`, `grace`) and `status` (`AiUsageStatus`: `in_flight`, `answered`, `cut_short`, `dropped`, `left`, `failed`, `refused_upstream`, `unreachable`) are `String`, no CHECK. A row counts toward `used` for `reserved_tokens` while in flight and `charged_tokens` after; `estimated` says the charge is ⌈bytes/4⌉ rather than SoundAI's `usage`. No message text, no key. `ix_ai_usage_pubkey_started_at` serves the window sums and the admin's newest-first page. Naive `DateTime`, like `scheduling`.
+
+Its limits are two `scheduling` columns: `ai_token_limit` (int, nullable: null uncapped, 0 no AI) and `ai_token_window_seconds` (int, not null, server default 2592000: a rolling 30 days).
+
 ## Adding a new table
 
 1. New `class Foo(TimestampMixin, Base): __tablename__ = "foo"` in `__init__.py`.

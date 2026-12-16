@@ -11,6 +11,7 @@ from app.schemas.graperank_schemas import (
 from app.schemas.schemas import (
     AdminLoginClient,
     AdminStats,
+    AiUsageSummary,
     AssistantAgentKeys,
     AssistantDictionaryResult,
     AssistantDutyMenuOffer,
@@ -389,3 +390,7 @@ class GetCompromisedStatusResponse(SuccessfulResponseDataSchema):
 
 class GetCompromisedStatusesResponse(SuccessfulResponseDataSchema):
     data: CompromisedStatusesData
+
+
+class GetAiUsageResponse(SuccessfulResponseDataSchema):
+    data: AiUsageSummary
