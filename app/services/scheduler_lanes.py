@@ -37,6 +37,7 @@ async def enqueue_calc_request(
     trigger_source: str,
     designated_pubkeys: list[str] | None = None,
     worker_graph: str | None = None,
+    full_scores: bool = False,
 ) -> None:
     """Resolve the lane for this request and rpush it.
 
@@ -45,13 +46,15 @@ async def enqueue_calc_request(
     So do `compromised_pubkeys`, read here so a run queued after an account is
     marked holds it at Influence 0: nothing it follows, mutes, reports or
     designates counts (`services/compromised_service.py`).
+    `full_scores` asks for every stored score, not only the changed ones
+    (`write_neo4j_results.full_scores_wanted`).
     """
     scheduling = None
     if trigger_source == TriggerSource.SCHEDULED.value:
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
     lane = resolve_scheduler_lane(trigger_source, scheduling)
     compromised = sorted(await select_compromised_pubkeys_on_db(db))
-    if designated_pubkeys or compromised or worker_graph:
+    if designated_pubkeys or compromised or worker_graph or full_scores:
         payload = instance.model_dump(mode="json")
         if designated_pubkeys:
             payload["designated_pubkeys"] = designated_pubkeys
@@ -59,6 +62,8 @@ async def enqueue_calc_request(
             payload["compromised_pubkeys"] = compromised
         if worker_graph:
             payload["worker_graph"] = worker_graph
+        if full_scores:
+            payload["full_scores"] = True
         message = json.dumps(payload)
     else:
         message = instance.model_dump_json()

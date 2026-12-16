@@ -56,7 +56,7 @@ def test_the_refresh_is_off_at_zero(monkeypatch):
     asked.assert_not_awaited()
 
 
-def _enqueue(monkeypatch, trigger_source, worker_graph=None, redis=None):
+def _enqueue(monkeypatch, trigger_source, worker_graph=None, redis=None, full_scores=False):
     monkeypatch.setattr(settings, "scheduler_enabled", False)
     monkeypatch.setattr(
         "app.services.scheduler_lanes.select_compromised_pubkeys_on_db",
@@ -74,7 +74,7 @@ def _enqueue(monkeypatch, trigger_source, worker_graph=None, redis=None):
     )
     asyncio.run(
         enqueue_calc_request(
-            AsyncMock(), instance, OBSERVER, trigger_source, None, worker_graph
+            AsyncMock(), instance, OBSERVER, trigger_source, None, worker_graph, full_scores
         )
     )
     return redis
@@ -90,6 +90,12 @@ def test_worker_graph_rides_on_the_message_only_when_named(monkeypatch):
     assert json.loads(named.pushed[0])["worker_graph"] == "snapshot"
     plain = _enqueue(monkeypatch, "admin")
     assert "worker_graph" not in json.loads(plain.pushed[0])
+
+
+def test_full_scores_rides_on_the_message_only_when_wanted(monkeypatch):
+    wanted = _enqueue(monkeypatch, "admin", full_scores=True)
+    assert json.loads(wanted.pushed[0])["full_scores"] is True
+    assert "full_scores" not in json.loads(_enqueue(monkeypatch, "admin").pushed[0])
 
 
 @pytest.fixture

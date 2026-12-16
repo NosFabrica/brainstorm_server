@@ -40,7 +40,13 @@ def _message() -> dict:
     }
     return {
         "private_id": 1,
-        "result": {"success": True, "scorecards": {"a" * 64: card}},
+        "result": {
+            "success": True,
+            "observer": "o" * 64,
+            "fullScores": True,
+            "scorecards": {"a" * 64: card},
+            "neo4jClearPubkeys": [],
+        },
     }
 
 
@@ -51,3 +57,26 @@ def test_a_run_is_written_to_the_scorecard_database(stores):
     assert observer == "o" * 64
     assert [c["observee"] for c in cards] == ["a" * 64]
     assert reached == {"a" * 64}
+
+
+def test_a_run_with_no_changed_scores_still_clears(stores):
+    message = _message()
+    message["result"].update(
+        scorecards={}, fullScores=False, neo4jClearPubkeys=["b" * 64]
+    )
+    asyncio.run(writer_module.process_neo4j_write_message(message))
+    _, cards, clear_set, reached = stores.postgres.await_args.args
+    assert (cards, clear_set) == ([], ["b" * 64])
+    # Forced, but the worker sent only the changes: clearing would delete the rest.
+    assert reached is None
+
+
+def test_a_compromised_account_is_never_written_and_always_cleared(stores, monkeypatch):
+    monkeypatch.setattr(
+        writer_module,
+        "select_compromised_pubkeys_on_db",
+        AsyncMock(return_value={"a" * 64}),
+    )
+    asyncio.run(writer_module.process_neo4j_write_message(_message()))
+    _, cards, clear_set, reached = stores.postgres.await_args.args
+    assert (cards, clear_set, reached) == ([], ["a" * 64], set())

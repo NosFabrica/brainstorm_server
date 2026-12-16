@@ -139,12 +139,8 @@ class Settings(BaseSettings):
     # Publish mode. False (default) = only changed scores; True = re-assert
     # every above-cutoff kind-30382 each run. Re-assertion only, not deletes.
     relay_full_sync: bool = Field(default=False)
-    # Also delete EVERY below-cutoff Observee, not just those that fell off the
-    # baseline. Backwards-compat only — drains the legacy pre-cutoff backlog,
-    # then off.
-    relay_sweep_below_cutoff: bool = Field(default=False)
     # Scorecard write mode (named when scores were Neo4j properties). True (default) =
-    # every scorecard each run; False = only the worker's `neo4jWritePubkeys`.
+    # every scorecard each run; False = only the ones that changed.
     neo4j_full_write: bool = Field(default=True)
     # Clear an observer's out-of-reach Scorecards on its first run after this many
     # days since the last clear; forced runs always clear. <= 0 = forced only.

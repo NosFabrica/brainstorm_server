@@ -70,31 +70,14 @@ def test_local_diff_catches_a_drop_the_algo_failed_to_report():
     assert plan.deletes == ["c"]
 
 
-def test_sweep_on_10k_publishes_all_above_cutoff_and_sweeps_all_below():
-    scores = {f"hi{i}": 0.50 for i in range(6000)}
-    scores.update({f"lo{i}": 0.01 for i in range(4000)})
-    run = _result(scores, changed=[])
-
-    plan = plan_publish(
-        run,
-        previously_published=[],
-        cutoff=CUTOFF,
-        sweep_below_cutoff=True,
-    )
-
-    assert len(plan.currently_published) == 6000
-    assert len(plan.deletes) == 4000  # every below-cutoff Observee swept
-
-
 def test_full_sync_does_not_drive_deletes():
-    # Regression: full-sync used to imply the below-cutoff sweep, so every full
-    # run emitted kind-5 tombstones for coordinates it had never published.
-    # full_sync now only decides re-assertion; the delete set is unaffected.
+    # full_sync only decides re-assertion; nothing below the cutoff that was
+    # never published gets a tombstone.
     scores = {f"hi{i}": 0.50 for i in range(6000)}
     scores.update({f"lo{i}": 0.01 for i in range(4000)})
     run = _result(scores, changed=[])  # a steady-state run: nothing changed
 
-    plan = plan_publish(run, [], CUTOFF)  # sweep off (the default)
+    plan = plan_publish(run, [], CUTOFF)
 
     assert plan.deletes == []  # nothing was published, so nothing fell off
     # ...while full-sync still re-signs every above-cutoff TA.
@@ -102,26 +85,9 @@ def test_full_sync_does_not_drive_deletes():
     assert prepare_ta_inputs(run, CUTOFF, full_sync=False) == []  # nothing to sign
 
 
-def test_sweep_is_additive_to_the_fell_off_diff():
-    run = _result({"a": 0.90, "lo": 0.01}, changed=[])
-
-    swept = plan_publish(run, ["a", "x"], CUTOFF, sweep_below_cutoff=True)
-    plain = plan_publish(run, ["a", "x"], CUTOFF)
-
-    # "x" fell off the published baseline either way; the sweep adds "lo", which
-    # was never published (so its delete is a relay no-op that costs a tombstone).
-    assert plain.deletes == ["x"]
-    assert swept.deletes == ["lo", "x"]
-
-
-def test_only_the_sweep_reaps_an_orphan():
-    # "orph" is below cutoff and was never in the published baseline, so no
-    # `fell_off` diff can ever see it. Off (the default) it survives; the drain
-    # reaps it on the runs the scheduler already does — no extra work enqueued.
-    run = _result({"a": 0.90, "orph": 0.01}, changed=[])
-
-    off = plan_publish(run, ["a"], CUTOFF)
-    assert off.deletes == []
-
-    draining = plan_publish(run, ["a"], CUTOFF, sweep_below_cutoff=True)
-    assert draining.deletes == ["orph"]
+def test_a_dropped_user_missing_from_the_message_is_still_deleted():
+    # The worker sends only cards near the cutoff and up, so a user that fell far
+    # below it is simply absent.
+    plan = plan_publish(_result({"a": 0.90}), ["a", "gone"], CUTOFF)
+    assert plan.deletes == ["gone"]
+    assert plan.currently_published == ["a"]

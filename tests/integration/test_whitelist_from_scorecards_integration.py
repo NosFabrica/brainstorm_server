@@ -111,6 +111,9 @@ def test_the_list_follows_the_snapshot_rule(writer, threshold):
                 "private_id": 1,
                 "result": {
                     "success": True,
+                    "observer": observer,
+                    "fullScores": True,
+                    "neo4jClearPubkeys": [],
                     "scorecards": _scorecards(observer, observees),
                 },
             }
@@ -146,6 +149,9 @@ def test_no_scorecards_is_no_whitelist_and_a_write_stamps_it(writer, monkeypatch
                 "private_id": 1,
                 "result": {
                     "success": True,
+                    "observer": observer,
+                    "fullScores": True,
+                    "neo4jClearPubkeys": [],
                     "scorecards": _scorecards(observer, observees),
                 },
             }

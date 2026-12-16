@@ -2,6 +2,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.db_models import BrainstormRequest, BrainstormRequestStatus, TriggerSource
+from app.message_queue_tasks.write_neo4j_results import full_scores_wanted
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -169,13 +170,20 @@ async def create_brainstorm_request(
         )
 
     await update_last_time_triggered_graperank_on_db(db, parameters)
+    full_scores = await full_scores_wanted(db, parameters, force_full_neo4j)
     # Before the enqueue: an idle worker can finish and post results before the
     # caller's own commit, and the row must exist by then.
     await db.commit()
 
     try:
         await enqueue_calc_request(
-            db, instance, parameters, trigger_source, designated_pubkeys, worker_graph
+            db,
+            instance,
+            parameters,
+            trigger_source,
+            designated_pubkeys,
+            worker_graph,
+            full_scores,
         )
     except Exception:
         # The row is committed: fail it, or it waits jobless for the stale sweep.

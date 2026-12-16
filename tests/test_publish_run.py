@@ -34,6 +34,9 @@ def _message(changed: list[str]) -> dict:
     return {
         "private_id": 7,
         "result": {
+            "observer": OBSERVER,
+            "success": True,
+            "publishCutoff": 0.02,
             "scorecards": {"hi": card("hi", 0.9), "lo": card("lo", 0.01)},
             "duration_seconds": 1.0,
             "changedScorePubkeys": changed,
@@ -259,3 +262,13 @@ def test_a_compromised_account_the_observer_never_published_gets_nothing(run):
 
     assert _ranks(run.relay.sent) == {"hi": "90"}
     assert _persisted(run.repo) == ["hi"]
+
+
+def test_a_worker_cutoff_above_the_servers_fails_the_run(run):
+    message = _message(changed=["hi"])
+    message["result"]["publishCutoff"] = 0.5
+    asyncio.run(upload.process_nostr_upload_message(message))
+
+    # Cards between the two cutoffs are missing: they would read as dropped.
+    assert _final_status(run.repo) == BrainstormRequestStatus.FAILURE
+    assert run.relay.sent == []

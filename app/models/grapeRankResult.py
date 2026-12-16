@@ -20,15 +20,21 @@ class ScoreCard(TypedDict, total=False):
 
 
 class GrapeRankResult(TypedDict, total=False):
-    scorecards: dict[str, ScoreCard] | None
+    """One queue's message: `observer` and `success` on all of them, the rest per
+    queue. A failed run sends only the results queue one, without an observer."""
+
+    observer: str
+    success: bool
+    # results queue
+    countValues: dict[str, dict[str, int]]
     rounds: int | None
     duration_seconds: float
-    success: bool
+    error: dict[str, Any] | None
+    # publish queue: cards at or near the cutoff and up; scores queue: cards to store
+    scorecards: dict[str, ScoreCard] | None
+    publishCutoff: float
     changedScorePubkeys: list[str]
-    # Scorecards whose persisted Neo4j fields changed; None/absent = write all.
-    neo4jWritePubkeys: list[str] | None
+    # True = every score above the worker's persist floor, not only the changed ones.
+    fullScores: bool
     # Stored scores now at or below the persist floor: cleared, never written.
     neo4jClearPubkeys: list[str]
-    # The worker's persist floor; absent = an older worker, full writes store everything.
-    neo4jPersistFloor: float | None
-    error: dict[str, Any] | None

@@ -16,10 +16,9 @@ result consumers stop first (see below).
 ## Result queues (`result_queue.py`)
 
 `results_message_queue`, `nostr_results_message_queue` and `write_neo4j_message_queue` carry an
-envelope `{private_id, result_key}`; the worker stores the result once at `result_key` and names
-the queues still needing it in `<result_key>:pending`. Each consumer `BLMOVE`s into
-`<queue>:processing`, acks after the handler, then removes its name — the last one deletes the
-payload (7d TTL only catches leaks). On start, `:processing` is requeued at the head, so a
+envelope `{private_id, result_key}`; the worker stores each queue's part of the run under its own
+`result_key`. Each consumer `BLMOVE`s into `<queue>:processing`, acks after the handler, then
+deletes its payload (7d TTL only catches leaks). On start, `:processing` is requeued at the head, so a
 consumer killed mid-handler retries; after `MAX_ATTEMPTS` the stage is marked `FAILURE`, as is a
 missing payload. Handler exceptions are not retried. Inline `result` messages (failure results)
 still work. **Assumes one consumer per queue** — recovery would steal a live replica's message.
@@ -55,7 +54,9 @@ events; events wait in the queue. Nothing in the server sets or clears it. Used 
 graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DEL ingest:hold` to resume
 (consumers recheck each second). A Redis restart in the window loses it unless persisted.
 
-**The worker's result names users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites it into the pubkey form in `result_queue.handle_one`, with one batched lookup, so every consumer still sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A pubkey-named result (failure results) passes through untouched.
+**Each queue is sent only what its consumer acts on** (the worker's `ResultMessages`; shapes in `app/models/grapeRankResult.py`): the results queue gets the tier counts, the publish queue the cards at or near the cutoff and up, the scores queue the cards to store. A card missing from a message says nothing about the user's score. Server and worker must be deployed together when a shape changes: there is no version on the message.
+
+**The messages name users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites a message into the pubkey form in `result_queue.handle_one`, with one batched lookup, so a consumer sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A message naming no users (tier counts, failure results) passes through untouched.
 
 **Redis holds no copy of the graph.** The worker reads follows, mutes, reports, designations and zap signers from Neo4j (its graph snapshot), and every count the API serves comes from Neo4j too.
 
@@ -63,7 +64,7 @@ graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DE
 
 The longest module here. The main entry point is `process_nostr_upload_message(message)`. Big picture:
 
-1. Read the inbound `GrapeRankResult` (a plain dict, see `app/models/CLAUDE.md`). Bail if no scorecards.
+1. Read the inbound `GrapeRankResult` (a plain dict, see `app/models/CLAUDE.md`). Bail if it carries no scorecards (the Observer's own card is always sent, so acting on none would delete every TA). Refuse a worker `publishCutoff` above our own: the cards in between are missing and would read as dropped.
 2. Resolve the observer's nsec via `get_or_create_brainstorm_observer_nsec_by_pubkey_on_db`.
 3. Plan the run: TA inputs (above-cutoff scorecards) + the relay delete set for dropped pubkeys.
 4. Sign and publish as one stream (`sign_publish_events` → `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
@@ -74,7 +75,6 @@ The longest module here. The main entry point is `process_nostr_upload_message(m
 - `relay_full_sync` (default `False` = delta) or the request row's `force_full_relay`: `False` publishes only _changed_ scores (`changedScorePubkeys`), `True` re-asserts every above-cutoff scorecard. Drift is repaired by the `full_sync_every_n_runs` backstop + admin `resync`, not by leaving it `True`. **Re-assertion only — never deletes.**
 - The delete set is computed by `plan_publish` from a local diff (no relay read): `fell_off = previously_published − currently_above_cutoff`.
 - **Compromised accounts** (`compromised_pubkey`, read once per run) are asserted at rank 0 by `pin_compromised`, after the plan, whenever the run would otherwise assert or delete them: a computed TA goes out at rank 0, and so does a delete (clients keep the zero, not an absence). The baseline is the plan's own, so an account the worker holds at 0 is zeroed the run it falls below cutoff and then left alone; nothing is re-signed every run. Marking it zeroed every Observer's existing TA. A run that was publishing when an account was marked re-reads the set once its publish is acked (`zero_newly_compromised`) and sends rank 0 for any account it just asserted at a real rank, dated a second later; the run fails if the relay doesn't take them. After an admin unmarks one, the zero stays until the Observer re-asserts it (a changed score or a full sync). See `services/compromised_service.py`.
-- The **sweep** (`relay_sweep_below_cutoff`, default off) adds every below-cutoff Observee to the delete set, reaping orphans the diff can't see. Backwards-compat drain: on to clear the legacy backlog, then off — it's mostly no-op deletes that each cost a tombstone. Not implied by full-sync, the backstop, or `resync`.
 
 ### Relay publishing (`relay_publisher.py`)
 
@@ -91,35 +91,34 @@ retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 ## write_neo4j_results.py
 
 Writes a run's scores to the Scorecard database (`repos/scorecard_repo.py`), and
-nowhere else; the names (`neo4j_full_write`, `neo4jWritePubkeys`, …) are from when
+nowhere else; the names (`neo4j_full_write`, `neo4jClearPubkeys`, …) are from when
 they were Neo4j properties.
 
-Delta by default when `neo4j_full_write=False`: only the worker's
-`neo4jWritePubkeys` are written. The worker diffs against what is stored, so a
+Delta by default when `neo4j_full_write=False`: the worker sends only the scores
+that changed, and the clear set. It diffs against what is stored, so a
 lost write reappears as changed next run. The worker's influence dead zone
 (`INFLUENCE_DEAD_ZONE`, 0.0005) holds a value that moved less than that, so the
 stored `influence` lags the computed one by under 0.0005; every larger move is
-written. A full write (setting, the
-row's `force_full_neo4j`, or a worker sending no write set) writes every
-scorecard. Deleting the observer's rows for users it no longer reaches
-runs on forced runs (`force_full_neo4j`: resync
-`target=neo4j|both`) and otherwise by time: the first run after
+written. It sends every score above its persist floor (`fullScores`) when the job
+asked for it (`full_scores`). That is decided when the run is queued
+(`full_scores_wanted`): the setting, a forced run (`force_full_neo4j`: resync
+`target=neo4j|both`), or a clear that is due by time, the first run after
 `neo4j_cleanup_interval_days` since `brainstorm_nsec.last_neo4j_cleanup_at`.
 By time, not run count, because cadences range from hours to months.
 
-Compromised accounts (`compromised_pubkey`) are never written, and one the run scored
-is added to its clear set (marking one already cleared every observer's score). The
-results consumer leaves them out of the run's tier counts the same way.
+On a forced or due run the Observer's rows not in the message are deleted, and only
+if the message is a full one: a changes-only message would delete the rest.
 
-Persist floor: the worker sends `neo4jPersistFloor` (default 0.0001, its
-`INFLUENCE_PERSIST_FLOOR`) and leaves scorecards at or below it out of
-`neo4jWritePubkeys`; full writes skip them too. `neo4jClearPubkeys` lists the ones
-still stored, and the writer deletes them every run. No stored score = Influence at or below the floor, or out of reach. An older
-worker sends neither field: everything is written as before.
+Compromised accounts (`compromised_pubkey`) are never written and are in every run's
+clear set. The worker leaves them out of the run's tier counts.
+
+Persist floor: the worker never sends a score at or below its `INFLUENCE_PERSIST_FLOOR`
+(default 0.0001). `neo4jClearPubkeys` lists the ones still stored, and the writer
+deletes them every run. No stored score = Influence at or below the floor, or out of reach.
 
 **One transaction per run:** the listed
-scorecards upserted, the clear set deleted and, when the unreached clear is due, every row for a
-user the run did not reach deleted.
+scorecards upserted, the clear set deleted and, when the unreached clear is due, every row not in
+the message deleted.
 `trusted_followers` is stored as `verified_followers`. A scored pubkey, or an Observer, with no
 user id raises `MissingUserIds`: the stage is marked `FAILURE` and nothing is written.
 
