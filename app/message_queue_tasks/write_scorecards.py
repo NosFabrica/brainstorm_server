@@ -82,10 +82,10 @@ async def full_scores_wanted(db: AsyncDBSession, observer: str, forced: bool) ->
     )
 
 
-async def process_neo4j_write_message(message: dict):
+async def process_scorecards_message(message: dict):
     run_id = message["private_id"]
     is_success = message["result"]["success"]
-    logger.info(f"neo4j write run={run_id}")
+    logger.info(f"scorecard write run={run_id}")
     logger.info(is_success)
     # if not is_success:
     #     return
@@ -107,7 +107,7 @@ async def process_neo4j_write_message(message: dict):
 
     observer = grape_rank_result["observer"]
     full = grape_rank_result["fullScores"]
-    clear_set = set(grape_rank_result["neo4jClearPubkeys"])
+    clear_set = set(grape_rank_result["clearPubkeys"])
 
     async with db_session() as db:
         request_row = await select_brainstorm_request_by_id_on_db(db, run_id)

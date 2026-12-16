@@ -2,7 +2,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.db_models import BrainstormRequest, BrainstormRequestStatus, TriggerSource
-from app.message_queue_tasks.write_neo4j_results import full_scores_wanted
+from app.message_queue_tasks.write_scorecards import full_scores_wanted
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,

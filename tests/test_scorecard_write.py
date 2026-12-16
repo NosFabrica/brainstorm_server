@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import app.message_queue_tasks.write_neo4j_results as writer_module
+import app.message_queue_tasks.write_scorecards as writer_module
 
 
 @pytest.fixture
@@ -45,13 +45,13 @@ def _message() -> dict:
             "observer": "o" * 64,
             "fullScores": True,
             "scorecards": {"a" * 64: card},
-            "neo4jClearPubkeys": [],
+            "clearPubkeys": [],
         },
     }
 
 
 def test_a_run_is_written_to_the_scorecard_database(stores):
-    asyncio.run(writer_module.process_neo4j_write_message(_message()))
+    asyncio.run(writer_module.process_scorecards_message(_message()))
     stores.postgres.assert_awaited_once()
     observer, cards, clear_set, reached = stores.postgres.await_args.args
     assert observer == "o" * 64
@@ -62,9 +62,9 @@ def test_a_run_is_written_to_the_scorecard_database(stores):
 def test_a_run_with_no_changed_scores_still_clears(stores):
     message = _message()
     message["result"].update(
-        scorecards={}, fullScores=False, neo4jClearPubkeys=["b" * 64]
+        scorecards={}, fullScores=False, clearPubkeys=["b" * 64]
     )
-    asyncio.run(writer_module.process_neo4j_write_message(message))
+    asyncio.run(writer_module.process_scorecards_message(message))
     _, cards, clear_set, reached = stores.postgres.await_args.args
     assert (cards, clear_set) == ([], ["b" * 64])
     # Forced, but the worker sent only the changes: clearing would delete the rest.
@@ -77,6 +77,6 @@ def test_a_compromised_account_is_never_written_and_always_cleared(stores, monke
         "select_compromised_pubkeys_on_db",
         AsyncMock(return_value={"a" * 64}),
     )
-    asyncio.run(writer_module.process_neo4j_write_message(_message()))
+    asyncio.run(writer_module.process_scorecards_message(_message()))
     _, cards, clear_set, reached = stores.postgres.await_args.args
     assert (cards, clear_set, reached) == ([], ["a" * 64], set())

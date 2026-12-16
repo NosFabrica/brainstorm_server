@@ -11,7 +11,7 @@ LOOKUP_BATCH = 50_000
 
 _ID_LISTS = {
     "changedScoreIds": "changedScorePubkeys",
-    "neo4jClearIds": "neo4jClearPubkeys",
+    "clearIds": "clearPubkeys",
 }
 
 

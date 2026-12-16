@@ -30,7 +30,7 @@ def _by_id():
             "2": {"hops": 1, "influence": 0.5, "trusted_followers": 3},
         },
         "changedScoreIds": [2],
-        "neo4jClearIds": [3],
+        "clearIds": [3],
         "rounds": 7,
         "success": True,
     }
@@ -57,7 +57,7 @@ def test_an_id_named_result_becomes_the_pubkey_form(users):
             },
         },
         "changedScorePubkeys": [ALICE],
-        "neo4jClearPubkeys": [BOB],
+        "clearPubkeys": [BOB],
         "rounds": 7,
         "success": True,
     }
@@ -67,9 +67,9 @@ def test_an_id_named_result_becomes_the_pubkey_form(users):
 
 def test_a_list_the_queue_is_not_sent_stays_absent():
     result = _by_id()
-    del result["neo4jClearIds"]
+    del result["clearIds"]
     asyncio.run(result_names.name_by_pubkey(result))
-    assert "neo4jClearPubkeys" not in result
+    assert "clearPubkeys" not in result
 
 
 def test_a_message_with_no_cards_still_names_its_clears(users):
@@ -77,10 +77,10 @@ def test_a_message_with_no_cards_still_names_its_clears(users):
         "observer": OBSERVER,
         "success": True,
         "scorecardsById": {},
-        "neo4jClearIds": [3],
+        "clearIds": [3],
     }
     asyncio.run(result_names.name_by_pubkey(result))
-    assert result["scorecards"] == {} and result["neo4jClearPubkeys"] == [BOB]
+    assert result["scorecards"] == {} and result["clearPubkeys"] == [BOB]
     assert users == [[3]]
 
 

@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import app.message_queue_tasks.write_neo4j_results as writer_module
-from app.message_queue_tasks.write_neo4j_results import (
+import app.message_queue_tasks.write_scorecards as writer_module
+from app.message_queue_tasks.write_scorecards import (
     cleanup_due,
     full_scores_wanted,
 )

@@ -13,10 +13,10 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import text
 
-import app.message_queue_tasks.write_neo4j_results as writer_module
+import app.message_queue_tasks.write_scorecards as writer_module
 from app.core.config import settings
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
-from app.message_queue_tasks.write_neo4j_results import process_neo4j_write_message
+from app.message_queue_tasks.write_scorecards import process_scorecards_message
 from app.repos.scorecard_repo import (
     MissingUserIds,
     clear_unreached_scores_on_db,
@@ -59,7 +59,7 @@ def _message(observer, cards, full=False, clear_set=()) -> dict:
         "observer": observer,
         "fullScores": full,
         "scorecards": {c["observee"]: c for c in cards},
-        "neo4jClearPubkeys": list(clear_set),
+        "clearPubkeys": list(clear_set),
     }
     return {"private_id": 1, "result": result}
 
@@ -146,7 +146,7 @@ def test_a_first_run_stores_every_listed_scorecard(run):
         await ids_for([observer, a, b])
         try:
             cards = [_card(observer, a, 0.9, 1, 12), _card(observer, b, 0.25, 3, 0)]
-            await process_neo4j_write_message(_message(observer, cards))
+            await process_scorecards_message(_message(observer, cards))
             assert await _stored(observer) == {a: (0.9, 1, 12), b: (0.25, 3, 0)}
         finally:
             await _forget([observer, a, b])
@@ -160,9 +160,9 @@ def test_a_delta_run_only_touches_the_write_set(run):
         await ids_for([observer, a, b])
         try:
             first = [_card(observer, a, 0.9), _card(observer, b, 0.25)]
-            await process_neo4j_write_message(_message(observer, first))
+            await process_scorecards_message(_message(observer, first))
             second = [_card(observer, b, 0.75)]
-            await process_neo4j_write_message(_message(observer, second))
+            await process_scorecards_message(_message(observer, second))
             stored = await _stored(observer)
             assert stored[a][0] == 0.9
             assert stored[b][0] == 0.75
@@ -177,7 +177,7 @@ def test_a_single_scorecard_run_stores_it(run):
         observer, a = _pk(), _pk()
         await ids_for([observer, a])
         try:
-            await process_neo4j_write_message(_message(observer, [_card(observer, a)]))
+            await process_scorecards_message(_message(observer, [_card(observer, a)]))
             assert set(await _stored(observer)) == {a}
         finally:
             await _forget([observer, a])
@@ -191,8 +191,8 @@ def test_an_unforced_full_write_keeps_scores_no_longer_reached(run):
         await ids_for([observer, a, gone])
         try:
             first = [_card(observer, a), _card(observer, gone)]
-            await process_neo4j_write_message(_message(observer, first, full=True))
-            await process_neo4j_write_message(
+            await process_scorecards_message(_message(observer, first, full=True))
+            await process_scorecards_message(
                 _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a, gone}
@@ -208,9 +208,9 @@ def test_the_clear_set_deletes_rows(run):
         await ids_for([observer, a, b])
         try:
             cards = [_card(observer, a), _card(observer, b)]
-            await process_neo4j_write_message(_message(observer, cards))
+            await process_scorecards_message(_message(observer, cards))
             # A pubkey with no id has no row to clear; it is not an error.
-            await process_neo4j_write_message(
+            await process_scorecards_message(
                 _message(observer, [], clear_set=[b, _pk()])
             )
             assert set(await _stored(observer)) == {a}
@@ -226,17 +226,17 @@ def test_a_forced_run_deletes_scores_for_users_no_longer_reached(run):
         await ids_for([observer, a, gone])
         try:
             first = [_card(observer, a), _card(observer, gone)]
-            await process_neo4j_write_message(_message(observer, first))
+            await process_scorecards_message(_message(observer, first))
             # Unforced and cleaned recently: the unreached row stays.
-            await process_neo4j_write_message(
+            await process_scorecards_message(
                 _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a, gone}
             run["request_row"].force_full_neo4j = True
             # Forced, but the message holds only changes: nothing is cleared.
-            await process_neo4j_write_message(_message(observer, []))
+            await process_scorecards_message(_message(observer, []))
             assert set(await _stored(observer)) == {a, gone}
-            await process_neo4j_write_message(
+            await process_scorecards_message(
                 _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a}
@@ -252,9 +252,9 @@ def test_an_observer_past_the_cleanup_interval_clears_on_a_full_message(run):
         await ids_for([observer, a, gone])
         try:
             first = [_card(observer, a), _card(observer, gone)]
-            await process_neo4j_write_message(_message(observer, first))
+            await process_scorecards_message(_message(observer, first))
             run["last_cleanup"] = None
-            await process_neo4j_write_message(
+            await process_scorecards_message(
                 _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a}
@@ -272,7 +272,7 @@ def test_a_scored_pubkey_without_an_id_fails_the_run_and_writes_nothing(run):
         try:
             cards = [_card(observer, known), _card(observer, unknown)]
             with pytest.raises(MissingUserIds):
-                await process_neo4j_write_message(
+                await process_scorecards_message(
                     _message(observer, cards)
                 )
             assert await _stored(observer) == {}
@@ -288,7 +288,7 @@ def test_an_observer_without_an_id_fails_the_run(run):
         await ids_for([a])
         try:
             with pytest.raises(MissingUserIds):
-                await process_neo4j_write_message(
+                await process_scorecards_message(
                     _message(observer, [_card(observer, a)])
                 )
         finally:
@@ -304,10 +304,10 @@ def test_two_observers_writing_at_once_keep_their_own_rows(run):
         await ids_for([one, two, *shared])
         try:
             await asyncio.gather(
-                process_neo4j_write_message(
+                process_scorecards_message(
                     _message(one, [_card(one, pk, 0.9) for pk in shared])
                 ),
-                process_neo4j_write_message(
+                process_scorecards_message(
                     _message(two, [_card(two, pk, 0.2) for pk in shared])
                 ),
             )
@@ -338,9 +338,9 @@ def test_rewriting_the_same_values_changes_no_row(run):
         await ids_for([observer, a])
         try:
             message = _message(observer, [_card(observer, a)])
-            await process_neo4j_write_message(message)
+            await process_scorecards_message(message)
             before = await _xmin(observer)
-            await process_neo4j_write_message(message)
+            await process_scorecards_message(message)
             # Same row version: the unchanged upsert left no dead tuple.
             assert await _xmin(observer) == before
         finally:
@@ -355,7 +355,7 @@ def test_a_compromised_account_loses_every_observers_score(run, monkeypatch):
         await ids_for([one, two, victim, other])
         try:
             for observer in (one, two):
-                await process_neo4j_write_message(
+                await process_scorecards_message(
                     _message(
                         observer,
                         [_card(observer, victim), _card(observer, other)],

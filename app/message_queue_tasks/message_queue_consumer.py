@@ -13,7 +13,7 @@ from app.message_queue_tasks.set_brainstorm_request_as_ongoing import (
     process_job_started_message,
 )
 from app.message_queue_tasks.upload_nostr_events import process_nostr_upload_message
-from app.message_queue_tasks.write_neo4j_results import process_neo4j_write_message
+from app.message_queue_tasks.write_scorecards import process_scorecards_message
 from app.models.grapeRankResult import GrapeRankResult
 from app.neo4j_db.driver import driver as neo4j_driver
 from app.neo4j_db.schema import ensure_schema
@@ -28,9 +28,9 @@ from app.schemas.schemas import GrapeRankError
 
 logger = loggr.get_logger(__name__)
 
-RESULTS_QUEUE_NAME = "results_message_queue"
-UPLOAD_NOSTR_RESULTS_QUEUE_NAME = "nostr_results_message_queue"
-WRITE_NEO4J_RESULTS_QUEUE_NAME = "write_neo4j_message_queue"
+SUMMARY_QUEUE_NAME = "run:summary"
+ASSERTIONS_QUEUE_NAME = "run:assertions"
+SCORECARDS_QUEUE_NAME = "run:scorecards"
 STRFRY_EVENTS_QUEUE_NAME = "strfry:events"
 JOB_STARTED_QUEUE_NAME = "job_started_queue"
 
@@ -64,7 +64,7 @@ async def process_message(message: dict):
             ),
         )
         if status == BrainstormRequestStatus.FAILURE:
-            # Calc failed -> the publish + neo4j-write stages never run; mark
+            # Calc failed -> the publish + scorecard-write stages never run; mark
             # them terminal so the row isn't forever "in pipeline".
             await update_brainstorm_request_ta_status_by_id_on_db(
                 db,
@@ -127,7 +127,7 @@ async def _fail_ta_stage(message: dict, reason: str) -> None:
         await db.commit()
 
 
-async def _fail_neo4j_stage(message: dict, reason: str) -> None:
+async def _fail_scorecards_stage(message: dict, reason: str) -> None:
     async with db_session() as db:
         await update_brainstorm_request_internal_publication_status_by_id_on_db(
             db,
@@ -138,7 +138,7 @@ async def _fail_neo4j_stage(message: dict, reason: str) -> None:
 
 
 async def consume_messages():
-    await _consume_results(RESULTS_QUEUE_NAME, process_message, _fail_result_stage)
+    await _consume_results(SUMMARY_QUEUE_NAME, process_message, _fail_result_stage)
 
 
 async def wait_until_graph_db_is_populated():
@@ -211,17 +211,17 @@ async def consume_strfry_plugin_messages():
 
 async def consume_nostr_upload_messages():
     await _consume_results(
-        UPLOAD_NOSTR_RESULTS_QUEUE_NAME,
+        ASSERTIONS_QUEUE_NAME,
         process_nostr_upload_message,
         _fail_ta_stage,
     )
 
 
-async def consume_neo4j_write_messages():
+async def consume_scorecards_messages():
     await _consume_results(
-        WRITE_NEO4J_RESULTS_QUEUE_NAME,
-        process_neo4j_write_message,
-        _fail_neo4j_stage,
+        SCORECARDS_QUEUE_NAME,
+        process_scorecards_message,
+        _fail_scorecards_stage,
     )
 
 

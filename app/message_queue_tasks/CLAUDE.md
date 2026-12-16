@@ -10,12 +10,12 @@ result consumers stop first (see below).
 | Redis queue | Consumer (in `message_queue_consumer.py`) | Per-message handler | Side effects |
 |---|---|---|---|
 | `strfry:events` | `consume_strfry_plugin_messages()` | `process_strfry_event()` in `process_strfry_event.py` | Kind 3/10000/1984 → Neo4j relationship updates. Kind 10040 → `DESIGNATES` edges. Kind 5 → recompute the author's report edges from the relay. Kind 39999 → persist tag elements / taggings to Postgres (Trusted Lists input). Other kinds (incl. 0) are ignored. |
-| `nostr_results_message_queue` | `consume_nostr_upload_messages()` | `process_nostr_upload_message()` in `upload_nostr_events.py` | Sign + publish TA events to Nostr relays. |
-| (other queues, see `message_queue_consumer.py`) | `consume_messages`, `consume_neo4j_write_messages`, `consume_job_started_messages` | … | … |
+| `run:assertions` | `consume_nostr_upload_messages()` | `process_nostr_upload_message()` in `upload_nostr_events.py` | Sign + publish TA events to Nostr relays. |
+| (other queues, see `message_queue_consumer.py`) | `consume_messages`, `consume_scorecards_messages`, `consume_job_started_messages` | … | … |
 
 ## Result queues (`result_queue.py`)
 
-`results_message_queue`, `nostr_results_message_queue` and `write_neo4j_message_queue` carry an
+`run:summary`, `run:assertions` and `run:scorecards` carry an
 envelope `{private_id, result_key}`; the worker stores each queue's part of the run under its own
 `result_key`. Each consumer `BLMOVE`s into `<queue>:processing`, acks after the handler, then
 deletes its payload (7d TTL only catches leaks). On start, `:processing` is requeued at the head, so a
@@ -54,7 +54,7 @@ events; events wait in the queue. Nothing in the server sets or clears it. Used 
 graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DEL ingest:hold` to resume
 (consumers recheck each second). A Redis restart in the window loses it unless persisted.
 
-**Each queue is sent only what its consumer acts on** (the worker's `ResultMessages`; shapes in `app/models/grapeRankResult.py`): the results queue gets the tier counts, the publish queue the cards at or near the cutoff and up, the scores queue the cards to store. A card missing from a message says nothing about the user's score. Server and worker must be deployed together when a shape changes: there is no version on the message.
+**Each queue is sent only what its consumer acts on** (the worker's `ResultMessages`; shapes in `app/models/grapeRankResult.py`): `run:summary` gets the tier counts, `run:assertions` the cards at or near the cutoff and up, `run:scorecards` the cards to store. A card missing from a message says nothing about the user's score. Server and worker must be deployed together when a shape changes: there is no version on the message.
 
 **The messages name users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites a message into the pubkey form in `result_queue.handle_one`, with one batched lookup, so a consumer sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A message naming no users (tier counts, failure results) passes through untouched.
 
@@ -88,10 +88,10 @@ retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 `t_sign_cpu`, `n_acked`/`n_failed`/`n_retried`/`n_reconnects`/`n_rejected_*`,
 `loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`).
 
-## write_neo4j_results.py
+## write_scorecards.py
 
 Writes a run's scores to the Scorecard database (`repos/scorecard_repo.py`), and
-nowhere else; the names (`neo4j_full_write`, `neo4jClearPubkeys`, …) are from when
+nowhere else; the settings and columns named `neo4j_*` are from when
 they were Neo4j properties.
 
 Delta by default when `neo4j_full_write=False`: the worker sends only the scores
@@ -113,7 +113,7 @@ Compromised accounts (`compromised_pubkey`) are never written and are in every r
 clear set. The worker leaves them out of the run's tier counts.
 
 Persist floor: the worker never sends a score at or below its `INFLUENCE_PERSIST_FLOOR`
-(default 0.0001). `neo4jClearPubkeys` lists the ones still stored, and the writer
+(default 0.0001). `clearPubkeys` lists the ones still stored, and the writer
 deletes them every run. No stored score = Influence at or below the floor, or out of reach.
 
 **One transaction per run:** the listed

@@ -47,7 +47,7 @@ async def enqueue_calc_request(
     marked holds it at Influence 0: nothing it follows, mutes, reports or
     designates counts (`services/compromised_service.py`).
     `full_scores` asks for every stored score, not only the changed ones
-    (`write_neo4j_results.full_scores_wanted`).
+    (`write_scorecards.full_scores_wanted`).
     """
     scheduling = None
     if trigger_source == TriggerSource.SCHEDULED.value:

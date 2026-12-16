@@ -14,14 +14,14 @@ The GrapeRank worker's output, as the three result consumers read it: each queue
 
 - **`ScoreCard`** — per-(observer, observee) result. Keys: `observer`, `observee`, `context`, `averageScore`, `input`, `confidence`, `influence`, `verified`, `hops`, `trusted_followers`, `trusted_reporters`, `trusted_muters` (absent from older workers). Consumers read only `observer`, `observee`, `influence`, `hops` and the `trusted_*` counts. The three `trusted_*` counts and `hops` ride this object into the Trusted Assertion's tags; of the counts, only `trusted_followers` is persisted to Neo4j (with `influence` and `hops`).
 - **`GrapeRankResult`** — one queue's message, so most keys are present on only one of the three. All carry `observer` and `success`.
-  - Results queue: `countValues` (tier counts by hops, made by the worker), `rounds`, `duration_seconds`, `error` (validated into `GrapeRankError`, [`app/schemas/schemas.py`](../schemas/schemas.py), only when written to the run row). A failed run sends only this one, without an observer or counts.
-  - Publish queue: `scorecards` at or near the cutoff and up, `publishCutoff`, and `changedScorePubkeys` (only these need new TA events; deletes are computed from the `fell_off` diff).
-  - Scores queue: `scorecards` to store, `fullScores` (every score above the worker's persist floor, not only the changed ones) and `neo4jClearPubkeys`.
+  - `run:summary`: `countValues` (tier counts by hops, made by the worker), `rounds`, `duration_seconds`, `error` (validated into `GrapeRankError`, [`app/schemas/schemas.py`](../schemas/schemas.py), only when written to the run row). A failed run sends only this one, without an observer or counts.
+  - `run:assertions`: `scorecards` at or near the cutoff and up, `publishCutoff`, and `changedScorePubkeys` (only these need new TA events; deletes are computed from the `fell_off` diff).
+  - `run:scorecards`: `scorecards` to store, `fullScores` (every score above the worker's persist floor, not only the changed ones) and `clearPubkeys`.
 
 When changing fields, also touch:
 
 1. The GrapeRank worker that produces this object (out of repo — talk to the algorithm side).
-2. The queue's consumer: `message_queue_consumer.process_message`, `upload_nostr_events.py` or `write_neo4j_results.py`.
+2. The queue's consumer: `message_queue_consumer.process_message`, `upload_nostr_events.py` or `write_scorecards.py`.
 
 ## Should I add a file here?
 
