@@ -177,9 +177,6 @@ def test_usage_reads_answer_503_when_the_ledger_is_down(
 def _fail_as_the_stack_does(monkeypatch, db: FakeDb, failure: BaseException) -> None:
     """The real reads on a session that fails: for the 500 case, the real
     Policy read turns the statement's SQLAlchemyError into it."""
-    # `execute_db_statement`'s log call has a stray argument pytest's log
-    # capture raises on (see OPEN.md).
-    monkeypatch.setattr(database, "logger", MagicMock())
     if isinstance(failure, HTTPException):
         db.fails_with = sqlalchemy.exc.OperationalError(
             "SELECT", {}, Exception("server closed the connection")

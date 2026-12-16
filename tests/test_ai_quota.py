@@ -384,10 +384,6 @@ def _policy_read_fails_as_the_stack_does(monkeypatch) -> FakeDb:
     """The lock passes; the real Policy read runs on a session whose statement
     fails, and `execute_db_statement` turns that into a 500."""
     monkeypatch.setattr(ai_quota, "lock_reader_for_admission_on_db", AsyncMock())
-    # Its own log call passes an argument its message has no slot for, which
-    # pytest's log capture raises on (see OPEN.md); the conversion is what's
-    # under test.
-    monkeypatch.setattr(database, "logger", MagicMock())
     db = FakeDb(
         fails_with=sqlalchemy.exc.OperationalError(
             "SELECT", {}, Exception("server closed the connection")
