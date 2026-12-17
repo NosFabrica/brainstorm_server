@@ -20,8 +20,8 @@ class ScoreCard(TypedDict, total=False):
 
 
 class RunSummary(TypedDict):
-    """`run:summary`. The only message a failed run sends, then without an
-    observer or counts."""
+    """`run:summary`. A run that failed without a result sends only this one,
+    without an observer or counts."""
 
     observer: str | None
     success: bool
