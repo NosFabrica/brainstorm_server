@@ -62,7 +62,7 @@ Each directory has its own `CLAUDE.md`. Start there before diving in.
 | [`app/cronjobs/`](app/cronjobs/CLAUDE.md) | Time-based recurring tasks (stale-job sweep, periodic graperank trigger). |
 | [`app/db_models/`](app/db_models/CLAUDE.md) | SQLAlchemy models (PostgreSQL). |
 | [`app/message_queue_tasks/`](app/message_queue_tasks/CLAUDE.md) | Redis-driven consumers + the strfry-event dispatcher. |
-| [`app/models/`](app/models/CLAUDE.md) | Pydantic models for in-memory data (e.g. `GrapeRankResult`). |
+| [`app/models/`](app/models/CLAUDE.md) | Pydantic models for in-memory data (e.g. the worker's run messages). |
 | [`app/neo4j_db/`](app/neo4j_db/CLAUDE.md) | Neo4j driver bootstrap. Queries live in `app/repos/user_repo.py`. |
 | [`app/nostr_event_transferer/`](app/nostr_event_transferer/CLAUDE.md) | Initial-sync + incremental sync between Nostr relays. |
 | [`app/repos/`](app/repos/CLAUDE.md) | Data-access layer (one module per domain table). |

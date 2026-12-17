@@ -8,7 +8,7 @@ steady-state delta and a full-sync reconciliation.
 """
 
 from app.message_queue_tasks.upload_nostr_events import plan_publish, prepare_ta_inputs
-from app.models.grapeRankResult import GrapeRankResult, ScoreCard
+from app.models.runMessages import RunAssertions, ScoreCard
 
 CUTOFF = 0.05
 
@@ -16,15 +16,17 @@ CUTOFF = 0.05
 def _result(
     scores: dict[str, float],
     changed: list[str] | None = None,
-) -> GrapeRankResult:
+) -> RunAssertions:
     """A GrapeRank result: {observee: influence} plus the algorithm's own delta."""
     cards = {
         pk: ScoreCard(observer="obs", observee=pk, influence=inf, hops=1)
         for pk, inf in scores.items()
     }
-    return GrapeRankResult(
+    return RunAssertions(
         scorecards=cards,
-        duration_seconds=0.0,
+        observer="obs",
+        success=True,
+        publishCutoff=0.05,
         changedScorePubkeys=changed or [],
     )
 

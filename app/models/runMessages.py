@@ -19,22 +19,35 @@ class ScoreCard(TypedDict, total=False):
     trusted_muters: int  # absent from workers that predate it; read with .get
 
 
-class GrapeRankResult(TypedDict, total=False):
-    """One queue's message: `observer` and `success` on all of them, the rest per
-    queue. A failed run sends only the `run:summary` one, without an observer."""
+class RunSummary(TypedDict):
+    """`run:summary`. The only message a failed run sends, then without an
+    observer or counts."""
+
+    observer: str | None
+    success: bool
+    error: dict[str, Any] | None
+    rounds: int | None
+    duration_seconds: float
+    countValues: dict[str, dict[str, int]] | None
+
+
+class RunAssertions(TypedDict):
+    """`run:assertions`: the cards at or near the cutoff and up."""
 
     observer: str
     success: bool
-    # run:summary
-    countValues: dict[str, dict[str, int]]
-    rounds: int | None
-    duration_seconds: float
-    error: dict[str, Any] | None
-    # run:assertions: cards at or near the cutoff and up; run:scorecards: cards to store
-    scorecards: dict[str, ScoreCard] | None
     publishCutoff: float
+    scorecards: dict[str, ScoreCard]
     changedScorePubkeys: list[str]
+
+
+class RunScorecards(TypedDict):
+    """`run:scorecards`: the cards to store."""
+
+    observer: str
+    success: bool
     # True = every score above the worker's persist floor, not only the changed ones.
     fullScores: bool
+    scorecards: dict[str, ScoreCard]
     # Stored scores now at or below the persist floor: cleared, never written.
     clearPubkeys: list[str]

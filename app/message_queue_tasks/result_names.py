@@ -4,7 +4,8 @@ message is turned into the pubkey form as it is read. Each queue's message holds
 only the users its consumer acts on, so only those are looked up.
 """
 
-from app.models.grapeRankResult import GrapeRankResult
+from typing import Any
+
 from app.repos.user_id_repo import pubkeys_for
 
 LOOKUP_BATCH = 50_000
@@ -15,10 +16,9 @@ _ID_LISTS = {
 }
 
 
-async def name_by_pubkey(result: GrapeRankResult) -> None:
-    """Rewrite an id-named result in place; one that names no users is left alone.
+async def name_by_pubkey(raw: dict[str, Any]) -> None:
+    """Rewrite an id-named message in place; one that names no users is left alone.
     An id without a pubkey fails the run rather than dropping a score."""
-    raw: dict = result  # type: ignore[assignment]
     by_id = raw.pop("scorecardsById", None)
     if by_id is None:
         return

@@ -9,7 +9,7 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.core.scorecard_database import scorecard_session
 from app.db_models import BrainstormRequestStatus
-from app.models.grapeRankResult import GrapeRankResult, ScoreCard
+from app.models.runMessages import RunScorecards, ScoreCard
 from app.repos.brainstorm_nsec import (
     get_last_neo4j_cleanup_at_on_db,
     mark_neo4j_cleanup_on_db,
@@ -91,8 +91,8 @@ async def process_scorecards_message(message: dict):
     #     return
 
     logger.info(f"Writing Scorecards... run={run_id}")
-    grape_rank_result: GrapeRankResult = message["result"]
-    scorecards = grape_rank_result.get("scorecards")
+    result: RunScorecards = message["result"]
+    scorecards = result.get("scorecards")
     if scorecards is None:
         # A failed calc closes this stage in its own consumer.
         if is_success:
@@ -105,9 +105,9 @@ async def process_scorecards_message(message: dict):
                 await db.commit()
         return
 
-    observer = grape_rank_result["observer"]
-    full = grape_rank_result["fullScores"]
-    clear_set = set(grape_rank_result["clearPubkeys"])
+    observer = result["observer"]
+    full = result["fullScores"]
+    clear_set = set(result["clearPubkeys"])
 
     async with db_session() as db:
         request_row = await select_brainstorm_request_by_id_on_db(db, run_id)

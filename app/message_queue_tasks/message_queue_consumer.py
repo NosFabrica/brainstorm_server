@@ -14,7 +14,7 @@ from app.message_queue_tasks.set_brainstorm_request_as_ongoing import (
 )
 from app.message_queue_tasks.upload_nostr_events import process_nostr_upload_message
 from app.message_queue_tasks.write_scorecards import process_scorecards_message
-from app.models.grapeRankResult import GrapeRankResult
+from app.models.runMessages import RunSummary
 from app.neo4j_db.driver import driver as neo4j_driver
 from app.neo4j_db.schema import ensure_schema
 from app.repos.brainstorm_nsec import update_last_time_calculated_graperank_on_db
@@ -36,20 +36,20 @@ JOB_STARTED_QUEUE_NAME = "job_started_queue"
 
 
 async def process_message(message: dict):
-    grape_rank_result: GrapeRankResult = message["result"]
-    error = grape_rank_result.get("error")
-    success = bool(grape_rank_result.get("success"))
+    summary: RunSummary = message["result"]
+    error = summary.get("error")
+    success = bool(summary.get("success"))
     status = (
         BrainstormRequestStatus.SUCCESS if success else BrainstormRequestStatus.FAILURE
     )
     # Counted by the worker, on this run's own verified line and without the
     # compromised accounts. Only a failure result may lack it.
-    count_values = grape_rank_result.get("countValues")
+    count_values = summary.get("countValues")
     if count_values is None:
         if success:
             raise ValueError("a successful result carries no countValues")
         count_values = {name: {} for name in TIER_NAMES}
-    observer = grape_rank_result.get("observer")
+    observer = summary.get("observer")
 
     async with db_session() as db:
         await update_brainstorm_request_result_by_id_on_db(

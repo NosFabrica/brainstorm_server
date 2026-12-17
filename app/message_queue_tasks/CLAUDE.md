@@ -54,7 +54,7 @@ events; events wait in the queue. Nothing in the server sets or clears it. Used 
 graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DEL ingest:hold` to resume
 (consumers recheck each second). A Redis restart in the window loses it unless persisted.
 
-**Each queue is sent only what its consumer acts on** (the worker's `ResultMessages`; shapes in `app/models/grapeRankResult.py`): `run:summary` gets the tier counts, `run:assertions` the cards at or near the cutoff and up, `run:scorecards` the cards to store. A card missing from a message says nothing about the user's score. Server and worker must be deployed together when a shape changes: there is no version on the message.
+**Each queue is sent only what its consumer acts on** (the worker's `ResultMessages`; shapes in `app/models/runMessages.py`): `run:summary` gets the tier counts, `run:assertions` the cards at or near the cutoff and up, `run:scorecards` the cards to store. A card missing from a message says nothing about the user's score. Server and worker must be deployed together when a shape changes: there is no version on the message.
 
 **The messages name users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites a message into the pubkey form in `result_queue.handle_one`, with one batched lookup, so a consumer sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A message naming no users (tier counts, failure results) passes through untouched.
 
@@ -64,7 +64,7 @@ graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DE
 
 The longest module here. The main entry point is `process_nostr_upload_message(message)`. Big picture:
 
-1. Read the inbound `GrapeRankResult` (a plain dict, see `app/models/CLAUDE.md`). Bail if it carries no scorecards (the Observer's own card is always sent, so acting on none would delete every TA). Refuse a worker `publishCutoff` above our own: the cards in between are missing and would read as dropped.
+1. Read the inbound `RunAssertions` (a plain dict, see `app/models/CLAUDE.md`). Bail if it carries no scorecards (the Observer's own card is always sent, so acting on none would delete every TA). Refuse a worker `publishCutoff` above our own: the cards in between are missing and would read as dropped.
 2. Resolve the observer's nsec via `get_or_create_brainstorm_observer_nsec_by_pubkey_on_db`.
 3. Plan the run: TA inputs (above-cutoff scorecards) + the relay delete set for dropped pubkeys.
 4. Sign and publish as one stream (`sign_publish_events` → `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
