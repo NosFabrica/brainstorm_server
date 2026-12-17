@@ -7,11 +7,6 @@ from app.repos.brainstorm_request_repo import (
 
 logger = loggr.get_logger(__name__)
 
-RESULTS_QUEUE_NAME = "results_message_queue"
-UPLOAD_NOSTR_RESULTS_QUEUE_NAME = "nostr_results_message_queue"
-WRITE_NEO4J_RESULTS_QUEUE_NAME = "write_neo4j_message_queue"
-STRFRY_EVENTS_QUEUE_NAME = "strfry:events"
-
 
 async def process_job_started_message(message: dict):
     request_id = message["id"]

@@ -31,8 +31,8 @@ from app.cronjobs.user_id_check import user_id_check_cronjob
 from app.message_queue_tasks.message_queue_consumer import (
     consume_job_started_messages,
     consume_messages,
-    consume_neo4j_write_messages,
     consume_nostr_upload_messages,
+    consume_scorecards_messages,
     consume_strfry_plugin_messages,
     wait_until_graph_db_is_populated,
 )
@@ -139,7 +139,7 @@ async def lifespan(app: FastAPI):
     result_consumers = [
         background.start("result consumer", consume_messages()),
         background.start("TA publish consumer", consume_nostr_upload_messages()),
-        background.start("score write consumer", consume_neo4j_write_messages()),
+        background.start("score write consumer", consume_scorecards_messages()),
     ]
     background.start("job started consumer", consume_job_started_messages())
     background.start(

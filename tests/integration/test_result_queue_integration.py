@@ -1,5 +1,5 @@
-"""Result-queue lifecycle against a real Redis: one stored payload, three queues,
-deleted when the last queue releases it, redelivered when a consumer dies."""
+"""Result-queue lifecycle against a real Redis: each queue has its own
+stored payload, deleted once handled, redelivered when a consumer dies."""
 
 import asyncio
 import json
@@ -45,14 +45,12 @@ def with_redis(test):
     return run
 
 
-async def _publish(client, prefix, queues, private_id=7):
-    """What the Java worker's ResultPayload.publish writes: the full MessageQueueReturnValue."""
+async def _publish(client, prefix, queue, private_id=7):
+    """What the Java worker's ResultPayload.publish writes: one queue's part of a run."""
     key = f"{prefix}:result:{private_id}:{uuid.uuid4().hex}"
-    await client.set(key, json.dumps({"result": RESULT, "private_id": private_id}))
-    await client.sadd(f"{key}:pending", *queues)
+    await client.set(key, json.dumps({"result": RESULT}))
     envelope = json.dumps({"private_id": private_id, "result_key": key})
-    for q in queues:
-        await client.rpush(q, envelope)
+    await client.rpush(queue, envelope)
     return key, envelope
 
 
@@ -74,25 +72,24 @@ class Recorder:
 
 
 @with_redis
-async def test_payload_deleted_only_after_every_queue_released(client, prefix):
-    queues = [f"{prefix}:q{i}" for i in range(3)]
-    key, _ = await _publish(client, prefix, queues)
+async def test_a_queues_payload_is_deleted_once_handled(client, prefix):
+    a, b = f"{prefix}:a", f"{prefix}:b"
+    key_a, _ = await _publish(client, prefix, a)
+    key_b, _ = await _publish(client, prefix, b)
     rec = Recorder()
 
-    for i, q in enumerate(queues):
-        await handle_one(client, q, await _take(client, q), rec.handler, rec.on_lost)
-        assert rec.handled[-1]["result"] == RESULT
-        assert await client.exists(key) == (0 if i == 2 else 1)
+    await handle_one(client, a, await _take(client, a), *_fns(rec))
 
-    assert await client.exists(f"{key}:pending") == 0
-    for q in queues:
-        assert await client.llen(processing_list(q)) == 0
+    assert rec.handled[-1]["result"] == RESULT
+    assert await client.exists(key_a) == 0
+    assert await client.exists(key_b) == 1  # the other queue's own payload
+    assert await client.llen(processing_list(a)) == 0
 
 
 @with_redis
 async def test_handler_exception_still_acks_and_releases(client, prefix):
     q = f"{prefix}:q"
-    key, _ = await _publish(client, prefix, [q])
+    key, _ = await _publish(client, prefix, q)
 
     rec = Recorder(raises=True)
     await handle_one(client, q, await _take(client, q), *_fns(rec))
@@ -103,22 +100,9 @@ async def test_handler_exception_still_acks_and_releases(client, prefix):
 
 
 @with_redis
-async def test_releasing_twice_does_not_free_payload_early(client, prefix):
-    a, b = f"{prefix}:a", f"{prefix}:b"
-    key, envelope = await _publish(client, prefix, [a, b])
-    rec = Recorder()
-
-    await handle_one(client, a, await _take(client, a), *_fns(rec))
-    await client.rpush(processing_list(a), envelope)  # redelivered duplicate
-    await handle_one(client, a, envelope, *_fns(rec))
-
-    assert await client.exists(key) == 1
-
-
-@with_redis
 async def test_missing_payload_fails_loudly_without_calling_handler(client, prefix):
     q = f"{prefix}:q"
-    key, _ = await _publish(client, prefix, [q])
+    key, _ = await _publish(client, prefix, q)
     await client.delete(key)
     rec = Recorder()
 
@@ -131,9 +115,9 @@ async def test_missing_payload_fails_loudly_without_calling_handler(client, pref
 @with_redis
 async def test_interrupted_message_is_requeued_ahead_of_newer_runs(client, prefix):
     q = f"{prefix}:q"
-    _, first = await _publish(client, prefix, [q], private_id=1)
+    _, first = await _publish(client, prefix, q, private_id=1)
     await _take(client, q)  # consumer dies holding it
-    _, second = await _publish(client, prefix, [q], private_id=2)
+    _, second = await _publish(client, prefix, q, private_id=2)
 
     assert await recover_in_flight(client, q) == 1
     assert await client.lrange(q, 0, -1) == [first, second]
@@ -143,7 +127,7 @@ async def test_interrupted_message_is_requeued_ahead_of_newer_runs(client, prefi
 @with_redis
 async def test_gives_up_after_repeated_interruptions(client, prefix):
     q = f"{prefix}:q"
-    key, _ = await _publish(client, prefix, [q])
+    key, _ = await _publish(client, prefix, q)
     raw = await _take(client, q)
     await client.set(f"{q}:attempts:{key}", MAX_ATTEMPTS)  # died MAX times
     rec = Recorder()

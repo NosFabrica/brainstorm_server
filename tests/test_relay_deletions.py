@@ -1,7 +1,7 @@
 """Fetch-free `a`-tag relay deletions (issue 03).
 
-Exercises the pure deletion-event construction (`ta_signing`) and the local-diff
-relay delete-set logic (`upload_nostr_events`) — no relay round-trip.
+Exercises the pure deletion-event construction (`ta_signing`) — no relay
+round-trip. The delete set itself is covered in `test_publish_planning.py`.
 """
 
 import asyncio
@@ -11,7 +11,6 @@ from nostr_sdk import Event, Keys
 
 from app.message_queue_tasks.ta_signing import build_atag_deletion_builders
 from app.message_queue_tasks.upload_nostr_events import (
-    compute_delete_observees,
     get_deletion_events_for_dropped_pubkeys,
 )
 
@@ -71,45 +70,6 @@ def test_build_atag_deletion_builders_signed_event_and_a_tag_share_signing_pubke
 
     assert event.author().to_hex() == pubkey
     assert _a_tags(event)[0].split(":")[1] == pubkey
-
-
-def test_incremental_delete_set_is_previously_minus_currently_published():
-    # "b" stayed (still published) → kept; "x" fell off (was published, now gone)
-    # → deleted; "c" is newly above-cutoff → never published, nothing to delete.
-    observees = compute_delete_observees(
-        previously_published=["b", "x"],
-        currently_published=["b", "c"],
-        below_cutoff=[],
-        sweep_below_cutoff=False,
-    )
-
-    assert observees == ["x"]
-
-
-def test_sweep_below_cutoff_delete_set_also_sweeps_all_below_cutoff():
-    # Same diff as above ("x"), plus the opt-in drift sweep, which deletes every
-    # below-cutoff Observee ("lo") even though it was never in previously/currently.
-    # Gated per-sink on `*_sweep_below_cutoff`, not full-sync.
-    observees = compute_delete_observees(
-        previously_published=["b", "x"],
-        currently_published=["b", "c"],
-        below_cutoff=["lo"],
-        sweep_below_cutoff=True,
-    )
-
-    assert observees == ["lo", "x"]  # sorted union, deduped
-
-
-def test_delete_set_is_empty_when_nothing_dropped():
-    assert (
-        compute_delete_observees(
-            previously_published=["b"],
-            currently_published=["b", "c"],
-            below_cutoff=[],
-            sweep_below_cutoff=False,
-        )
-        == []
-    )
 
 
 def test_get_deletion_events_builds_signed_atag_kind5_without_fetch():

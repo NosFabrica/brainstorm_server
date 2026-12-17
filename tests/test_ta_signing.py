@@ -24,13 +24,15 @@ from app.message_queue_tasks.upload_nostr_events import (
     prepare_ta_inputs,
     sign_publish_events,
 )
-from app.models.grapeRankResult import GrapeRankResult, ScoreCard
+from app.models.runMessages import RunAssertions, ScoreCard
 
 
 def _result(scorecards: list[ScoreCard], changed: list[str] | None = None):
-    return GrapeRankResult(
+    return RunAssertions(
         scorecards={sc["observee"]: sc for sc in scorecards},
-        duration_seconds=0.0,
+        observer="obs",
+        success=True,
+        publishCutoff=0.05,
         changedScorePubkeys=changed or [],
     )
 
@@ -121,7 +123,9 @@ def test_sign_ta_json_matches_the_sdk_builder_and_serializes_per_nip01():
 def test_zero_score_events_carry_zero_counts_and_no_hops():
     keys = Keys.generate()
 
-    events = asyncio.run(get_zero_score_events_for_pubkeys(["gone"], _fake_client(keys)))
+    events = asyncio.run(
+        get_zero_score_events_for_pubkeys(["gone"], _fake_client(keys))
+    )
 
     assert len(events) == 1
     assert events[0].kind().as_u16() == 30382
@@ -219,7 +223,9 @@ def test_sign_publish_events_streams_tas_then_deletions():
     assert [_tags(p)["d"] for p in parsed[:-1]] == [i.observee for i in inputs]
     deletion = parsed[-1]
     assert deletion.kind().as_u16() == 5
-    assert [t.as_vec()[1] for t in deletion.tags().to_vec() if t.as_vec()[0] == "a"] == [
+    assert [
+        t.as_vec()[1] for t in deletion.tags().to_vec() if t.as_vec()[0] == "a"
+    ] == [
         f"30382:{pubkey}:gone-1",
         f"30382:{pubkey}:gone-2",
     ]
@@ -227,9 +233,7 @@ def test_sign_publish_events_streams_tas_then_deletions():
 
 
 def test_sign_publish_events_with_nothing_to_publish_yields_nothing():
-    events = asyncio.run(
-        _collect(sign_publish_events([], [], Keys.generate(), {}))
-    )
+    events = asyncio.run(_collect(sign_publish_events([], [], Keys.generate(), {})))
 
     assert events == []
 

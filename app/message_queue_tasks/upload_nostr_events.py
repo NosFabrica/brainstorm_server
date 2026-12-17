@@ -24,7 +24,7 @@ from app.message_queue_tasks.ta_signing import (
     sign_ta_json,
     zero_ta_input,
 )
-from app.models.grapeRankResult import GrapeRankResult
+from app.models.runMessages import RunAssertions
 from app.repos.brainstorm_nsec import (
     get_last_published_pubkeys_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -48,7 +48,7 @@ logger = loggr.get_logger(__name__)
 
 
 def prepare_ta_inputs(
-    grape_rank_result: GrapeRankResult,
+    assertions: RunAssertions,
     cutoff: float,
     full_sync: bool,
 ) -> list[TaInput]:
@@ -58,9 +58,8 @@ def prepare_ta_inputs(
     Replicates the two filters of the original sign loop: the full-sync /
     changed-score gate (which scorecards to consider this run), then the
     per-scorecard influence cutoff."""
-    scorecards = grape_rank_result["scorecards"]
-    assert scorecards is not None
-    changed_pubkeys = set(grape_rank_result.get("changedScorePubkeys", []))
+    scorecards = assertions["scorecards"]
+    changed_pubkeys = set(assertions.get("changedScorePubkeys", []))
     # Cutoff before the sort: a full run sorts ~150k, not every scorecard (~360k).
     selected = sorted(
         (
@@ -86,39 +85,6 @@ def prepare_ta_inputs(
     ]
 
 
-def _delete_from_sets(
-    fell_off: set[str], below_cutoff: set[str], sweep_below_cutoff: bool
-) -> list[str]:
-    """The delete set from pre-built sets: Observees that fell off
-    (`previously - currently`), plus the whole below-cutoff sweep when enabled."""
-    return sorted(fell_off | below_cutoff if sweep_below_cutoff else fell_off)
-
-
-def compute_delete_observees(
-    previously_published: list[str],
-    currently_published: list[str],
-    below_cutoff: list[str],
-    sweep_below_cutoff: bool,
-) -> list[str]:
-    """The relay's delete set — computed from a local diff, no relay read.
-
-    Default: `previously_published - currently_published` (everything we'd
-    published that is no longer above cutoff; this subsumes both genuine removals
-    and below-cutoff drops, including ones the algo never reported).
-
-    `sweep_below_cutoff` additionally deletes every below-cutoff Observee, reaping
-    orphans the diff can't see (legacy sub-cutoff rows, best-effort-write
-    leftovers). Nearly all of those were never published, so the sweep is mostly
-    no-op deletes that still cost a kind-5 tombstone — hence its own gate
-    (`settings.relay_sweep_below_cutoff`), NOT tied to full-sync: full-sync
-    re-asserts, it does not decide what to delete."""
-    return _delete_from_sets(
-        set(previously_published) - set(currently_published),
-        set(below_cutoff),
-        sweep_below_cutoff,
-    )
-
-
 class PublishPlan(NamedTuple):
     """What one publish run does with an algo result, decided up front.
 
@@ -130,33 +96,25 @@ class PublishPlan(NamedTuple):
 
 
 def plan_publish(
-    grape_rank_result: GrapeRankResult,
+    assertions: RunAssertions,
     previously_published: list[str],
     cutoff: float,
-    sweep_below_cutoff: bool = False,
 ) -> PublishPlan:
     """Decide the delete set + the new published-state from one algo result, with
     no relay read. Pure, so the whole publish decision is testable against algo
     results without DB/relay/signing.
 
-    The delete set does NOT depend on full-sync — that decides what is
-    re-asserted, not what is deleted (see `compute_delete_observees`)."""
-    scorecards = grape_rank_result["scorecards"]
-    assert scorecards is not None
-    currently_published: list[str] = []
-    above: set[str] = set()
-    below: set[str] = set()
-    for sc in scorecards.values():
-        if round(sc["influence"], 2) >= cutoff:
-            currently_published.append(sc["observee"])
-            above.add(sc["observee"])
-        else:
-            below.add(sc["observee"])
-
-    fell_off = set(previously_published) - above
-    return PublishPlan(
-        currently_published, _delete_from_sets(fell_off, below, sweep_below_cutoff)
-    )
+    The deletes are the local diff `previously - currently published`, which also
+    catches drops the algo never reported. They do NOT depend on full-sync: that
+    decides what is re-asserted, not what is deleted."""
+    scorecards = assertions["scorecards"]
+    currently_published = [
+        sc["observee"]
+        for sc in scorecards.values()
+        if round(sc["influence"], 2) >= cutoff
+    ]
+    fell_off = set(previously_published) - set(currently_published)
+    return PublishPlan(currently_published, sorted(fell_off))
 
 
 def pin_compromised(
@@ -323,24 +281,23 @@ async def init_nostr_client(secret_key_nsec: str) -> Client:
 
 
 def get_ta_inputs(
-    grape_rank_result: GrapeRankResult,
+    assertions: RunAssertions,
     relay_full_sync: bool | None = None,
 ) -> list[TaInput]:
-    assert grape_rank_result["scorecards"] is not None
     # Resolved per-run mode (settings default OR a per-run force_full override);
     # callers without an override pass None and get the env default.
     if relay_full_sync is None:
         relay_full_sync = settings.relay_full_sync
-    changed_pubkeys = set(grape_rank_result.get("changedScorePubkeys", []))
+    changed_pubkeys = set(assertions.get("changedScorePubkeys", []))
     # relay_full_sync=True republishes every above-cutoff TA (reconciliation /
     # drift correction); False publishes only changed scores (steady state).
     logger.info(
         f"relay_full_sync={relay_full_sync}: publishing "
         f"{'all above-cutoff' if relay_full_sync else f'{len(changed_pubkeys)} changed-score'} "
-        f"pubkeys out of {len(grape_rank_result['scorecards'])} scorecards"
+        f"pubkeys out of {len(assertions['scorecards'])} near or above cutoff"
     )
     return prepare_ta_inputs(
-        grape_rank_result,
+        assertions,
         cutoff=settings.cutoff_of_valid_graperank_scores,
         full_sync=relay_full_sync,
     )
@@ -448,12 +405,14 @@ async def process_nostr_upload_message(message: dict):
     # if not is_success:
     #     return
 
-    grape_rank_result: GrapeRankResult = message["result"]
-    scorecards = grape_rank_result.get("scorecards")
+    assertions: RunAssertions = message["result"]
+    scorecards = assertions.get("scorecards")
     run_id = message["private_id"]
+    # The Observer's own card is always sent, so none means nothing was calculated;
+    # publishing that would delete every TA.
     if not scorecards:
         # A failed calc closes this stage in its own consumer.
-        if grape_rank_result.get("success"):
+        if assertions.get("success"):
             logger.warning(
                 f"TA publish: run={run_id} has no scorecards, nothing to publish"
             )
@@ -465,7 +424,7 @@ async def process_nostr_upload_message(message: dict):
                 )
                 await db.commit()
         return
-    observer = next(iter(scorecards.values()))["observer"]
+    observer = assertions["observer"]
     timings: dict[str, float] = {}
     counts: dict[str, int | float] = {"n_scorecards": len(scorecards)}
     run_start = time.perf_counter()
@@ -512,6 +471,14 @@ async def process_nostr_upload_message(message: dict):
                 await db.commit()
 
     try:
+        # The worker leaves out cards below its cutoff; against a lower one here
+        # they would read as dropped and be deleted.
+        cutoff = settings.cutoff_of_valid_graperank_scores
+        if assertions["publishCutoff"] > cutoff:
+            raise ValueError(
+                f"the worker's publish cutoff {assertions['publishCutoff']} "
+                f"is above CUTOFF_OF_VALID_GRAPERANK_SCORES={cutoff}"
+            )
         keys = Keys.parse(secret_key=nsec_db_obj.nsec)
 
         await ensure_assistant_kind0_published(
@@ -519,9 +486,7 @@ async def process_nostr_upload_message(message: dict):
         )
 
         with _timed(timings, "prepare"):
-            ta_inputs = get_ta_inputs(
-                grape_rank_result, relay_full_sync=relay_full_sync
-            )
+            ta_inputs = get_ta_inputs(assertions, relay_full_sync=relay_full_sync)
 
         with _timed(timings, "last_published"):
             async with db_session() as db:
@@ -536,10 +501,9 @@ async def process_nostr_upload_message(message: dict):
             # Fetch-free local-diff delete set; catches drops the algo never
             # reported. Independent of full-sync: that re-asserts, it does not delete.
             plan = plan_publish(
-                grape_rank_result,
+                assertions,
                 previously_published=previously_published_pubkeys,
                 cutoff=settings.cutoff_of_valid_graperank_scores,
-                sweep_below_cutoff=settings.relay_sweep_below_cutoff,
             )
             ta_inputs, plan = pin_compromised(ta_inputs, plan, compromised)
             currently_published_pubkeys = plan.currently_published
@@ -547,14 +511,6 @@ async def process_nostr_upload_message(message: dict):
         counts["n_compromised_zeroed"] = sum(
             1 for i in ta_inputs if i.observee in compromised
         )
-        # A sweep is a backlog-draining mode, not a steady state — say so loudly
-        # so it can't sit on unnoticed, billing no-op deletes every run.
-        if settings.relay_sweep_below_cutoff:
-            logger.warning(
-                f"below-cutoff sweep ENABLED for observer {observer}: every run "
-                f"reaps every below-cutoff Observee. Turn RELAY_SWEEP_BELOW_CUTOFF "
-                f"back off once the orphan backlog has drained."
-            )
         counts["n_above_cutoff"] = len(currently_published_pubkeys)
         counts["n_relay_deletes"] = len(plan.deletes)
         counts["n_deletion_events"] = -(-len(plan.deletes) // DELETION_COORDS_PER_EVENT)

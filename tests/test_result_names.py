@@ -25,18 +25,12 @@ def users(monkeypatch):
 def _by_id():
     return {
         "observer": OBSERVER,
-        "scorecards": None,
         "scorecardsById": {
             "1": {"hops": 0, "influence": 1.0},
             "2": {"hops": 1, "influence": 0.5, "trusted_followers": 3},
         },
         "changedScoreIds": [2],
-        "droppedBelowCutoffIds": [],
-        "neo4jWriteIds": [2],
-        "neo4jClearIds": [3],
-        "changedScorePubkeys": None,
-        "neo4jWritePubkeys": None,
-        "neo4jClearPubkeys": None,
+        "clearIds": [3],
         "rounds": 7,
         "success": True,
     }
@@ -46,6 +40,7 @@ def test_an_id_named_result_becomes_the_pubkey_form(users):
     result = _by_id()
     asyncio.run(result_names.name_by_pubkey(result))
     assert result == {
+        "observer": OBSERVER,
         "scorecards": {
             OBSERVER: {
                 "hops": 0,
@@ -62,9 +57,7 @@ def test_an_id_named_result_becomes_the_pubkey_form(users):
             },
         },
         "changedScorePubkeys": [ALICE],
-        "droppedBelowCutoffPubkeys": [],
-        "neo4jWritePubkeys": [ALICE],
-        "neo4jClearPubkeys": [BOB],
+        "clearPubkeys": [BOB],
         "rounds": 7,
         "success": True,
     }
@@ -72,18 +65,30 @@ def test_an_id_named_result_becomes_the_pubkey_form(users):
     assert users == [[1, 2, 3]]
 
 
-def test_a_write_list_that_was_not_computed_still_means_write_everything():
+def test_a_list_the_queue_is_not_sent_stays_absent():
     result = _by_id()
-    result["neo4jWriteIds"] = None
+    del result["clearIds"]
     asyncio.run(result_names.name_by_pubkey(result))
-    assert result["neo4jWritePubkeys"] is None
+    assert "clearPubkeys" not in result
 
 
-def test_a_pubkey_named_result_is_left_alone(users):
-    result = {"scorecards": {ALICE: {"observee": ALICE}}, "success": True}
-    before = {"scorecards": {ALICE: {"observee": ALICE}}, "success": True}
+def test_a_message_with_no_cards_still_names_its_clears(users):
+    result = {
+        "observer": OBSERVER,
+        "success": True,
+        "scorecardsById": {},
+        "clearIds": [3],
+    }
     asyncio.run(result_names.name_by_pubkey(result))
-    assert result == before and users == []
+    assert result["scorecards"] == {} and result["clearPubkeys"] == [BOB]
+    assert users == [[3]]
+
+
+def test_a_result_naming_no_users_is_left_alone(users):
+    counts = {"observer": OBSERVER, "countValues": {"high": {"0": 1}}, "success": True}
+    before = dict(counts)
+    asyncio.run(result_names.name_by_pubkey(counts))
+    assert counts == before and users == []
     failure = {"scorecards": None, "success": False}
     asyncio.run(result_names.name_by_pubkey(failure))
     assert failure == {"scorecards": None, "success": False}

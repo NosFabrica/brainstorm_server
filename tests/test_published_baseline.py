@@ -12,7 +12,7 @@ from app.message_queue_tasks.upload_nostr_events import (
     plan_publish,
     published_state_to_persist,
 )
-from app.models.grapeRankResult import GrapeRankResult, ScoreCard
+from app.models.runMessages import RunAssertions, ScoreCard
 
 CUTOFF = 0.05
 
@@ -54,11 +54,13 @@ def test_retained_failed_delete_is_re_deleted_on_the_next_run():
     # End-to-end of the fix: last run failed to delete 'gone' so the coarse
     # variant retained it in the baseline. Next (clean) run's fell_off must
     # include it, so the relay delete is retried.
-    run = GrapeRankResult(
+    run = RunAssertions(
         scorecards={
             "a": ScoreCard(observer="obs", observee="a", influence=0.9, hops=1)
         },
-        duration_seconds=0.0,
+        observer="obs",
+        success=True,
+        publishCutoff=0.05,
         changedScorePubkeys=[],
     )
     plan = plan_publish(
