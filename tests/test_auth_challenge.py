@@ -55,7 +55,7 @@ def redis(monkeypatch) -> _FakeRedis:
 
 @pytest.fixture
 def observer_create(monkeypatch) -> AsyncMock:
-    mock = AsyncMock()
+    mock = AsyncMock(return_value=(object(), False))
     monkeypatch.setattr(
         auth_service, "get_or_create_brainstorm_observer_nsec_by_pubkey_on_db", mock
     )

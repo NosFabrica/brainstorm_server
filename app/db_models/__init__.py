@@ -4,9 +4,11 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -155,6 +157,10 @@ class BrainstormNostrRelayTransfer(TimestampMixin, Base):
     )
 
 
+LOGIN_CLIENT_TAG_LENGTH = 64
+LOGIN_CLIENT_LENGTH = 255
+
+
 class BrainstormNsec(TimestampMixin, Base):
     __tablename__ = "brainstorm_nsec"
     nsec: Mapped[str] = mapped_column(String, nullable=False)
@@ -227,6 +233,46 @@ class BrainstormNsec(TimestampMixin, Base):
         nullable=False,
         server_default=SchedulingSource.DEFAULT.value,
         default=SchedulingSource.DEFAULT.value,
+    )
+    # The login client that created the account; null when created another way.
+    signup_client: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_LENGTH), nullable=True
+    )
+
+
+class LoginClient(Base):
+    """One row per (user, client) they logged in from; see auth_service."""
+
+    __tablename__ = "login_client"
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    pubkey: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("brainstorm_nsec.pubkey", ondelete="CASCADE"),
+        nullable=False,
+    )
+    client_tag: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_TAG_LENGTH), nullable=True
+    )
+    origin_host: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_LENGTH), nullable=True
+    )
+    client: Mapped[str | None] = mapped_column(
+        String(LOGIN_CLIENT_LENGTH),
+        Computed("coalesce(client_tag, origin_host)", persisted=True),
+    )
+    login_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    first_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "pubkey",
+            "client",
+            name="uq_login_client_pubkey_client",
+            postgresql_nulls_not_distinct=True,
+        ),
     )
 
 

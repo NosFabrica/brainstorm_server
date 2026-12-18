@@ -24,7 +24,7 @@ First, modify the DB files
 
 ## Authenticating (for client apps)
 
-See [docs/authentication.md](docs/authentication.md): how a new user signs in, session tokens vs NIP-98, and the `client` tag.
+Start at [docs/integrating.md](docs/integrating.md): signing a user in, identifying your app with the `client` tag, and getting the user scored. [docs/authentication.md](docs/authentication.md) has the full auth reference.
 
 ## How to check the API project's documentation
 

@@ -13,10 +13,10 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import text
 
-import app.message_queue_tasks.write_neo4j_results as writer_module
+import app.message_queue_tasks.write_scorecards as writer_module
 from app.core.config import settings
 from app.core.scorecard_database import dispose_scorecard_engine, scorecard_session
-from app.message_queue_tasks.write_neo4j_results import process_neo4j_write_message
+from app.message_queue_tasks.write_scorecards import process_scorecards_message
 from app.repos.scorecard_repo import clear_scores_about_on_db
 from app.repos.user_id_repo import ids_for
 from app.services import user_service
@@ -106,11 +106,14 @@ def _scorecards(observer, observees) -> dict:
 @pytest.mark.parametrize("threshold", [0.02, 0.03, 0.13, 0.5, 1.0])
 def test_the_list_follows_the_snapshot_rule(writer, threshold):
     async def test(observer, observees):
-        await process_neo4j_write_message(
+        await process_scorecards_message(
             {
                 "private_id": 1,
                 "result": {
                     "success": True,
+                    "observer": observer,
+                    "fullScores": True,
+                    "clearPubkeys": [],
                     "scorecards": _scorecards(observer, observees),
                 },
             }
@@ -141,11 +144,14 @@ def test_no_scorecards_is_no_whitelist_and_a_write_stamps_it(writer, monkeypatch
                 await user_service.get_whitelisted_pubkeys_of_observer(db, observer)
                 == []
             )
-        await process_neo4j_write_message(
+        await process_scorecards_message(
             {
                 "private_id": 1,
                 "result": {
                     "success": True,
+                    "observer": observer,
+                    "fullScores": True,
+                    "clearPubkeys": [],
                     "scorecards": _scorecards(observer, observees),
                 },
             }

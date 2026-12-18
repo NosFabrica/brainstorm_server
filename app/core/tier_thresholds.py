@@ -8,8 +8,10 @@ DEFAULT_VERIFIED_THRESHOLD is NOT the live verified line: that is per-
 relationship and comes from the observer's saved preset (see
 app.services.verified_cutoffs). It equals DEFAULT's seeded follower cutoff and
 survives only as a fallback, for when a preset can't be read
-(`FALLBACK_VERIFIED_CUTOFFS`) or a run has no params snapshot
-(`verified_line_for_run`).
+(`FALLBACK_VERIFIED_CUTOFFS`).
+
+The GrapeRank worker restates `classify_tier` to count a run's tiers
+(`TierCounts.java`); keep them in step.
 """
 
 TIER_HIGH = 0.50

@@ -22,7 +22,6 @@ from app.repos.tagging_repo import (
     upsert_user_tagging_on_db,
 )
 from app.services.tagging_parse import TagElement, UserTagging
-import app.services.trusted_list_service as svc_module
 from app.services.trusted_list_build import TRUSTED_LIST_KIND, compute_d_tag
 from tests.integration.preset_graph import fresh_driver
 from tests.integration.scorecards import needs_scorecard_db
@@ -137,13 +136,10 @@ def test_publish_retract_idempotence_and_observer_scoping():
     asserter = Keys.generate().public_key().to_hex()
     d_tag = compute_d_tag(observer, TAG_AUTHOR, "podcaster")
 
-    async def _go(fresh_neo):
-        # Both the asyncpg pool and the Neo4j driver are module-level
-        # singletons that bind to the first event loop touching them. Other
-        # integration tests bind them first, so this test disposes the pool and
-        # runs the service against a Neo4j driver created inside THIS loop.
+    async def _go():
+        # The asyncpg pool binds to the first event loop touching it, and other
+        # integration tests bind it first: dispose it so it rebuilds on this one.
         await engine.dispose()
-        svc_module.neo4j_driver = fresh_neo
         await seed_scored_users({asserter: 0.9}, observer)
         await seed_scored_users({asserter: 0.9}, observer_y)
         try:
@@ -210,16 +206,7 @@ def test_publish_retract_idempotence_and_observer_scoping():
             await drv.close()
             await engine.dispose()
 
-    async def _outer():
-        fresh_neo = fresh_driver()
-        original = svc_module.neo4j_driver
-        try:
-            return await _go(fresh_neo)
-        finally:
-            svc_module.neo4j_driver = original
-            await fresh_neo.close()
-
-    first, after_publish, second, third, after_retract, y_slots = asyncio.run(_outer())
+    first, after_publish, second, third, after_retract, y_slots = asyncio.run(_go())
 
     # Run 1 published a real list with the target as a member.
     assert first.published == 1

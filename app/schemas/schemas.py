@@ -152,6 +152,19 @@ class AdminUserListItem(BaseModel):
     latest_algorithm: str | None
     scheduling_id: int | None
     scheduling_name: str
+    signup_client: str | None
+    last_client: str | None
+
+
+class AdminLoginClient(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    client: str | None
+    client_tag: str | None
+    origin_host: str | None
+    login_count: int
+    first_seen: datetime
+    last_seen: datetime
 
 
 class RelayAudit(BaseModel):

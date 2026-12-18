@@ -7,6 +7,7 @@ Needs ``SCORECARD_DB_URL`` and the local Neo4j::
 
 import asyncio
 import secrets
+import time
 
 import pytest
 from neo4j import AsyncGraphDatabase
@@ -32,7 +33,13 @@ def _pk() -> str:
 
 
 def _kind3(author: str, follows: list[str]) -> dict:
-    return {"pubkey": author, "kind": 3, "tags": [["p", pk] for pk in follows]}
+    return {
+        "id": _pk(),
+        "pubkey": author,
+        "kind": 3,
+        "created_at": int(time.time()),
+        "tags": [["p", pk] for pk in follows],
+    }
 
 
 async def _nodes(session, pubkeys) -> dict[str, int | None]:

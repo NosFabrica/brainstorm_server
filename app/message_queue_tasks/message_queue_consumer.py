@@ -4,11 +4,7 @@ import json
 from app.core.database import db_session
 from app.core.loggr import loggr
 from app.core.redis_db import get_redis_client
-from app.core.tier_thresholds import (
-    DEFAULT_VERIFIED_THRESHOLD,
-    TIER_NAMES,
-    classify_tier,
-)
+from app.core.tier_thresholds import TIER_NAMES
 from app.db_models import BrainstormRequestStatus
 from app.message_queue_tasks.ingest_gate import may_ingest
 from app.message_queue_tasks.process_strfry_event import process_strfry_event
@@ -17,120 +13,50 @@ from app.message_queue_tasks.set_brainstorm_request_as_ongoing import (
     process_job_started_message,
 )
 from app.message_queue_tasks.upload_nostr_events import process_nostr_upload_message
-from app.message_queue_tasks.write_neo4j_results import process_neo4j_write_message
-from app.models.grapeRankResult import GrapeRankResult
+from app.message_queue_tasks.write_scorecards import process_scorecards_message
+from app.models.runMessages import RunSummary
 from app.neo4j_db.driver import driver as neo4j_driver
 from app.neo4j_db.schema import ensure_schema
 from app.repos.brainstorm_nsec import update_last_time_calculated_graperank_on_db
 from app.repos.brainstorm_request_repo import (
-    select_brainstorm_request_by_id_on_db,
     update_brainstorm_request_internal_publication_status_by_id_on_db,
     update_brainstorm_request_result_by_id_on_db,
     update_brainstorm_request_ta_status_by_id_on_db,
 )
-from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
 from app.schemas.error_codes import ErrorCode
-from app.schemas.graperank_schemas import GrapeRankPresetParams
 from app.schemas.schemas import GrapeRankError
-from app.services.verified_cutoffs import build_cutoffs_from_params
 
 logger = loggr.get_logger(__name__)
 
-RESULTS_QUEUE_NAME = "results_message_queue"
-UPLOAD_NOSTR_RESULTS_QUEUE_NAME = "nostr_results_message_queue"
-WRITE_NEO4J_RESULTS_QUEUE_NAME = "write_neo4j_message_queue"
+SUMMARY_QUEUE_NAME = "run:summary"
+ASSERTIONS_QUEUE_NAME = "run:assertions"
+SCORECARDS_QUEUE_NAME = "run:scorecards"
 STRFRY_EVENTS_QUEUE_NAME = "strfry:events"
 JOB_STARTED_QUEUE_NAME = "job_started_queue"
 
 
-def verified_line_for_run(request_row) -> float:
-    """The verified line THIS run computed under.
-
-    `count_values` is history, so it buckets against the run's own snapshotted
-    `graperank_params`, never the observer's preset as it stands today. A row
-    with no snapshot (predating the column) or an unreadable one falls back to
-    the baseline rather than failing the result write.
-    """
-    params = getattr(request_row, "graperank_params", None)
-    if not params:
-        return DEFAULT_VERIFIED_THRESHOLD
-    try:
-        return build_cutoffs_from_params(GrapeRankPresetParams(**params)).verified_line
-    except (TypeError, ValueError):
-        logger.warning(
-            "Unusable graperank_params snapshot on the run; "
-            "bucketing count_values against the baseline line instead"
-        )
-        return DEFAULT_VERIFIED_THRESHOLD
-
-
-def bucket_scorecards_by_confidence_and_hops(
-    scorecards, verified_line: float
-) -> dict[str, dict[int, int]]:
-    """`count_values` for one run's scorecards.
-
-    Buckets by (tier, hops) through `classify_tier` — the same fallthrough the
-    read endpoints apply — so stored history and the observer's live /stats agree.
-    """
-    number_by_confidence_by_hops: dict[str, dict[int, int]] = {
-        name: {} for name in TIER_NAMES
-    }
-
-    for scorecard in (scorecards or {}).values():
-        influence = scorecard["influence"]
-        confidence = classify_tier(
-            influence, scorecard.get("trusted_reporters", 0), verified_line
-        )
-        by_hops = number_by_confidence_by_hops[confidence]
-        # int(): a pre-cutover worker sends 3.0, which would bucket as "3.0"
-        hops = int(scorecard["hops"])
-        by_hops[hops] = by_hops.get(hops, 0) + 1
-
-    return number_by_confidence_by_hops
-
-
 async def process_message(message: dict):
-    grape_rank_result: GrapeRankResult = message["result"]
-    scorecards = grape_rank_result.get("scorecards")
-    error = grape_rank_result.get("error")
-
+    summary: RunSummary = message["result"]
+    error = summary.get("error")
+    success = bool(summary.get("success"))
     status = (
-        BrainstormRequestStatus.SUCCESS
-        if grape_rank_result.get("success")
-        else BrainstormRequestStatus.FAILURE
+        BrainstormRequestStatus.SUCCESS if success else BrainstormRequestStatus.FAILURE
     )
-
-    # Observer is constant across a run's scorecards; read it non-mutatingly
-    # (do NOT popitem — that drops one scorecard from the loops below).
-    pubkey: str | None = None
-    if scorecards:
-        pubkey = next(iter(scorecards.values()))["observer"]
+    # Counted by the worker, on this run's own verified line and without the
+    # compromised accounts. Only a failure result may lack it.
+    count_values = summary.get("countValues")
+    if count_values is None:
+        if success:
+            raise ValueError("a successful result carries no countValues")
+        count_values = {name: {} for name in TIER_NAMES}
+    observer = summary.get("observer")
 
     async with db_session() as db:
-        # The line THIS run used, so stored history and live /stats agree.
-        request_row = await select_brainstorm_request_by_id_on_db(
-            db, message["private_id"]
-        )
-        # A compromised account is counted in no band and whitelisted by no one
-        # (app/services/compromised_service.py).
-        compromised = (
-            await select_compromised_pubkeys_on_db(db) if scorecards else set()
-        )
-        counted = (
-            {k: sc for k, sc in scorecards.items() if sc["observee"] not in compromised}
-            if scorecards and compromised
-            else scorecards
-        )
-        number_by_confidence_by_hops = bucket_scorecards_by_confidence_and_hops(
-            counted,
-            verified_line_for_run(request_row),
-        )
-
         await update_brainstorm_request_result_by_id_on_db(
             db,
             brainstorm_request_id=message["private_id"],
             status=status,
-            count_values=json.dumps(number_by_confidence_by_hops),
+            count_values=json.dumps(count_values),
             error=(
                 GrapeRankError.model_validate(error).model_dump(exclude={"severity"})
                 if error
@@ -138,7 +64,7 @@ async def process_message(message: dict):
             ),
         )
         if status == BrainstormRequestStatus.FAILURE:
-            # Calc failed -> the publish + neo4j-write stages never run; mark
+            # Calc failed -> the publish + scorecard-write stages never run; mark
             # them terminal so the row isn't forever "in pipeline".
             await update_brainstorm_request_ta_status_by_id_on_db(
                 db,
@@ -150,8 +76,8 @@ async def process_message(message: dict):
                 brainstorm_request_id=message["private_id"],
                 status=BrainstormRequestStatus.FAILURE,
             )
-        if pubkey:
-            await update_last_time_calculated_graperank_on_db(db, pubkey)
+        if observer:
+            await update_last_time_calculated_graperank_on_db(db, observer)
         await db.commit()
 
 
@@ -201,7 +127,7 @@ async def _fail_ta_stage(message: dict, reason: str) -> None:
         await db.commit()
 
 
-async def _fail_neo4j_stage(message: dict, reason: str) -> None:
+async def _fail_scorecards_stage(message: dict, reason: str) -> None:
     async with db_session() as db:
         await update_brainstorm_request_internal_publication_status_by_id_on_db(
             db,
@@ -212,7 +138,7 @@ async def _fail_neo4j_stage(message: dict, reason: str) -> None:
 
 
 async def consume_messages():
-    await _consume_results(RESULTS_QUEUE_NAME, process_message, _fail_result_stage)
+    await _consume_results(SUMMARY_QUEUE_NAME, process_message, _fail_result_stage)
 
 
 async def wait_until_graph_db_is_populated():
@@ -285,17 +211,17 @@ async def consume_strfry_plugin_messages():
 
 async def consume_nostr_upload_messages():
     await _consume_results(
-        UPLOAD_NOSTR_RESULTS_QUEUE_NAME,
+        ASSERTIONS_QUEUE_NAME,
         process_nostr_upload_message,
         _fail_ta_stage,
     )
 
 
-async def consume_neo4j_write_messages():
+async def consume_scorecards_messages():
     await _consume_results(
-        WRITE_NEO4J_RESULTS_QUEUE_NAME,
-        process_neo4j_write_message,
-        _fail_neo4j_stage,
+        SCORECARDS_QUEUE_NAME,
+        process_scorecards_message,
+        _fail_scorecards_stage,
     )
 
 

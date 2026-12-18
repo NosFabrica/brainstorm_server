@@ -28,9 +28,7 @@ SCHEMA: tuple[SchemaItem, ...] = (
         "CREATE CONSTRAINT nostr_user_user_id IF NOT EXISTS"
         " FOR (u:NostrUser) REQUIRE u.user_id IS UNIQUE",
     ),
-    # Temporary: lets the worker read penalised NIP-05 statuses without one
-    # property read per reached user while score properties are still on the
-    # nodes. Drop it once they are gone.
+    # The worker's Neo4j path reads every penalised NIP-05 status in one query.
     SchemaItem(
         "nostr_user_nip05_status",
         "CREATE INDEX nostr_user_nip05_status IF NOT EXISTS"
