@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import json
+import math
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 
@@ -30,7 +31,7 @@ from app.repos.brainstorm_request_repo import (
     select_latest_blocking_manual_request_at_on_db,
     select_latest_brainstorm_request_on_db,
 )
-from app.repos.scorecard_repo import observees_at_or_above, observer_written_at
+from app.repos.scorecard_repo import observee_pubkeys_at_or_above, observer_written_at
 from app.repos.user_repo import (
     CountsAndInfluence,
     SubjectOverview,
@@ -409,12 +410,22 @@ async def get_whitelisted_pubkeys_of_observer(
     filtered the way the snapshot was built (Influence rounded to two decimals,
     at or above the validity cutoff)."""
     line = max(threshold, settings.cutoff_of_valid_graperank_scores)
-    # Rounded here, not in SQL: Postgres rounds a half up, Python to even on the
-    # float's own value, and the snapshot was rounded by Python.
-    scored = await observees_at_or_above(pubkey, line - 0.01)
-    return sorted(
-        observee for observee, influence in scored if round(influence, 2) >= line
-    )
+    return sorted(await observee_pubkeys_at_or_above(pubkey, rounding_floor(line)))
+
+
+def rounding_floor(line: float) -> float:
+    """The smallest float that Python rounds to two decimals at or above `line`.
+
+    Lets SQL compare stored Influence as is: Postgres rounds a half up, Python
+    to even on the float's own value, and the snapshot was rounded by Python."""
+    below, at = line - 0.01, line + 0.01
+    while math.nextafter(below, math.inf) < at:
+        middle = below + (at - below) / 2
+        if round(middle, 2) >= line:
+            at = middle
+        else:
+            below = middle
+    return at
 
 
 async def whitelist_updated_at(db: AsyncDBSession, pubkey: str) -> datetime | None:

@@ -385,6 +385,20 @@ async def get_ta_observees_for_observer(
     }
 
 
+async def observee_pubkeys_at_or_above(observer: str, floor: float) -> list[str]:
+    """Pubkeys of everyone the Observer scores at or above `floor`, unordered."""
+    async with scorecard_session() as db:
+        rows = await db.execute(
+            text(f"""
+                SELECT u.pubkey
+                FROM scorecard s JOIN nostr_user u ON u.id = s.observee_id
+                WHERE s.observer_id = {_OBSERVER_ID} AND s.influence >= :floor
+                """),
+            {"observer": observer, "floor": floor},
+        )
+        return list(rows.scalars())
+
+
 # ----------------- sections: tier, sort and page in SQL -----------------
 
 
