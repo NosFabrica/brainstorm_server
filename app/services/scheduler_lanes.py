@@ -55,27 +55,21 @@ async def enqueue_calc_request(
     lane = resolve_scheduler_lane(trigger_source, scheduling)
     compromised = sorted(await select_compromised_pubkeys_on_db(db))
     params = getattr(instance, "graperank_params", None)
-    if (
-        designated_pubkeys
-        or compromised
-        or worker_graph
-        or full_scores
-        or params is not None
-    ):
-        payload = instance.model_dump(mode="json")
-        if params is not None:
-            # The run's params under the name every algorithm reads; `graperank_params`
-            # stays in the message for a worker from before it.
-            payload["params"] = params
-        if designated_pubkeys:
-            payload["designated_pubkeys"] = designated_pubkeys
-        if compromised:
-            payload["compromised_pubkeys"] = compromised
-        if worker_graph:
-            payload["worker_graph"] = worker_graph
-        if full_scores:
-            payload["full_scores"] = True
-        message = json.dumps(payload)
-    else:
-        message = instance.model_dump_json()
+    payload = instance.model_dump(mode="json")
+    if params is not None:
+        # The run's params under the name every algorithm reads; `graperank_params`
+        # stays in the message for a worker from before it.
+        payload["params"] = params
+    if designated_pubkeys:
+        payload["designated_pubkeys"] = designated_pubkeys
+    if compromised:
+        payload["compromised_pubkeys"] = compromised
+    if worker_graph:
+        payload["worker_graph"] = worker_graph
+    if full_scores:
+        payload["full_scores"] = True
+    # `run:scorecards` as columns by User id (`write_scorecards`); a worker from
+    # before them ignores this and sends cards.
+    payload["score_columns"] = True
+    message = json.dumps(payload)
     await redis_client.rpush(lane, message)  # type: ignore[misc]

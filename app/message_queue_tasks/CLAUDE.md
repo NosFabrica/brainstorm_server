@@ -118,6 +118,8 @@ Persist floor: the worker never sends a score at or below its `INFLUENCE_PERSIST
 (default 0.0001). `clearPubkeys` lists the ones still stored, and the writer
 deletes them every run. No stored score = Influence at or below the floor, or out of reach.
 
+**Columns, by User id.** The server asks for them (`score_columns` on the queue message, `scheduler_lanes`), and the worker then sends `columns` (`ids`, `influence`, `hops`, one array per extra) and `clearIds` instead of a card per user. They are written by id (`set_observer_scores_by_id_on_db` and its two clears): no pubkey is looked up for them, and a compromised account's id is found once. `result_extras` refuses a message whose columns differ in length or lack `ids`, `influence`, `hops` or a declared extra. An older worker ignores the ask and sends cards, which are written by pubkey as before.
+
 **One transaction per run:** the listed
 scorecards upserted, the clear set deleted and, when the unreached clear is due, every row not in
 the message deleted.

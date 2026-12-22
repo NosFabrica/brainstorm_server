@@ -19,14 +19,36 @@ class MissingExtras(ValueError):
         self.missing = missing
 
 
+class MalformedColumns(ValueError):
+    """A columns message without ids, Influence or hops, or with a column whose
+    length is not the number of ids."""
+
+
+CORE_COLUMNS = ("ids", "influence", "hops")
+
+
 def check_declared_extras(result: dict[str, Any]) -> None:
-    """Raises `MissingExtras`, or `UnknownScoreAlgorithm` for an algorithm the
-    server has no declaration of. A message that names no extras is from a
-    worker before they were named, and is left to the consumers' defaults."""
+    """Raises `MissingExtras`, `MalformedColumns`, or `UnknownScoreAlgorithm` for
+    an algorithm the server has no declaration of. A message that names no
+    extras is from a worker before they were named, and is left to the
+    consumers' defaults."""
     sent = result.get("extras")
     if sent is None:
         return
     algorithm = result.get("algorithm") or DEFAULT_SCORE_ALGORITHM
-    missing = [name for name in descriptor_for(algorithm).extras if name not in sent]
+    declared = descriptor_for(algorithm).extras
+    missing = [name for name in declared if name not in sent]
+    columns = result.get("columns")
+    if columns is not None:
+        absent = [name for name in CORE_COLUMNS if name not in columns]
+        if absent:
+            raise MalformedColumns(f"columns message lacks {', '.join(absent)}")
+        rows = len(columns["ids"])
+        uneven = [name for name, column in columns.items() if len(column) != rows]
+        if uneven:
+            raise MalformedColumns(
+                f"columns {', '.join(uneven)} do not have {rows} rows"
+            )
+        missing += [n for n in declared if n not in columns and n not in missing]
     if missing:
         raise MissingExtras(algorithm, missing)

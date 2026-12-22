@@ -55,8 +55,11 @@ class RunAssertions(ScoredBy):
     changedScorePubkeys: list[str]
 
 
-class RunScorecards(ScoredBy):
-    """`run:scorecards`: the cards to store."""
+class RunScorecards(ScoredBy, total=False):
+    """`run:scorecards`: the scores to store. Either `columns` with `clearIds`
+    (by User id: `ids`, `influence`, `hops` and one array per extra), which the
+    server asks for with `score_columns`, or, from an older worker, `scorecards`
+    with `clearPubkeys`."""
 
     observer: str
     success: bool
@@ -65,3 +68,5 @@ class RunScorecards(ScoredBy):
     scorecards: dict[str, ScoreCard]
     # Stored scores now at or below the persist floor: cleared, never written.
     clearPubkeys: list[str]
+    columns: dict[str, list[Any]]
+    clearIds: list[int]

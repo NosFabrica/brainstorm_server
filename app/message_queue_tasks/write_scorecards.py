@@ -1,6 +1,7 @@
 import time
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from itertools import repeat
 
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
@@ -21,15 +22,22 @@ from app.repos.brainstorm_request_repo import (
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
 from app.repos.scorecard_repo import (
     ScoreRow,
+    ScoreRowById,
+    clear_observer_scores_by_id_on_db,
     clear_observer_scores_on_db,
+    clear_unreached_scores_by_id_on_db,
     clear_unreached_scores_on_db,
     mark_observer_written_on_db,
     observer_id_on_db,
+    set_observer_scores_by_id_on_db,
     set_observer_scores_on_db,
 )
+from app.repos.user_id_repo import ids_for
 from app.utils.datetimes import utc_now
 
 logger = loggr.get_logger(__name__)
+
+STORED_EXTRA = "trusted_followers"
 
 
 async def _write_to_postgres(
@@ -58,6 +66,23 @@ async def _write_to_postgres(
         if reached is None:
             return 0
         return await clear_unreached_scores_on_db(db, observer_id, reached)
+
+
+async def _write_ids_to_postgres(
+    observer: str,
+    rows: Iterable[ScoreRowById],
+    clear_ids: list[int],
+    reached: set[int] | None,
+) -> int:
+    """`_write_to_postgres` for a run whose scores arrived as columns by User id."""
+    async with scorecard_session() as db:
+        observer_id = await observer_id_on_db(db, observer)
+        await set_observer_scores_by_id_on_db(db, observer_id, rows)
+        await clear_observer_scores_by_id_on_db(db, observer_id, clear_ids)
+        await mark_observer_written_on_db(db, observer_id)
+        if reached is None:
+            return 0
+        return await clear_unreached_scores_by_id_on_db(db, observer_id, reached)
 
 
 def cleanup_due(last: datetime | None, interval_days: int, now: datetime) -> bool:
@@ -93,7 +118,8 @@ async def process_scorecards_message(message: dict):
     logger.info(f"Writing Scorecards... run={run_id}")
     result: RunScorecards = message["result"]
     scorecards = result.get("scorecards")
-    if scorecards is None:
+    columns = result.get("columns")
+    if scorecards is None and columns is None:
         # A failed calc closes this stage in its own consumer.
         if is_success:
             async with db_session() as db:
@@ -107,7 +133,6 @@ async def process_scorecards_message(message: dict):
 
     observer = result["observer"]
     full = result["fullScores"]
-    clear_set = set(result["clearPubkeys"])
 
     async with db_session() as db:
         request_row = await select_brainstorm_request_by_id_on_db(db, run_id)
@@ -134,17 +159,38 @@ async def process_scorecards_message(message: dict):
 
     # A compromised account keeps no score (app/services/compromised_service.py):
     # never written, and cleared every run, as a run can have put one back.
-    cards: list[ScoreCard] = [
-        c for pubkey, c in scorecards.items() if pubkey not in compromised
-    ]
-    clear_set |= compromised
-
-    cleared = await _write_to_postgres(
-        observer,
-        cards,
-        sorted(clear_set),
-        {c["observee"] for c in cards} if clear_unreached else None,
-    )
+    if columns is not None:
+        held = set((await ids_for(compromised, create=False)).values())
+        ids = columns["ids"]
+        # The one extra the Scorecard database stores; 0 for an algorithm without it.
+        followers = columns.get(STORED_EXTRA) or repeat(0)
+        rows = [
+            row
+            for row in zip(ids, columns["influence"], columns["hops"], followers)
+            if row[0] not in held
+        ]
+        written = len(rows)
+        clear_count = len(held | set(result["clearIds"]))
+        cleared = await _write_ids_to_postgres(
+            observer,
+            rows,
+            sorted(held | set(result["clearIds"])),
+            {row[0] for row in rows} if clear_unreached else None,
+        )
+    else:
+        assert scorecards is not None
+        clear_set = set(result["clearPubkeys"]) | compromised
+        cards: list[ScoreCard] = [
+            c for pubkey, c in scorecards.items() if pubkey not in compromised
+        ]
+        written = len(cards)
+        clear_count = len(clear_set)
+        cleared = await _write_to_postgres(
+            observer,
+            cards,
+            sorted(clear_set),
+            {c["observee"] for c in cards} if clear_unreached else None,
+        )
 
     async with db_session() as db:
         await update_brainstorm_request_internal_publication_status_by_id_on_db(
@@ -161,7 +207,8 @@ async def process_scorecards_message(message: dict):
     logger.info(
         f"Took {final_time:.2f} seconds to process score writes "
         f"(store=postgres "
-        f"mode={'full' if full else 'changed'} written={len(cards)} "
-        f"clear_set={len(clear_set)} cleared={cleared}) run={run_id} "
+        f"mode={'full' if full else 'changed'} "
+        f"shape={'columns' if columns is not None else 'cards'} written={written} "
+        f"clear_set={clear_count} cleared={cleared}) run={run_id} "
         f"observer={observer}"
     )
