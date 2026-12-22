@@ -56,6 +56,8 @@ graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DE
 
 **Each queue is sent only what its consumer acts on** (the worker's `ResultMessages`; shapes in `app/models/runMessages.py`): `run:summary` gets the tier counts, `run:assertions` the cards at or near the cutoff and up, `run:scorecards` the cards to store. A card missing from a message says nothing about the user's score. Server and worker must be deployed together when a shape changes: there is no version on the message.
 
+**A card message is held to its algorithm's declaration** (`result_extras.check_declared_extras`, in `result_queue.handle_one`, before the names are looked up). `run:assertions` and `run:scorecards` name the algorithm, its revision and the extras each card carries; a card is hops, Influence and those extras. A message that lacks an extra the server's declaration of that algorithm lists (`services/algorithm_descriptors.py`), or names an algorithm the server has none for, fails its stage. A message naming no extras is from an older worker and passes; the consumers' `.get(..., 0)` reads are for it.
+
 **The messages name users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites a message into the pubkey form in `result_queue.handle_one`, with one batched lookup, so a consumer sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A message naming no users (tier counts, failure results) passes through untouched.
 
 **Redis holds no copy of the graph.** The worker reads follows, mutes, reports, designations and zap signers from Neo4j (its graph snapshot), and every count the API serves comes from Neo4j too.

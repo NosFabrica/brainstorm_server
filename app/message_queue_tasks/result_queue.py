@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 import orjson
 
 from app.core.loggr import loggr
+from app.message_queue_tasks.result_extras import check_declared_extras
 from app.message_queue_tasks.result_names import name_by_pubkey
 
 logger = loggr.get_logger(__name__)
@@ -113,6 +114,7 @@ async def handle_one(
                 message["result"] = orjson.loads(blob)["result"]
                 del blob
                 parsed = time.perf_counter()
+                check_declared_extras(message["result"])
                 await name_by_pubkey(message["result"])
                 named = time.perf_counter()
                 await handler(message)

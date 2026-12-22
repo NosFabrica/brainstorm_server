@@ -8,6 +8,7 @@ Presets and custom params are still stored in GrapeRank's own tables, which
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
@@ -40,9 +41,13 @@ class AlgorithmDescriptor:
     honours_designations: bool
     # None: the algorithm flags nobody.
     flagged_basis: FlaggedBasis | None
-    # Scorecard extras beyond what every algorithm returns.
+    # The counts on each Scorecard beyond Influence and hops, as the worker names
+    # them; a result message must carry every one.
+    extras: tuple[str, ...]
+    # The extras the Scorecard database stores.
     persisted_extras: tuple[str, ...]
-    published_tags: tuple[str, ...]
+    # extra -> the TA tag it is published as.
+    published_tags: Mapping[str, str]
     # (follower, muter, reporter) verified cutoffs for a run's params.
     cutoffs: Callable[[Any], tuple[float, float, float]]
 
@@ -67,8 +72,15 @@ GRAPERANK = AlgorithmDescriptor(
     honours_compromised_keys=True,
     honours_designations=True,
     flagged_basis=FlaggedBasis(signal="trusted_reporters", at_least=2),
+    extras=("trusted_followers", "trusted_reporters", "trusted_muters"),
     persisted_extras=("trusted_followers",),
-    published_tags=("followers", "reporters", "muters"),
+    published_tags=MappingProxyType(
+        {
+            "trusted_followers": "followers",
+            "trusted_reporters": "reporters",
+            "trusted_muters": "muters",
+        }
+    ),
     cutoffs=_graperank_cutoffs,
 )
 

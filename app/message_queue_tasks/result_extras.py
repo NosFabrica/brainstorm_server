@@ -1,0 +1,32 @@
+"""A result message is held to its algorithm's declaration as it arrives.
+
+The worker's card messages name the extras each card carries and the algorithm
+that scored them. One that lacks an extra its algorithm declares fails the
+stage here, before a consumer could read the missing count as 0.
+"""
+
+from typing import Any
+
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
+from app.services.algorithm_descriptors import descriptor_for
+
+
+class MissingExtras(ValueError):
+    def __init__(self, algorithm: str, missing: list[str]):
+        super().__init__(
+            f"result from {algorithm} lacks declared extras: {', '.join(missing)}"
+        )
+        self.missing = missing
+
+
+def check_declared_extras(result: dict[str, Any]) -> None:
+    """Raises `MissingExtras`, or `UnknownScoreAlgorithm` for an algorithm the
+    server has no declaration of. A message that names no extras is from a
+    worker before they were named, and is left to the consumers' defaults."""
+    sent = result.get("extras")
+    if sent is None:
+        return
+    algorithm = result.get("algorithm") or DEFAULT_SCORE_ALGORITHM
+    missing = [name for name in descriptor_for(algorithm).extras if name not in sent]
+    if missing:
+        raise MissingExtras(algorithm, missing)

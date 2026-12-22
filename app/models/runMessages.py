@@ -5,18 +5,28 @@ from typing import Any, NotRequired, TypedDict
 
 
 class ScoreCard(TypedDict, total=False):
+    """Hops, Influence and the extras the run's algorithm declares
+    (`services/algorithm_descriptors.py`); `observer`/`observee` are added as the
+    message is read (`result_names`). An older worker also sent its working
+    values, which nothing read."""
+
     observer: str
     observee: str
-    context: str
-    averageScore: float
-    input: float
-    confidence: float
     influence: float
-    verified: bool | None
     hops: int
     trusted_followers: int
     trusted_reporters: int
     trusted_muters: int  # absent from workers that predate it; read with .get
+
+
+class ScoredBy(TypedDict, total=False):
+    """On both card messages: what scored them and the extras each card carries.
+    Checked on arrival (`result_extras.check_declared_extras`); absent from a
+    worker that predates them."""
+
+    algorithm: str
+    revision: int
+    extras: list[str]
 
 
 class RunSummary(TypedDict):
@@ -35,7 +45,7 @@ class RunSummary(TypedDict):
     revision: NotRequired[int]
 
 
-class RunAssertions(TypedDict):
+class RunAssertions(ScoredBy):
     """`run:assertions`: the cards at or near the cutoff and up."""
 
     observer: str
@@ -45,7 +55,7 @@ class RunAssertions(TypedDict):
     changedScorePubkeys: list[str]
 
 
-class RunScorecards(TypedDict):
+class RunScorecards(ScoredBy):
     """`run:scorecards`: the cards to store."""
 
     observer: str

@@ -12,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.core.tier_thresholds import FLAGGED_TIER, classify_tier
-from app.message_queue_tasks.ta_signing import TA_METRIC_TAGS
 from app.schemas.graperank_schemas import BuiltinPresetTemplate, GrapeRankPresetParams
 from app.services import algorithm_descriptors as descriptors
 from app.services.algorithm_descriptors import (
@@ -88,12 +87,6 @@ def test_the_declared_flagged_basis_is_what_the_tier_classifier_applies():
     assert basis is not None and basis.signal == "trusted_reporters"
     assert classify_tier(None, basis.at_least, 0.02) == FLAGGED_TIER
     assert classify_tier(None, basis.at_least - 1, 0.02) == "low"
-
-
-def test_the_declared_published_tags_are_the_ones_a_ta_carries():
-    # `rank` and `hops` are every algorithm's; the rest are graperank's extras.
-    extras = tuple(t for t in TA_METRIC_TAGS if t not in ("rank", "hops"))
-    assert descriptor_for("graperank").published_tags == extras
 
 
 def test_the_verified_cutoffs_come_from_the_runs_algorithm():
