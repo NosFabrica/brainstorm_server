@@ -30,7 +30,9 @@ INT32_MAX = 2_147_483_647
 
 
 class CreateBrainstormRequestBody(BaseModel):
-    algorithm: str
+    # Not read: a run uses the algorithm its Observer is on. Kept so a caller
+    # that still sends it is not refused.
+    algorithm: str | None = None
     parameters: str
     pubkey: str
 

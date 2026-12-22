@@ -1,4 +1,4 @@
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 # Plain dicts at runtime (parsed with orjson, no validation pass): we consume only
 # what our own worker produces. These describe the shape for type checkers.
@@ -29,6 +29,10 @@ class RunSummary(TypedDict):
     rounds: int | None
     duration_seconds: float
     countValues: dict[str, dict[str, int]] | None
+    # The algorithm that scored the run and its revision; absent from a worker
+    # that predates them.
+    algorithm: NotRequired[str]
+    revision: NotRequired[int]
 
 
 class RunAssertions(TypedDict):

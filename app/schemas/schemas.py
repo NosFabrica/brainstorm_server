@@ -116,6 +116,7 @@ class BrainstormRequestInstance(CreatedAndUpdatedAtModel):
     count_values: str | None
     password: str
     algorithm: str
+    algorithm_revision: int | None = None
     parameters: str
     how_many_others_with_priority: int
     pubkey: str | None

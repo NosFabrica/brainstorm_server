@@ -29,6 +29,9 @@ class ErrorCode(str, Enum):
     # before the marking.
     COMPROMISED_OBSERVER = "COMPROMISED_OBSERVER"
 
+    # The request names an algorithm the worker that took it does not serve.
+    UNKNOWN_ALGORITHM = "UNKNOWN_ALGORITHM"
+
     # Python-only: the run's stored result payload was gone (evicted/expired) or
     # its consumer kept dying, so this stage never processed it.
     RESULT_PAYLOAD_LOST = "RESULT_PAYLOAD_LOST"

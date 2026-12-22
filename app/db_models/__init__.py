@@ -116,6 +116,8 @@ class BrainstormRequest(TimestampMixin, Base):
     error: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     parameters: Mapped[str] = mapped_column(String, nullable=False)
     algorithm: Mapped[str] = mapped_column(String, nullable=False)
+    # The revision of `algorithm` that scored this run, as the worker reported it.
+    algorithm_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pubkey: Mapped[str] = mapped_column(String, nullable=True)
     graperank_preset_used: Mapped[str] = mapped_column(String, nullable=True)
     graperank_params: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
@@ -183,6 +185,10 @@ class BrainstormNsec(TimestampMixin, Base):
     assistant_kind0_published_at = mapped_column(DateTime, nullable=True)
     graperank_preset: Mapped[str] = mapped_column(String, nullable=True)
     graperank_custom_params: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The algorithm this Observer's runs use; a new request snapshots it.
+    score_algorithm: Mapped[str] = mapped_column(
+        String, nullable=False, server_default="graperank"
+    )
     last_published_pubkeys: Mapped[bytes | None] = mapped_column(
         LargeBinary, nullable=True
     )

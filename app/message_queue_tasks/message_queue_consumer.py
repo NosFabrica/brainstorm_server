@@ -62,6 +62,7 @@ async def process_message(message: dict):
                 if error
                 else None
             ),
+            algorithm_revision=summary.get("revision"),
         )
         if status == BrainstormRequestStatus.FAILURE:
             # Calc failed -> the publish + scorecard-write stages never run; mark

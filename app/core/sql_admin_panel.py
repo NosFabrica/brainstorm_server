@@ -58,6 +58,7 @@ def add_sql_admin_panel(app: FastAPI):
             BrainstormRequest.status_internal_brainstorm_publication,
             BrainstormRequest.parameters,
             BrainstormRequest.algorithm,
+            BrainstormRequest.algorithm_revision,
             BrainstormRequest.count_values,
             BrainstormRequest.created_at,
             BrainstormRequest.updated_at,

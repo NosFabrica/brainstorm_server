@@ -192,7 +192,7 @@ process; if/when you horizontally scale the server, push this flag into Redis.
 
 ### `brainstorm_request_service.py`
 
-- `create_brainstorm_request(...)` resolves preset + custom params, snapshots them, creates the row in WAITING, returns the public-facing dict.
+- `create_brainstorm_request(...)` reads the Observer's algorithm (`brainstorm_nsec.score_algorithm`, `graperank` unless moved), resolves preset + custom params, snapshots all of them onto the row, creates it in WAITING, returns the public-facing dict.
 - `update_status_*` wrappers around the matching repo setters with the right error → schema mapping.
 - Result attach lives here, not in the consumer, so retries are idempotent.
 

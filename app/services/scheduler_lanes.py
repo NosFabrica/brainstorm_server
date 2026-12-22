@@ -7,6 +7,7 @@ import json
 
 from app.core.config import settings
 from app.core.redis_db import redis_client
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.db_models import TriggerSource
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
@@ -17,7 +18,19 @@ LANE_HOUSE = "sched:house"
 LANE_SCHEDULED_TEMPLATE = "sched:{priority}"
 
 
-def resolve_scheduler_lane(trigger_source: str, scheduling=None) -> str:
+def resolve_scheduler_lane(
+    trigger_source: str, scheduling=None, algorithm: str = DEFAULT_SCORE_ALGORITHM
+) -> str:
+    """The lane for a request. Each algorithm has its own set, so a worker takes
+    only what it serves: `<algorithm>:<lane>`, except `graperank`, which keeps
+    the bare names. The worker's `Scheduler` builds the same names."""
+    lane = _lane_for_source(trigger_source, scheduling)
+    if algorithm == DEFAULT_SCORE_ALGORITHM:
+        return lane
+    return f"{algorithm}:{lane}"
+
+
+def _lane_for_source(trigger_source: str, scheduling=None) -> str:
     if not settings.scheduler_enabled:
         return DEFAULT_LANE
     if trigger_source == TriggerSource.ADMIN.value:
@@ -52,10 +65,22 @@ async def enqueue_calc_request(
     scheduling = None
     if trigger_source == TriggerSource.SCHEDULED.value:
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
-    lane = resolve_scheduler_lane(trigger_source, scheduling)
+    algorithm = getattr(instance, "algorithm", None) or DEFAULT_SCORE_ALGORITHM
+    lane = resolve_scheduler_lane(trigger_source, scheduling, algorithm)
     compromised = sorted(await select_compromised_pubkeys_on_db(db))
-    if designated_pubkeys or compromised or worker_graph or full_scores:
+    params = getattr(instance, "graperank_params", None)
+    if (
+        designated_pubkeys
+        or compromised
+        or worker_graph
+        or full_scores
+        or params is not None
+    ):
         payload = instance.model_dump(mode="json")
+        if params is not None:
+            # The run's params under the name every algorithm reads; `graperank_params`
+            # stays in the message for a worker from before it.
+            payload["params"] = params
         if designated_pubkeys:
             payload["designated_pubkeys"] = designated_pubkeys
         if compromised:

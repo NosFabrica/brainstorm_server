@@ -29,7 +29,8 @@ The GrapeRank job ledger. One row per requested run.
 | `count_values` | text | lightweight per-bucket counts (per-hop/confidence), used by admin lists. A snapshot of the run: bucketed against the verified line from that run's own `graperank_params`, so it stays comparable with what `/stats` showed at the time even if the observer later changes preset |
 | `error` | JSONB | structured error info (algorithm code + message) when status==failure |
 | `parameters` | text | JSON-encoded algorithm parameters |
-| `algorithm` | str | "graperank", etc. |
+| `algorithm` | str | the score algorithm the run names, snapshotted from the Observer's `score_algorithm` when the request is created (`graperank` so far) |
+| `algorithm_revision` | int, nullable | the revision of that algorithm that scored the run, from the worker's summary; it goes up only when scores can change |
 | `pubkey` | str | observer pubkey the run was for |
 | `graperank_preset_used` | str | `DEFAULT \| PERMISSIVE \| RESTRICTIVE \| CUSTOM` |
 | `graperank_params` | JSONB | snapshot of the resolved 11-float params at run time |
