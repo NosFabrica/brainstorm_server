@@ -94,14 +94,18 @@ class Slots:
         for token, (since, _) in list(self._held.items()):
             if now - since >= SLOT_LEAK_SECONDS:
                 del self._held[token]
+        readers = [who for _, who in self._held.values() if who is not None]
+        # Their own call first: it may be what fills the gateway, and is over
+        # sooner than a wait for everyone's.
+        if (
+            reader is not None
+            and readers.count(reader) >= settings.ai_gateway_max_calls_per_reader
+        ):
+            return READER_BUSY_REASON
         if len(self._held) >= settings.ai_gateway_max_concurrent_calls:
             return BUSY_REASON
-        if reader is not None:
-            readers = [who for _, who in self._held.values() if who is not None]
-            if len(readers) >= settings.ai_gateway_max_reader_calls:
-                return BUSY_REASON
-            if readers.count(reader) >= settings.ai_gateway_max_calls_per_reader:
-                return READER_BUSY_REASON
+        if reader is not None and len(readers) >= settings.ai_gateway_max_reader_calls:
+            return BUSY_REASON
         token = object()
         self._held[token] = (now, reader)
         return token
@@ -286,7 +290,12 @@ class _Stream:
         return _Relayed(
             self,
             status_code=self.upstream.status_code,
-            headers=_passed_headers(self.upstream.headers),
+            # nginx, in front of us, holds a proxied answer back until its buffer
+            # fills (some 16 KB: seconds of a reader's chat) unless told not to.
+            headers={
+                **_passed_headers(self.upstream.headers),
+                "X-Accel-Buffering": "no",
+            },
         )
 
 

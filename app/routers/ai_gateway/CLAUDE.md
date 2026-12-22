@@ -53,7 +53,8 @@ profile.
   line past 1 MiB is counted as text, unparsed). The chat route takes no `get_db` session: both open and commit their own.
 - **Answers**: a stream is relayed as it arrives by a `_Stream` (its meter, `relay()` and the one `end()`), served
   by `_Relayed`, which ends the call when the response ends, the caller leaving included, since Starlette never
-  closes its body; a non-streamed 2xx is read whole first, so a body that won't decode is still a 502. Every ending
+  closes its body. It says `X-Accel-Buffering: no`, or nginx hands it on some 16 KB at a time (seen on staging
+  2026-12-22: a chat's words in lumps two seconds apart); a non-streamed 2xx is read whole first, so a body that won't decode is still a 502. Every ending
   frees the slot and settles once (`end` is idempotent); the settlement is shielded from the caller's cancellation.
   A whole call has 30 minutes (`CALL_DEADLINE_SECONDS`), checked at each wait on SoundAI and, for a stream, around
   the whole response, sends to a caller that stopped reading included: reaching it is a timeout like the client's
