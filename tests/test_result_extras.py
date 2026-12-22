@@ -1,7 +1,8 @@
 """A result message is held to its algorithm's declaration as it arrives.
 
 The worker names the extras its cards carry and the algorithm that scored them.
-A declared extra that is missing fails the stage; nothing defaults to 0.
+A declared extra that is missing, or a message naming none, fails the stage;
+nothing defaults to 0.
 """
 
 import asyncio
@@ -54,10 +55,11 @@ def test_a_declared_extra_missing_from_the_message_is_named():
         check_declared_extras(_result(ALL[:2]))
 
 
-def test_a_message_from_a_worker_that_names_no_extras_passes():
+def test_a_card_message_that_names_no_extras_is_refused():
     result = _result(ALL)
     del result["extras"]
-    check_declared_extras(result)
+    with pytest.raises(MissingExtras, match="trusted_followers"):
+        check_declared_extras(result)
 
 
 def test_a_message_without_cards_is_not_checked():

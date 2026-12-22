@@ -52,9 +52,9 @@ async def _write_to_postgres(
     rows: Iterable[ScoreRow] = (
         (
             card["observee"],
-            float(card.get("influence", 0)),
-            int(card.get("hops", 0)),
-            int(card.get("trusted_followers", 0)),
+            float(card["influence"]),
+            int(card["hops"]),
+            int(card["trusted_followers"]),
         )
         for card in cards
     )

@@ -16,7 +16,7 @@ class ScoreCard(TypedDict, total=False):
     hops: int
     trusted_followers: int
     trusted_reporters: int
-    trusted_muters: int  # absent from workers that predate it; read with .get
+    trusted_muters: int
 
 
 class ScoredBy(TypedDict, total=False):

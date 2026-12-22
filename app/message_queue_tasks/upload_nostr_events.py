@@ -76,9 +76,9 @@ def prepare_ta_inputs(
         TaInput(
             sc["observee"],
             round(sc["influence"] * 100),
-            int(sc.get("trusted_followers", 0)),
-            int(sc.get("trusted_reporters", 0)),
-            int(sc.get("trusted_muters", 0)),
+            int(sc["trusted_followers"]),
+            int(sc["trusted_reporters"]),
+            int(sc["trusted_muters"]),
             int(sc["hops"]),
         )
         for sc in selected

@@ -1,8 +1,8 @@
 """A result message is held to its algorithm's declaration as it arrives.
 
 The worker's card messages name the extras each card carries and the algorithm
-that scored them. One that lacks an extra its algorithm declares fails the
-stage here, before a consumer could read the missing count as 0.
+that scored them. One that lacks an extra its algorithm declares, or names
+none, fails the stage here; the consumers read every count without a default.
 """
 
 from typing import Any
@@ -29,16 +29,15 @@ CORE_COLUMNS = ("ids", "influence", "hops")
 
 def check_declared_extras(result: dict[str, Any]) -> None:
     """Raises `MissingExtras`, `MalformedColumns`, or `UnknownScoreAlgorithm` for
-    an algorithm the server has no declaration of. A message that names no
-    extras is from a worker before they were named, and is left to the
-    consumers' defaults."""
-    sent = result.get("extras")
-    if sent is None:
+    an algorithm the server has no declaration of. A message that carries no
+    Scorecards (tier counts, a failure) is not checked."""
+    columns = result.get("columns")
+    if columns is None and "scorecardsById" not in result:
         return
     algorithm = result.get("algorithm") or DEFAULT_SCORE_ALGORITHM
     declared = descriptor_for(algorithm).extras
+    sent = result.get("extras") or ()
     missing = [name for name in declared if name not in sent]
-    columns = result.get("columns")
     if columns is not None:
         absent = [name for name in CORE_COLUMNS if name not in columns]
         if absent:
