@@ -43,6 +43,12 @@ def test_the_default_algorithm_is_declared():
     assert descriptor_for(DEFAULT_SCORE_ALGORITHM).name == "graperank"
 
 
+def test_graperank_jacobi_is_declared_as_graperank_is():
+    graperank = descriptor_for("graperank")
+    jacobi = descriptor_for("graperank_jacobi")
+    assert jacobi == dataclasses.replace(graperank, name="graperank_jacobi")
+
+
 def test_an_algorithm_the_server_does_not_know_is_refused_by_name():
     with pytest.raises(UnknownScoreAlgorithm, match="graperank_v2"):
         descriptor_for("graperank_v2")

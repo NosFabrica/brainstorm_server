@@ -2,12 +2,12 @@
 registers it by (`AlgorithmRegistry` there). The pipeline reads a declaration;
 it never assumes GrapeRank's shape.
 
-Presets and custom params are still stored in GrapeRank's own tables: only
-`graperank` is declared.
+Presets and custom params are still stored in GrapeRank's own tables, which
+`graperank_jacobi` shares: it takes the same params.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import BaseModel
@@ -72,7 +72,13 @@ GRAPERANK = AlgorithmDescriptor(
     cutoffs=_graperank_cutoffs,
 )
 
-_DESCRIPTORS: dict[str, AlgorithmDescriptor] = {GRAPERANK.name: GRAPERANK}
+# GrapeRank with synchronous rounds: the worker's rule differs, what it reads,
+# takes and returns does not.
+GRAPERANK_JACOBI = replace(GRAPERANK, name="graperank_jacobi")
+
+_DESCRIPTORS: dict[str, AlgorithmDescriptor] = {
+    d.name: d for d in (GRAPERANK, GRAPERANK_JACOBI)
+}
 
 
 def descriptor_for(name: str) -> AlgorithmDescriptor:
