@@ -1,0 +1,86 @@
+"""What the server knows about each score algorithm, under the name the worker
+registers it by (`AlgorithmRegistry` there). The pipeline reads a declaration;
+it never assumes GrapeRank's shape.
+
+Presets and custom params are still stored in GrapeRank's own tables: only
+`graperank` is declared.
+"""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel
+
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
+from app.schemas.graperank_schemas import BuiltinPresetTemplate, GrapeRankPresetParams
+
+
+class UnknownScoreAlgorithm(LookupError):
+    def __init__(self, name: str):
+        super().__init__(f"No score algorithm is named {name}")
+        self.name = name
+
+
+@dataclass(frozen=True)
+class FlaggedBasis:
+    """An account at or below the verified line is flagged when `signal`
+    reaches `at_least`."""
+
+    signal: str
+    at_least: int
+
+
+@dataclass(frozen=True)
+class AlgorithmDescriptor:
+    name: str
+    params_model: type[BaseModel]
+    builtin_presets: tuple[str, ...]
+    honours_compromised_keys: bool
+    honours_designations: bool
+    # None: the algorithm flags nobody.
+    flagged_basis: FlaggedBasis | None
+    # Scorecard extras beyond what every algorithm returns.
+    persisted_extras: tuple[str, ...]
+    published_tags: tuple[str, ...]
+    # (follower, muter, reporter) verified cutoffs for a run's params.
+    cutoffs: Callable[[Any], tuple[float, float, float]]
+
+    def parse_params(self, raw: Mapping[str, Any]) -> BaseModel:
+        """`raw` against the algorithm's params as they are now; raises
+        pydantic's ValidationError."""
+        return self.params_model(**raw)
+
+
+def _graperank_cutoffs(params: GrapeRankPresetParams) -> tuple[float, float, float]:
+    return (
+        params.verifiedFollowersInfluenceCutoff,
+        params.verifiedMutersInfluenceCutoff,
+        params.verifiedReportersInfluenceCutoff,
+    )
+
+
+GRAPERANK = AlgorithmDescriptor(
+    name=DEFAULT_SCORE_ALGORITHM,
+    params_model=GrapeRankPresetParams,
+    builtin_presets=tuple(t.value for t in BuiltinPresetTemplate),
+    honours_compromised_keys=True,
+    honours_designations=True,
+    flagged_basis=FlaggedBasis(signal="trusted_reporters", at_least=2),
+    persisted_extras=("trusted_followers",),
+    published_tags=("followers", "reporters", "muters"),
+    cutoffs=_graperank_cutoffs,
+)
+
+_DESCRIPTORS: dict[str, AlgorithmDescriptor] = {GRAPERANK.name: GRAPERANK}
+
+
+def descriptor_for(name: str) -> AlgorithmDescriptor:
+    descriptor = _DESCRIPTORS.get(name)
+    if descriptor is None:
+        raise UnknownScoreAlgorithm(name)
+    return descriptor
+
+
+def registered_algorithms() -> tuple[str, ...]:
+    return tuple(_DESCRIPTORS)

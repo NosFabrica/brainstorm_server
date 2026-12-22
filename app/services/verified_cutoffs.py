@@ -14,9 +14,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.loggr import loggr
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.core.tier_thresholds import DEFAULT_VERIFIED_THRESHOLD
 from app.repos.brainstorm_nsec import get_graperank_preset_by_pubkey_on_db
 from app.schemas.graperank_schemas import GrapeRankPresetParams, GrapeRankPresetTemplate
+from app.services.algorithm_descriptors import descriptor_for
 from app.services.graperank_preset_service import (
     cached_builtin_preset_params,
     normalize_preset,
@@ -66,12 +68,12 @@ FALLBACK_VERIFIED_CUTOFFS = VerifiedCutoffs(
 )
 
 
-def build_cutoffs_from_params(params: GrapeRankPresetParams) -> VerifiedCutoffs:
-    return VerifiedCutoffs(
-        follower=params.verifiedFollowersInfluenceCutoff,
-        muter=params.verifiedMutersInfluenceCutoff,
-        reporter=params.verifiedReportersInfluenceCutoff,
-    )
+def build_cutoffs_from_params(
+    params: GrapeRankPresetParams, algorithm: str = DEFAULT_SCORE_ALGORITHM
+) -> VerifiedCutoffs:
+    """The cutoffs `algorithm` reads out of its params."""
+    follower, muter, reporter = descriptor_for(algorithm).cutoffs(params)
+    return VerifiedCutoffs(follower=follower, muter=muter, reporter=reporter)
 
 
 async def resolve_verified_cutoffs(
