@@ -286,7 +286,12 @@ class _Stream:
         return _Relayed(
             self,
             status_code=self.upstream.status_code,
-            headers=_passed_headers(self.upstream.headers),
+            # nginx, in front of us, holds a proxied answer back until its buffer
+            # fills (some 16 KB: seconds of a reader's chat) unless told not to.
+            headers={
+                **_passed_headers(self.upstream.headers),
+                "X-Accel-Buffering": "no",
+            },
         )
 
 
