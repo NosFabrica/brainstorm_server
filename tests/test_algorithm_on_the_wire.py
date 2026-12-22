@@ -1,9 +1,8 @@
 """A run names its algorithm, and its result names the algorithm's revision.
 
-The Observer's algorithm is snapshotted onto the request when it is created,
-routes the request to that algorithm's lanes, and travels in the queue message
-with the run's params. The worker's summary says which revision scored it.
-`graperank`, the algorithm every run has had so far, keeps today's lane names.
+The Observer's algorithm is snapshotted onto the request when it is created and
+travels in the queue message with the run's params. The worker's summary says
+which revision scored it. Lanes are shared: the algorithm does not pick one.
 """
 
 import asyncio
@@ -12,45 +11,14 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
-from app.core.config import settings
 from app.db_models import BrainstormNsec, BrainstormRequest
 from app.message_queue_tasks.message_queue_consumer import process_message
 from app.schemas.error_codes import ErrorCode
 from app.services import brainstorm_request_service as service
-from app.services.scheduler_lanes import enqueue_calc_request, resolve_scheduler_lane
+from app.services.scheduler_lanes import enqueue_calc_request
 
 PK = "a" * 64
 _CONSUMER = "app.message_queue_tasks.message_queue_consumer"
-
-
-# --- lanes -------------------------------------------------------------------
-
-
-def test_graperank_keeps_todays_lane_names(monkeypatch):
-    assert resolve_scheduler_lane("manual", algorithm="graperank") == "message_queue"
-    monkeypatch.setattr(settings, "scheduler_enabled", True)
-    assert resolve_scheduler_lane("admin", algorithm="graperank") == "sched:admin"
-    assert resolve_scheduler_lane("periodic", algorithm="graperank") == "sched:house"
-
-
-def test_another_algorithm_has_its_own_lanes(monkeypatch):
-    assert (
-        resolve_scheduler_lane("manual", algorithm="graperank_v2")
-        == "graperank_v2:message_queue"
-    )
-    monkeypatch.setattr(settings, "scheduler_enabled", True)
-    assert (
-        resolve_scheduler_lane("admin", algorithm="graperank_v2")
-        == "graperank_v2:sched:admin"
-    )
-    assert (
-        resolve_scheduler_lane(
-            "scheduled", SimpleNamespace(priority=2), algorithm="graperank_v2"
-        )
-        == "graperank_v2:sched:2"
-    )
 
 
 # --- the queue message -------------------------------------------------------
@@ -82,9 +50,10 @@ def _instance(algorithm: str, params: dict) -> SimpleNamespace:
     )
 
 
-def test_a_request_goes_to_its_algorithms_lane(monkeypatch):
-    lane, _ = _enqueue(monkeypatch, _instance("graperank_v2", {"rigor": 0.5}))
-    assert lane == "graperank_v2:message_queue"
+def test_every_algorithm_shares_the_lanes(monkeypatch):
+    lane, message = _enqueue(monkeypatch, _instance("graperank_v2", {"rigor": 0.5}))
+    assert lane == "message_queue"
+    assert message["algorithm"] == "graperank_v2"
 
 
 def test_the_message_names_the_algorithm_and_carries_its_params(monkeypatch):

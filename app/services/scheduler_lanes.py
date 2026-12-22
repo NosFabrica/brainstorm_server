@@ -7,7 +7,6 @@ import json
 
 from app.core.config import settings
 from app.core.redis_db import redis_client
-from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.db_models import TriggerSource
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
@@ -18,19 +17,7 @@ LANE_HOUSE = "sched:house"
 LANE_SCHEDULED_TEMPLATE = "sched:{priority}"
 
 
-def resolve_scheduler_lane(
-    trigger_source: str, scheduling=None, algorithm: str = DEFAULT_SCORE_ALGORITHM
-) -> str:
-    """The lane for a request. Each algorithm has its own set, so a worker takes
-    only what it serves: `<algorithm>:<lane>`, except `graperank`, which keeps
-    the bare names. The worker's `Scheduler` builds the same names."""
-    lane = _lane_for_source(trigger_source, scheduling)
-    if algorithm == DEFAULT_SCORE_ALGORITHM:
-        return lane
-    return f"{algorithm}:{lane}"
-
-
-def _lane_for_source(trigger_source: str, scheduling=None) -> str:
+def resolve_scheduler_lane(trigger_source: str, scheduling=None) -> str:
     if not settings.scheduler_enabled:
         return DEFAULT_LANE
     if trigger_source == TriggerSource.ADMIN.value:
@@ -65,8 +52,7 @@ async def enqueue_calc_request(
     scheduling = None
     if trigger_source == TriggerSource.SCHEDULED.value:
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
-    algorithm = getattr(instance, "algorithm", None) or DEFAULT_SCORE_ALGORITHM
-    lane = resolve_scheduler_lane(trigger_source, scheduling, algorithm)
+    lane = resolve_scheduler_lane(trigger_source, scheduling)
     compromised = sorted(await select_compromised_pubkeys_on_db(db))
     params = getattr(instance, "graperank_params", None)
     if (
