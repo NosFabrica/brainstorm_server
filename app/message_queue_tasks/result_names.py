@@ -12,7 +12,6 @@ LOOKUP_BATCH = 50_000
 
 _ID_LISTS = {
     "changedScoreIds": "changedScorePubkeys",
-    "clearIds": "clearPubkeys",
 }
 
 
@@ -21,7 +20,7 @@ async def name_by_pubkey(raw: dict[str, Any]) -> None:
     An id without a pubkey fails the run rather than dropping a score."""
     by_id = raw.pop("scorecardsById", None)
     if by_id is None:
-        # No cards, or cards as columns: those are written by id as they are.
+        # No cards (`run:scorecards` holds columns, written by id as they are).
         return
     observer = raw["observer"]
     wanted = {int(user_id) for user_id in by_id}

@@ -58,7 +58,7 @@ graph and Scorecards still. `redis-cli SET ingest:hold 1` to hold, `redis-cli DE
 
 **A card message is held to its algorithm's declaration** (`result_extras.check_declared_extras`, in `result_queue.handle_one`, before the names are looked up). `run:assertions` and `run:scorecards` name the algorithm, its revision and the extras each card carries; a card is hops, Influence and those extras. A message that lacks an extra the server's declaration of that algorithm lists (`services/algorithm_descriptors.py`), or names an algorithm the server has none for, fails its stage. A card message naming no extras is refused too, and the consumers read each count without a default: server and worker are deployed together.
 
-**The messages name users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites a message into the pubkey form in `result_queue.handle_one`, with one batched lookup, so a consumer sees `scorecards` keyed by pubkey. An id without a pubkey fails the stage. A message naming no users (tier counts, failure results) passes through untouched.
+**The messages name users by User id** (`scorecardsById`, `…Ids` lists, the Observer's pubkey once). `result_names.name_by_pubkey` rewrites a message into the pubkey form in `result_queue.handle_one`, with one batched lookup, so the publish consumer sees `scorecards` keyed by pubkey; `run:scorecards` carries no cards and is left as ids. An id without a pubkey fails the stage. A message naming no users (tier counts, failure results) passes through untouched.
 
 **Redis holds no copy of the graph.** The worker reads follows, mutes, reports, designations and zap signers from Neo4j (its graph snapshot), and every count the API serves comes from Neo4j too.
 
@@ -118,13 +118,13 @@ Persist floor: the worker never sends a score at or below its `INFLUENCE_PERSIST
 (default 0.0001). `clearPubkeys` lists the ones still stored, and the writer
 deletes them every run. No stored score = Influence at or below the floor, or out of reach.
 
-**Columns, by User id.** The server asks for them (`score_columns` on the queue message, `scheduler_lanes`), and the worker then sends `columns` (`ids`, `influence`, `hops`, one array per extra) and `clearIds` instead of a card per user. They are written by id (`set_observer_scores_by_id_on_db` and its two clears): no pubkey is looked up for them, and a compromised account's id is found once. `result_extras` refuses a message whose columns differ in length or lack `ids`, `influence`, `hops` or a declared extra. An older worker ignores the ask and sends cards, which are written by pubkey as before.
+**Columns, by User id.** `run:scorecards` holds `columns` (`ids`, `influence`, `hops`, one array per extra) and `clearIds`, not a card per user. They are written by id (`set_observer_scores_on_db` and the two clears): no pubkey is looked up for them, and a compromised account's id is found once. `result_extras` refuses a message whose columns differ in length or lack `ids`, `influence`, `hops` or a declared extra.
 
 **One transaction per run:** the listed
 scorecards upserted, the clear set deleted and, when the unreached clear is due, every row not in
 the message deleted.
-`trusted_followers` is stored as `verified_followers`. A scored pubkey, or an Observer, with no
-user id raises `MissingUserIds`: the stage is marked `FAILURE` and nothing is written.
+`trusted_followers` is stored as `verified_followers`. A scored id that no user holds, or an Observer with no
+user id, raises `MissingUserIds`: the stage is marked `FAILURE` and nothing is written.
 
 ## Adding a new consumer
 

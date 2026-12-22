@@ -55,18 +55,14 @@ class RunAssertions(ScoredBy):
     changedScorePubkeys: list[str]
 
 
-class RunScorecards(ScoredBy, total=False):
-    """`run:scorecards`: the scores to store. Either `columns` with `clearIds`
-    (by User id: `ids`, `influence`, `hops` and one array per extra), which the
-    server asks for with `score_columns`, or, from an older worker, `scorecards`
-    with `clearPubkeys`."""
+class RunScorecards(ScoredBy):
+    """`run:scorecards`: the scores to store, by User id, one array per field."""
 
     observer: str
     success: bool
     # True = every score above the worker's persist floor, not only the changed ones.
     fullScores: bool
-    scorecards: dict[str, ScoreCard]
-    # Stored scores now at or below the persist floor: cleared, never written.
-    clearPubkeys: list[str]
+    # `ids`, `influence`, `hops` and one array per extra, all the same length.
     columns: dict[str, list[Any]]
+    # Stored scores now at or below the persist floor: cleared, never written.
     clearIds: list[int]

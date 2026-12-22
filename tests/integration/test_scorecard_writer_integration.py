@@ -4,6 +4,7 @@ Needs a Postgres at SCORECARD_DB_URL (the table is created here). Neo4j and the
 app database are not used: the status writes are stubbed, and with the setting
 on the writer must not touch Neo4j at all.
 """
+
 import asyncio
 import secrets
 from contextlib import asynccontextmanager
@@ -51,15 +52,32 @@ def _card(observer: str, observee: str, influence=0.5, hops=2, followers=7) -> d
     }
 
 
-def _message(observer, cards, full=False, clear_set=()) -> dict:
-    """What the worker sends the scores queue: the changed cards, or every card above
-    its floor when `full`."""
+async def _message(observer, cards, full=False, clear_set=()) -> dict:
+    """What the worker sends the scores queue: the changed scores, or every one
+    above its floor when `full`, as columns by User id. A pubkey that has no
+    id gets one nobody holds."""
+    pubkeys = [c["observee"] for c in cards] + list(clear_set)
+    ids = await ids_for(pubkeys, create=False)
+
+    def user_id(pubkey: str) -> int:
+        return ids.get(pubkey) or 2_000_000_000 + secrets.randbelow(100_000_000)
+
     result = {
         "success": True,
         "observer": observer,
         "fullScores": full,
-        "scorecards": {c["observee"]: c for c in cards},
-        "clearPubkeys": list(clear_set),
+        "algorithm": "graperank",
+        "revision": 1,
+        "extras": ["trusted_followers", "trusted_reporters", "trusted_muters"],
+        "columns": {
+            "ids": [user_id(c["observee"]) for c in cards],
+            "influence": [c["influence"] for c in cards],
+            "hops": [c["hops"] for c in cards],
+            "trusted_followers": [c["trusted_followers"] for c in cards],
+            "trusted_reporters": [c["trusted_reporters"] for c in cards],
+            "trusted_muters": [c["trusted_muters"] for c in cards],
+        },
+        "clearIds": [user_id(pk) for pk in clear_set],
     }
     return {"private_id": 1, "result": result}
 
@@ -112,15 +130,13 @@ def _go(coro_fn):
 async def _stored(observer: str) -> dict[str, tuple]:
     async with scorecard_session() as db:
         rows = await db.execute(
-            text(
-                """
+            text("""
                 SELECT u.pubkey, s.influence, s.hops, s.verified_followers
                 FROM scorecard s
                 JOIN nostr_user o ON o.id = s.observer_id
                 JOIN nostr_user u ON u.id = s.observee_id
                 WHERE o.pubkey = :observer
-                """
-            ),
+                """),
             {"observer": observer},
         )
         return {r[0]: (round(r[1], 4), r[2], r[3]) for r in rows}
@@ -146,7 +162,7 @@ def test_a_first_run_stores_every_listed_scorecard(run):
         await ids_for([observer, a, b])
         try:
             cards = [_card(observer, a, 0.9, 1, 12), _card(observer, b, 0.25, 3, 0)]
-            await process_scorecards_message(_message(observer, cards))
+            await process_scorecards_message(await _message(observer, cards))
             assert await _stored(observer) == {a: (0.9, 1, 12), b: (0.25, 3, 0)}
         finally:
             await _forget([observer, a, b])
@@ -160,9 +176,9 @@ def test_a_delta_run_only_touches_the_write_set(run):
         await ids_for([observer, a, b])
         try:
             first = [_card(observer, a, 0.9), _card(observer, b, 0.25)]
-            await process_scorecards_message(_message(observer, first))
+            await process_scorecards_message(await _message(observer, first))
             second = [_card(observer, b, 0.75)]
-            await process_scorecards_message(_message(observer, second))
+            await process_scorecards_message(await _message(observer, second))
             stored = await _stored(observer)
             assert stored[a][0] == 0.9
             assert stored[b][0] == 0.75
@@ -177,7 +193,9 @@ def test_a_single_scorecard_run_stores_it(run):
         observer, a = _pk(), _pk()
         await ids_for([observer, a])
         try:
-            await process_scorecards_message(_message(observer, [_card(observer, a)]))
+            await process_scorecards_message(
+                await _message(observer, [_card(observer, a)])
+            )
             assert set(await _stored(observer)) == {a}
         finally:
             await _forget([observer, a])
@@ -191,9 +209,9 @@ def test_an_unforced_full_write_keeps_scores_no_longer_reached(run):
         await ids_for([observer, a, gone])
         try:
             first = [_card(observer, a), _card(observer, gone)]
-            await process_scorecards_message(_message(observer, first, full=True))
+            await process_scorecards_message(await _message(observer, first, full=True))
             await process_scorecards_message(
-                _message(observer, [_card(observer, a)], full=True)
+                await _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a, gone}
         finally:
@@ -208,10 +226,10 @@ def test_the_clear_set_deletes_rows(run):
         await ids_for([observer, a, b])
         try:
             cards = [_card(observer, a), _card(observer, b)]
-            await process_scorecards_message(_message(observer, cards))
+            await process_scorecards_message(await _message(observer, cards))
             # A pubkey with no id has no row to clear; it is not an error.
             await process_scorecards_message(
-                _message(observer, [], clear_set=[b, _pk()])
+                await _message(observer, [], clear_set=[b, _pk()])
             )
             assert set(await _stored(observer)) == {a}
         finally:
@@ -226,18 +244,18 @@ def test_a_forced_run_deletes_scores_for_users_no_longer_reached(run):
         await ids_for([observer, a, gone])
         try:
             first = [_card(observer, a), _card(observer, gone)]
-            await process_scorecards_message(_message(observer, first))
+            await process_scorecards_message(await _message(observer, first))
             # Unforced and cleaned recently: the unreached row stays.
             await process_scorecards_message(
-                _message(observer, [_card(observer, a)], full=True)
+                await _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a, gone}
             run["request_row"].force_full_neo4j = True
             # Forced, but the message holds only changes: nothing is cleared.
-            await process_scorecards_message(_message(observer, []))
+            await process_scorecards_message(await _message(observer, []))
             assert set(await _stored(observer)) == {a, gone}
             await process_scorecards_message(
-                _message(observer, [_card(observer, a)], full=True)
+                await _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a}
         finally:
@@ -252,10 +270,10 @@ def test_an_observer_past_the_cleanup_interval_clears_on_a_full_message(run):
         await ids_for([observer, a, gone])
         try:
             first = [_card(observer, a), _card(observer, gone)]
-            await process_scorecards_message(_message(observer, first))
+            await process_scorecards_message(await _message(observer, first))
             run["last_cleanup"] = None
             await process_scorecards_message(
-                _message(observer, [_card(observer, a)], full=True)
+                await _message(observer, [_card(observer, a)], full=True)
             )
             assert set(await _stored(observer)) == {a}
             writer_module.mark_neo4j_cleanup_on_db.assert_awaited()
@@ -272,9 +290,7 @@ def test_a_scored_pubkey_without_an_id_fails_the_run_and_writes_nothing(run):
         try:
             cards = [_card(observer, known), _card(observer, unknown)]
             with pytest.raises(MissingUserIds):
-                await process_scorecards_message(
-                    _message(observer, cards)
-                )
+                await process_scorecards_message(await _message(observer, cards))
             assert await _stored(observer) == {}
         finally:
             await _forget([observer, known])
@@ -289,7 +305,7 @@ def test_an_observer_without_an_id_fails_the_run(run):
         try:
             with pytest.raises(MissingUserIds):
                 await process_scorecards_message(
-                    _message(observer, [_card(observer, a)])
+                    await _message(observer, [_card(observer, a)])
                 )
         finally:
             await _forget([a])
@@ -305,10 +321,10 @@ def test_two_observers_writing_at_once_keep_their_own_rows(run):
         try:
             await asyncio.gather(
                 process_scorecards_message(
-                    _message(one, [_card(one, pk, 0.9) for pk in shared])
+                    await _message(one, [_card(one, pk, 0.9) for pk in shared])
                 ),
                 process_scorecards_message(
-                    _message(two, [_card(two, pk, 0.2) for pk in shared])
+                    await _message(two, [_card(two, pk, 0.2) for pk in shared])
                 ),
             )
             first, second = await _stored(one), await _stored(two)
@@ -337,7 +353,7 @@ def test_rewriting_the_same_values_changes_no_row(run):
         observer, a = _pk(), _pk()
         await ids_for([observer, a])
         try:
-            message = _message(observer, [_card(observer, a)])
+            message = await _message(observer, [_card(observer, a)])
             await process_scorecards_message(message)
             before = await _xmin(observer)
             await process_scorecards_message(message)
@@ -356,7 +372,7 @@ def test_a_compromised_account_loses_every_observers_score(run, monkeypatch):
         try:
             for observer in (one, two):
                 await process_scorecards_message(
-                    _message(
+                    await _message(
                         observer,
                         [_card(observer, victim), _card(observer, other)],
                     )
@@ -391,7 +407,9 @@ def test_a_large_new_observers_first_clear_does_not_scan_per_score():
             async with scorecard_session() as db:
                 await db.execute(insert, {"o": ids[observer], "ids": observees})
                 await db.execute(text("SET LOCAL statement_timeout = '5s'"))
-                gone = await clear_unreached_scores_on_db(db, ids[observer], users[1:])
+                gone = await clear_unreached_scores_on_db(
+                    db, ids[observer], observees[1:]
+                )
             assert gone == 1
         finally:
             await _forget([observer, known, *users])

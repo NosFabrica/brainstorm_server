@@ -1,4 +1,6 @@
-"""A run's scores are written to the Scorecard database, and nowhere else."""
+"""A run's scores are written to the Scorecard database, and nowhere else.
+They arrive by User id, one array per field, and are written by id: no pubkey
+is looked up for them."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -8,6 +10,37 @@ from unittest.mock import AsyncMock
 import pytest
 
 import app.message_queue_tasks.write_scorecards as writer_module
+from app.message_queue_tasks import result_names
+from app.message_queue_tasks.result_extras import (
+    MalformedColumns,
+    MissingExtras,
+    check_declared_extras,
+)
+
+EXTRAS = ["trusted_followers", "trusted_reporters", "trusted_muters"]
+COMPROMISED = "c" * 64
+
+
+def _result(**columns) -> dict:
+    base = {
+        "ids": [11, 12, 13],
+        "influence": [1.0, 0.4, 0.03],
+        "hops": [0, 1, 2],
+        "trusted_followers": [9, 4, 0],
+        "trusted_reporters": [0, 0, 1],
+        "trusted_muters": [0, 1, 0],
+    }
+    base.update(columns)
+    return {
+        "success": True,
+        "observer": "o" * 64,
+        "fullScores": True,
+        "algorithm": "graperank",
+        "revision": 1,
+        "extras": EXTRAS,
+        "columns": {k: v for k, v in base.items() if v is not None},
+        "clearIds": [14],
+    }
 
 
 @pytest.fixture
@@ -23,60 +56,109 @@ def stores(monkeypatch):
         "select_compromised_pubkeys_on_db": set(),
         "get_last_neo4j_cleanup_at_on_db": None,
         "mark_neo4j_cleanup_on_db": None,
+        "ids_for": {},
     }.items():
         monkeypatch.setattr(writer_module, name, AsyncMock(return_value=value))
-    postgres = AsyncMock(return_value=0)
-    monkeypatch.setattr(writer_module, "_write_to_postgres", postgres)
-    return SimpleNamespace(postgres=postgres)
+    by_id = AsyncMock(return_value=0)
+    monkeypatch.setattr(writer_module, "_write_to_postgres", by_id)
+    return SimpleNamespace(by_id=by_id)
 
 
-def _message() -> dict:
-    card = {
-        "observer": "o" * 64,
-        "observee": "a" * 64,
-        "influence": 0.5,
-        "hops": 1,
-        "trusted_followers": 2,
-    }
-    return {
-        "private_id": 1,
-        "result": {
-            "success": True,
-            "observer": "o" * 64,
-            "fullScores": True,
-            "scorecards": {"a" * 64: card},
-            "clearPubkeys": [],
-        },
-    }
+def _written(stores):
+    observer, rows, clear_ids, reached = stores.by_id.await_args.args
+    return observer, list(rows), clear_ids, reached
 
 
-def test_a_run_is_written_to_the_scorecard_database(stores):
-    asyncio.run(writer_module.process_scorecards_message(_message()))
-    stores.postgres.assert_awaited_once()
-    observer, cards, clear_set, reached = stores.postgres.await_args.args
-    assert observer == "o" * 64
-    assert [c["observee"] for c in cards] == ["a" * 64]
-    assert reached == {"a" * 64}
-
-
-def test_a_run_with_no_changed_scores_still_clears(stores):
-    message = _message()
-    message["result"].update(
-        scorecards={}, fullScores=False, clearPubkeys=["b" * 64]
+def test_columns_are_written_by_id(stores):
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": _result()})
     )
-    asyncio.run(writer_module.process_scorecards_message(message))
-    _, cards, clear_set, reached = stores.postgres.await_args.args
-    assert (cards, clear_set) == ([], ["b" * 64])
-    # Forced, but the worker sent only the changes: clearing would delete the rest.
-    assert reached is None
+
+    observer, rows, clear_ids, reached = _written(stores)
+    assert observer == "o" * 64
+    assert rows == [(11, 1.0, 0, 9), (12, 0.4, 1, 4), (13, 0.03, 2, 0)]
+    assert clear_ids == [14]
+    assert reached == {11, 12, 13}
+
+
+def test_a_changes_only_message_clears_no_unreached_scores(stores):
+    result = _result()
+    result["fullScores"] = False
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": result})
+    )
+
+    assert _written(stores)[3] is None
 
 
 def test_a_compromised_account_is_never_written_and_always_cleared(stores, monkeypatch):
     monkeypatch.setattr(
         writer_module,
         "select_compromised_pubkeys_on_db",
-        AsyncMock(return_value={"a" * 64}),
+        AsyncMock(return_value={COMPROMISED}),
     )
-    asyncio.run(writer_module.process_scorecards_message(_message()))
-    _, cards, clear_set, reached = stores.postgres.await_args.args
-    assert (cards, clear_set, reached) == ([], ["a" * 64], set())
+    monkeypatch.setattr(
+        writer_module, "ids_for", AsyncMock(return_value={COMPROMISED: 12})
+    )
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": _result()})
+    )
+
+    _, rows, clear_ids, reached = _written(stores)
+    assert [row[0] for row in rows] == [11, 13]
+    assert clear_ids == [12, 14]
+    assert reached == {11, 13}
+
+
+def test_a_run_with_no_changed_scores_still_clears(stores):
+    result = _result(
+        ids=[],
+        influence=[],
+        hops=[],
+        trusted_followers=[],
+        trusted_reporters=[],
+        trusted_muters=[],
+    )
+    result["fullScores"] = False
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": result})
+    )
+
+    _, rows, clear_ids, reached = _written(stores)
+    # Forced, but the worker sent only the changes: clearing would delete the rest.
+    assert (rows, clear_ids, reached) == ([], [14], None)
+
+
+def test_a_failed_run_writes_nothing(stores):
+    message = {"private_id": 1, "result": {"success": False}}
+    asyncio.run(writer_module.process_scorecards_message(message))
+
+    stores.by_id.assert_not_awaited()
+
+
+def test_a_column_of_another_length_is_refused():
+    with pytest.raises(MalformedColumns, match="hops"):
+        check_declared_extras(_result(hops=[0, 1]))
+
+
+def test_a_message_without_ids_influence_or_hops_is_refused():
+    for core in ("ids", "influence", "hops"):
+        with pytest.raises(MalformedColumns, match=core):
+            check_declared_extras(_result(**{core: None}))
+
+
+def test_a_declared_extra_without_a_column_is_refused():
+    with pytest.raises(MissingExtras, match="trusted_muters"):
+        check_declared_extras(_result(trusted_muters=None))
+
+
+def test_no_pubkey_is_looked_up_for_a_columns_message(monkeypatch):
+    lookup = AsyncMock()
+    monkeypatch.setattr(result_names, "pubkeys_for", lookup)
+    result = _result()
+
+    asyncio.run(result_names.name_by_pubkey(result))
+
+    lookup.assert_not_awaited()
+    assert result["clearIds"] == [14]
+    assert "scorecards" not in result

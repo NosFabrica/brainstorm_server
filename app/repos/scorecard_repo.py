@@ -21,10 +21,8 @@ from app.core.tier_thresholds import (
     TIER_NAMES,
 )
 
-# (observee pubkey, influence, hops, verified_followers)
-ScoreRow = tuple[str, float, int, int]
 # (observee User id, influence, hops, verified_followers)
-ScoreRowById = tuple[int, float, int, int]
+ScoreRow = tuple[int, float, int, int]
 
 _COPY_BATCH = 50_000
 
@@ -59,67 +57,19 @@ async def observer_id_on_db(db: AsyncDBSession, observer: str) -> int:
 async def set_observer_scores_on_db(
     db: AsyncDBSession, observer_id: int, rows: Iterable[ScoreRow]
 ) -> int:
-    """Upsert the Observer's scores; returns how many rows changed. A pubkey
-    without a user id raises `MissingUserIds` and nothing is written."""
+    """Upsert the Observer's scores, each Observee by User id; returns how many
+    rows changed. An id without a row in `nostr_user` raises `MissingUserIds`
+    and nothing is written."""
     await db.execute(
         text(
-            "CREATE TEMP TABLE score_in (pubkey text, influence double precision, hops smallint,"
-            " verified_followers integer) ON COMMIT DROP"
-        )
-    )
-    await _copy(
-        db, "score_in", ["pubkey", "influence", "hops", "verified_followers"], rows
-    )
-    missing = (await db.execute(text("""
-                SELECT count(*), (array_agg(i.pubkey))[1:5]
-                FROM score_in i
-                WHERE NOT EXISTS (SELECT 1 FROM nostr_user u WHERE u.pubkey = i.pubkey)
-                """))).one()
-    if missing[0]:
-        raise MissingUserIds(
-            f"{missing[0]} scored pubkeys have no user id: {missing[1]}"
-        )
-    # Unchanged rows are skipped, so they leave no dead tuple behind.
-    changed = await db.execute(
-        text("""
-            WITH written AS (
-                INSERT INTO scorecard AS s
-                    (observer_id, observee_id, influence, hops, verified_followers)
-                SELECT :observer, u.id, i.influence, i.hops, i.verified_followers
-                FROM score_in i JOIN nostr_user u USING (pubkey)
-                ORDER BY u.id
-                ON CONFLICT (observer_id, observee_id) DO UPDATE
-                SET influence = EXCLUDED.influence,
-                    hops = EXCLUDED.hops,
-                    verified_followers = EXCLUDED.verified_followers
-                WHERE (s.influence, s.hops, s.verified_followers) IS DISTINCT FROM
-                    (EXCLUDED.influence, EXCLUDED.hops, EXCLUDED.verified_followers)
-                RETURNING 1
-            )
-            SELECT count(*) FROM written
-            """),
-        {"observer": observer_id},
-    )
-    return changed.scalar_one()
-
-
-async def set_observer_scores_by_id_on_db(
-    db: AsyncDBSession, observer_id: int, rows: Iterable[ScoreRowById]
-) -> int:
-    """`set_observer_scores_on_db` for rows that already name the Observee by
-    User id. An id without a row in `nostr_user` raises `MissingUserIds`."""
-    await db.execute(
-        text(
-            "CREATE TEMP TABLE score_in_ids (id integer, influence double precision,"
+            "CREATE TEMP TABLE score_in (id integer, influence double precision,"
             " hops smallint, verified_followers integer) ON COMMIT DROP"
         )
     )
-    await _copy(
-        db, "score_in_ids", ["id", "influence", "hops", "verified_followers"], rows
-    )
+    await _copy(db, "score_in", ["id", "influence", "hops", "verified_followers"], rows)
     missing = (await db.execute(text("""
                 SELECT count(*), (array_agg(i.id))[1:5]
-                FROM score_in_ids i
+                FROM score_in i
                 WHERE NOT EXISTS (SELECT 1 FROM nostr_user u WHERE u.id = i.id)
                 """))).one()
     if missing[0]:
@@ -130,7 +80,7 @@ async def set_observer_scores_by_id_on_db(
                 INSERT INTO scorecard AS s
                     (observer_id, observee_id, influence, hops, verified_followers)
                 SELECT :observer, i.id, i.influence, i.hops, i.verified_followers
-                FROM score_in_ids i
+                FROM score_in i
                 ORDER BY i.id
                 ON CONFLICT (observer_id, observee_id) DO UPDATE
                 SET influence = EXCLUDED.influence,
@@ -147,7 +97,7 @@ async def set_observer_scores_by_id_on_db(
     return changed.scalar_one()
 
 
-async def clear_observer_scores_by_id_on_db(
+async def clear_observer_scores_on_db(
     db: AsyncDBSession, observer_id: int, user_ids: Iterable[int]
 ) -> int:
     """Delete the Observer's scores for `user_ids`."""
@@ -168,7 +118,7 @@ async def clear_observer_scores_by_id_on_db(
     return deleted.scalar_one()
 
 
-async def clear_unreached_scores_by_id_on_db(
+async def clear_unreached_scores_on_db(
     db: AsyncDBSession, observer_id: int, reached: Iterable[int]
 ) -> int:
     """Delete the Observer's scores for everyone whose id is not in `reached`."""
@@ -176,48 +126,6 @@ async def clear_unreached_scores_by_id_on_db(
         text("CREATE TEMP TABLE reached_id (id integer PRIMARY KEY) ON COMMIT DROP")
     )
     await _copy(db, "reached_id", ["id"], ((user_id,) for user_id in reached))
-    return await _delete_unreached(db, observer_id)
-
-
-async def clear_observer_scores_on_db(
-    db: AsyncDBSession, observer_id: int, pubkeys: Iterable[str]
-) -> int:
-    """Delete the Observer's scores for `pubkeys`; a pubkey with no id has none."""
-    wanted = list(pubkeys)
-    if not wanted:
-        return 0
-    deleted = await db.execute(
-        text("""
-            WITH gone AS (
-                DELETE FROM scorecard s USING nostr_user u
-                WHERE s.observer_id = :observer AND u.id = s.observee_id
-                    AND u.pubkey = ANY(:pubkeys)
-                RETURNING 1
-            )
-            SELECT count(*) FROM gone
-            """).bindparams(bindparam("pubkeys", type_=ARRAY(TEXT))),
-        {"observer": observer_id, "pubkeys": wanted},
-    )
-    return deleted.scalar_one()
-
-
-async def clear_unreached_scores_on_db(
-    db: AsyncDBSession, observer_id: int, reached: Iterable[str]
-) -> int:
-    """Delete the Observer's scores for everyone not in `reached`."""
-    await db.execute(text("CREATE TEMP TABLE reached_in (pubkey text) ON COMMIT DROP"))
-    await _copy(db, "reached_in", ["pubkey"], ((pubkey,) for pubkey in reached))
-    # By id with a primary key: an Observer new to the table is planned as one
-    # row, and without a key that plan scans the reached list once per score.
-    await db.execute(
-        text("CREATE TEMP TABLE reached_id (id integer PRIMARY KEY) ON COMMIT DROP")
-    )
-    await db.execute(
-        text(
-            "INSERT INTO reached_id SELECT u.id FROM reached_in r"
-            " JOIN nostr_user u USING (pubkey) ON CONFLICT DO NOTHING"
-        )
-    )
     return await _delete_unreached(db, observer_id)
 
 

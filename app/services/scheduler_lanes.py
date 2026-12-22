@@ -68,8 +68,5 @@ async def enqueue_calc_request(
         payload["worker_graph"] = worker_graph
     if full_scores:
         payload["full_scores"] = True
-    # `run:scorecards` as columns by User id (`write_scorecards`); a worker from
-    # before them ignores this and sends cards.
-    payload["score_columns"] = True
     message = json.dumps(payload)
     await redis_client.rpush(lane, message)  # type: ignore[misc]
