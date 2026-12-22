@@ -5,6 +5,7 @@ from neo4j import AsyncSession as AsyncNeoSession
 from neo4j import Query
 from neo4j.exceptions import ClientError
 
+from app.core.score_algorithms import GRAPERANK_ALERTS, GRAPERANK_FLAGGED
 from app.core.tier_thresholds import FLAGGED_TIER, classify_tier
 from app.neo4j_db.query_timeout import timed
 from app.repos.scorecard_repo import (
@@ -188,6 +189,11 @@ def _live_reporter_count(
     return count
 
 
+# Only a neighbour with this many reporters can be flagged (GrapeRank's declared
+# rule), so only those leave the graph.
+FLAGGED_CANDIDATE_FILTER = f"size(reporters) >= {GRAPERANK_FLAGGED.at_least}"
+
+
 def _ids(*lists: list[dict]) -> list[int]:
     return [r["id"] for raters in lists for r in raters if r["id"] is not None]
 
@@ -215,7 +221,7 @@ async def get_subject_overview(
         MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)
         WITH DISTINCT other
         WITH other, {_reporter_ids("other")} AS reporters
-        WHERE size(reporters) >= 2
+        WHERE {FLAGGED_CANDIDATE_FILTER}
         RETURN collect({{id: other.user_id, reporters: reporters}}) AS candidates
     }}
     RETURN {_COUNTS}, candidates,
@@ -786,7 +792,7 @@ async def get_shortest_follow_hops(
 
 # Grain of the threshold: one extra tolerated report per this many verified
 # followers. Shared with the service so the two can't drift apart.
-FOLLOWERS_PER_EXTRA_REPORT = 500
+FOLLOWERS_PER_EXTRA_REPORT: int = GRAPERANK_ALERTS.followers_per_extra or 0
 
 # Floor of the scaled threshold, before any follower allowance applies:
 # N = BASE_REPORTER_THRESHOLD + floor(verified_followers / 500). It lives here
@@ -794,7 +800,7 @@ FOLLOWERS_PER_EXTRA_REPORT = 500
 # from it, and the two have to move together — the service's follower-count cap
 # is `FOLLOWERS_PER_EXTRA_REPORT * (reporters - BASE_REPORTER_THRESHOLD)`, which
 # a candidate under the prefilter would turn into a zero-or-negative cap.
-BASE_REPORTER_THRESHOLD = 4
+BASE_REPORTER_THRESHOLD = GRAPERANK_ALERTS.at_least - 1
 
 # N is at least BASE_REPORTER_THRESHOLD for everyone, so a candidate at or below
 # it cannot clear the threshold whatever its follower count turns out to be.

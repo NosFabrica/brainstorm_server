@@ -12,6 +12,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY, INTEGER, TEXT
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
+from app.core.score_algorithms import GRAPERANK_FLAGGED
 from app.core.scorecard_database import scorecard_session
 from app.core.tier_thresholds import (
     FLAGGED_TIER,
@@ -417,7 +418,7 @@ _TIER_SQL = f"""
              WHEN influence >= {TIER_MEDIUM_HIGH} THEN 'medium_high'
              WHEN influence >= {TIER_MEDIUM} THEN 'medium'
              ELSE 'medium_low' END
-    WHEN reporters >= 2 THEN '{FLAGGED_TIER}'
+    WHEN reporters >= {GRAPERANK_FLAGGED.at_least} THEN '{FLAGGED_TIER}'
     ELSE 'low' END
 """
 

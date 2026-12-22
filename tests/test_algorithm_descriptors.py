@@ -10,8 +10,9 @@ import dataclasses
 import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM, ReporterRule
 from app.core.tier_thresholds import FLAGGED_TIER, classify_tier
+from app.repos import scorecard_repo, user_repo
 from app.schemas.graperank_schemas import BuiltinPresetTemplate, GrapeRankPresetParams
 from app.services import algorithm_descriptors as descriptors
 from app.services.algorithm_descriptors import (
@@ -19,6 +20,7 @@ from app.services.algorithm_descriptors import (
     descriptor_for,
     registered_algorithms,
 )
+from app.services.network_alerts_service import reporter_threshold_for
 from app.services.verified_cutoffs import VerifiedCutoffs, build_cutoffs_from_params
 
 PARAMS = {
@@ -82,11 +84,43 @@ def test_a_param_added_with_a_default_leaves_stored_params_valid():
     assert parsed.model_dump() == {**PARAMS, "addedLater": 0.25}
 
 
-def test_the_declared_flagged_basis_is_what_the_tier_classifier_applies():
-    basis = descriptor_for("graperank").flagged_basis
-    assert basis is not None and basis.signal == "trusted_reporters"
-    assert classify_tier(None, basis.at_least, 0.02) == FLAGGED_TIER
-    assert classify_tier(None, basis.at_least - 1, 0.02) == "low"
+def test_the_declared_flagged_rule_is_what_the_tier_classifier_applies():
+    flagged = descriptor_for("graperank").flagged
+    assert flagged == ReporterRule(at_least=2)
+    assert classify_tier(None, flagged.at_least, 0.02) == FLAGGED_TIER
+    assert classify_tier(None, flagged.at_least - 1, 0.02) == "low"
+
+
+def test_an_algorithm_that_declares_no_flagged_rule_flags_nobody():
+    assert classify_tier(None, 50, 0.02, flagged=None) == "low"
+    assert classify_tier(0.01, 50, 0.02, flagged=None) == "low"
+
+
+def test_another_flagged_rule_is_applied_as_declared():
+    assert classify_tier(None, 3, 0.02, flagged=ReporterRule(at_least=4)) == "low"
+    assert (
+        classify_tier(None, 4, 0.02, flagged=ReporterRule(at_least=4)) == FLAGGED_TIER
+    )
+
+
+def test_the_paged_reads_and_the_graph_query_use_the_declared_flagged_rule():
+    needed = descriptor_for("graperank").flagged.at_least
+    assert f"WHEN reporters >= {needed} THEN" in scorecard_repo._TIER_SQL
+    assert user_repo.FLAGGED_CANDIDATE_FILTER == f"size(reporters) >= {needed}"
+
+
+def test_the_declared_alert_rule_is_what_network_alerts_apply():
+    alerts = descriptor_for("graperank").alerts
+    assert alerts == ReporterRule(at_least=5, followers_per_extra=500)
+    assert user_repo.MIN_ALERT_REPORTERS == alerts.at_least
+    for followers in (0, 499, 500, 2999, 3000):
+        # An account alerts above the service's threshold: one more is needed.
+        assert alerts.needed(followers) == reporter_threshold_for(followers) + 1
+    assert alerts.needed(3000) == 11
+
+
+def test_a_rule_without_an_allowance_needs_the_same_at_any_size():
+    assert ReporterRule(at_least=2).needed(10_000) == 2
 
 
 def test_the_verified_cutoffs_come_from_the_runs_algorithm():

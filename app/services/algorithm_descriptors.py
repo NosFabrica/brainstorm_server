@@ -13,7 +13,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
+from app.core.score_algorithms import (
+    DEFAULT_SCORE_ALGORITHM,
+    GRAPERANK_ALERTS,
+    GRAPERANK_FLAGGED,
+    ReporterRule,
+)
 from app.schemas.graperank_schemas import BuiltinPresetTemplate, GrapeRankPresetParams
 
 
@@ -24,23 +29,17 @@ class UnknownScoreAlgorithm(LookupError):
 
 
 @dataclass(frozen=True)
-class FlaggedBasis:
-    """An account at or below the verified line is flagged when `signal`
-    reaches `at_least`."""
-
-    signal: str
-    at_least: int
-
-
-@dataclass(frozen=True)
 class AlgorithmDescriptor:
     name: str
     params_model: type[BaseModel]
     builtin_presets: tuple[str, ...]
     honours_compromised_keys: bool
     honours_designations: bool
-    # None: the algorithm flags nobody.
-    flagged_basis: FlaggedBasis | None
+    # An account at or below the verified line is flagged with this many trusted
+    # reporters; None: the algorithm flags nobody.
+    flagged: ReporterRule | None
+    # A followed account raises a network alert with this many; None: no alerts.
+    alerts: ReporterRule | None
     # The counts on each Scorecard beyond Influence and hops, as the worker names
     # them; a result message must carry every one.
     extras: tuple[str, ...]
@@ -71,7 +70,8 @@ GRAPERANK = AlgorithmDescriptor(
     builtin_presets=tuple(t.value for t in BuiltinPresetTemplate),
     honours_compromised_keys=True,
     honours_designations=True,
-    flagged_basis=FlaggedBasis(signal="trusted_reporters", at_least=2),
+    flagged=GRAPERANK_FLAGGED,
+    alerts=GRAPERANK_ALERTS,
     extras=("trusted_followers", "trusted_reporters", "trusted_muters"),
     persisted_extras=("trusted_followers",),
     published_tags=MappingProxyType(
