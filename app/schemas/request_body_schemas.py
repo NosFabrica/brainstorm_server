@@ -169,6 +169,8 @@ class CreateSchedulingBody(BaseModel):
     # the picker shows, so this form is where a tier is defined outright.
     is_public: bool = False
     support_included: bool = False
+    # Whether accounts on this policy may choose their algorithm and edit weights.
+    score_tuning_included: bool = False
     manual_quota_limit: int = Field(default=20, ge=1)
     manual_quota_window_seconds: int = Field(default=604800, gt=0)
     # The AI gateway's allowance (ADR ai-gateway/0001 D4): tokens per rolling
@@ -192,6 +194,7 @@ class UpdateSchedulingBody(BaseModel):
     is_default: bool | None = None
     is_public: bool | None = None
     support_included: bool | None = None
+    score_tuning_included: bool | None = None
     manual_quota_limit: int | None = Field(default=None, ge=1)
     manual_quota_window_seconds: int | None = Field(default=None, gt=0)
     # An explicit null uncaps the Policy; left out, the limit is kept.

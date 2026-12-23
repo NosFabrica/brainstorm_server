@@ -210,6 +210,8 @@ class GrapeRankPresetItem(BaseModel):
 class GrapeRankPresetsData(BaseModel):
     presets: list[GrapeRankPresetItem]
     custom: GrapeRankPresetItem | None = None
+    # Whether this account's Policy includes score tuning.
+    canTune: bool = False
 
 
 class GrapeRankPresetsResponse(SuccessfulResponseDataSchema):

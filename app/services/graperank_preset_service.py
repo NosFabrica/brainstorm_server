@@ -19,6 +19,7 @@ from app.schemas.request_response_schemas import (
     GrapeRankPresetItem,
     GrapeRankPresetsData,
 )
+from app.services.score_tuning import may_tune
 
 logger = loggr.get_logger(__name__)
 
@@ -84,7 +85,9 @@ async def list_graperank_presets(
         if custom_raw
         else None
     )
-    return GrapeRankPresetsData(presets=presets, custom=custom)
+    return GrapeRankPresetsData(
+        presets=presets, custom=custom, canTune=await may_tune(db, pubkey)
+    )
 
 
 async def resolve_preset_params(

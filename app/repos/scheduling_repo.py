@@ -65,6 +65,7 @@ async def create_scheduling_on_db(
     manual_quota_window_seconds: int,
     is_public: bool = False,
     support_included: bool = False,
+    score_tuning_included: bool = False,
     ai_token_limit: int | None = None,
     ai_token_window_seconds: int = 2592000,
 ) -> Scheduling:
@@ -78,6 +79,7 @@ async def create_scheduling_on_db(
         manual_quota_window_seconds=manual_quota_window_seconds,
         is_public=is_public,
         support_included=support_included,
+        score_tuning_included=score_tuning_included,
         ai_token_limit=ai_token_limit,
         ai_token_window_seconds=ai_token_window_seconds,
     )
