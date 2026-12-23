@@ -11,8 +11,12 @@ survives only as a fallback, for when a preset can't be read
 (`FALLBACK_VERIFIED_CUTOFFS`).
 
 The GrapeRank worker restates `classify_tier` to count a run's tiers
-(`TierCounts.java`); keep them in step.
+(`TierCounts.java`); keep them in step. How many trusted reporters flag an
+account is the algorithm's declared rule (`core/score_algorithms.py`), not a
+number written here.
 """
+
+from app.core.score_algorithms import GRAPERANK_FLAGGED, ReporterRule
 
 TIER_HIGH = 0.50
 TIER_MEDIUM_HIGH = 0.20
@@ -36,6 +40,7 @@ def classify_tier(
     influence: float | None,
     trusted_reporters: int,
     verified_line: float,
+    flagged: ReporterRule | None = GRAPERANK_FLAGGED,
 ) -> str:
     """A subject's tier bucket.
 
@@ -44,7 +49,8 @@ def classify_tier(
 
     Fallthrough: bands apply only strictly above `verified_line`; at or below it,
     or with no influence (out of reach, or at or below the persist floor), a
-    subject is `low`, or flagged with 2+ trusted reporters.
+    subject is `low`, or flagged with as many trusted reporters as `flagged`
+    asks for (GrapeRank's rule: 2; None flags nobody).
     """
     if influence is not None and influence > verified_line:
         if influence >= TIER_HIGH:
@@ -54,4 +60,6 @@ def classify_tier(
         if influence >= TIER_MEDIUM:
             return "medium"
         return "medium_low"
-    return FLAGGED_TIER if trusted_reporters >= 2 else "low"
+    if flagged is not None and trusted_reporters >= flagged.at_least:
+        return FLAGGED_TIER
+    return "low"

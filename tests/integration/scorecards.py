@@ -20,7 +20,9 @@ async def seed_scorecard_rows(
     (pubkey, influence, hops, verified followers or None). Returns the ids."""
     ids = await ids_for([observer, *(row[0] for row in rows)])
     async with scorecard_session() as db:
-        await set_observer_scores_on_db(db, ids[observer], rows)
+        await set_observer_scores_on_db(
+            db, ids[observer], [(ids[row[0]], *row[1:]) for row in rows]
+        )
     return ids
 
 

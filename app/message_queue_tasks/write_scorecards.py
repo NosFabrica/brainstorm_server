@@ -1,6 +1,7 @@
 import time
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from itertools import repeat
 
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
@@ -9,7 +10,7 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.core.scorecard_database import scorecard_session
 from app.db_models import BrainstormRequestStatus
-from app.models.runMessages import RunScorecards, ScoreCard
+from app.models.runMessages import RunScorecards
 from app.repos.brainstorm_nsec import (
     get_last_neo4j_cleanup_at_on_db,
     mark_neo4j_cleanup_on_db,
@@ -26,38 +27,51 @@ from app.repos.scorecard_repo import (
     mark_observer_written_on_db,
     observer_id_on_db,
     set_observer_scores_on_db,
+    written_after_on_db,
 )
+from app.repos.user_id_repo import ids_for
 from app.utils.datetimes import utc_now
 
 logger = loggr.get_logger(__name__)
 
+STORED_EXTRA = "trusted_followers"
+
 
 async def _write_to_postgres(
     observer: str,
-    cards: list[ScoreCard],
-    clear_set: list[str],
-    reached: set[str] | None,
+    rows: Iterable[ScoreRow],
+    clear_ids: list[int],
+    reached: set[int] | None,
+    unreached_ids: list[int] | None = None,
+    graph_as_of: int | None = None,
 ) -> int:
     """The run's Scorecard writes as one transaction; returns how many
-    out-of-reach scores were cleared. A scored pubkey without a user id raises,
-    which fails the run with nothing written."""
-    rows: Iterable[ScoreRow] = (
-        (
-            card["observee"],
-            float(card.get("influence", 0)),
-            int(card.get("hops", 0)),
-            int(card.get("trusted_followers", 0)),
-        )
-        for card in cards
-    )
+    out-of-reach scores were cleared. A scored id without a user raises, which
+    fails the run with nothing written.
+
+    `unreached_ids`: stored scores for users the run no longer scores. They are
+    cleared only when the run's graph (`graph_as_of`, epoch millis) is no older
+    than the Observer's last write: a run on an older graph, or one that
+    overlapped a newer run, must not delete what that write stored."""
     async with scorecard_session() as db:
         observer_id = await observer_id_on_db(db, observer)
+        cleared = 0
+        if unreached_ids and graph_as_of is not None:
+            if await written_after_on_db(db, observer_id, graph_as_of):
+                logger.info(
+                    f"holding {len(unreached_ids)} unreached scores of {observer}: "
+                    "its graph is older than the last write"
+                )
+            else:
+                cleared = await clear_observer_scores_on_db(
+                    db, observer_id, unreached_ids
+                )
         await set_observer_scores_on_db(db, observer_id, rows)
-        await clear_observer_scores_on_db(db, observer_id, clear_set)
+        await clear_observer_scores_on_db(db, observer_id, clear_ids)
         await mark_observer_written_on_db(db, observer_id)
         if reached is None:
-            return 0
-        return await clear_unreached_scores_on_db(db, observer_id, reached)
+            return cleared
+        return cleared + await clear_unreached_scores_on_db(db, observer_id, reached)
 
 
 def cleanup_due(last: datetime | None, interval_days: int, now: datetime) -> bool:
@@ -92,8 +106,8 @@ async def process_scorecards_message(message: dict):
 
     logger.info(f"Writing Scorecards... run={run_id}")
     result: RunScorecards = message["result"]
-    scorecards = result.get("scorecards")
-    if scorecards is None:
+    columns = result.get("columns")
+    if columns is None:
         # A failed calc closes this stage in its own consumer.
         if is_success:
             async with db_session() as db:
@@ -107,7 +121,6 @@ async def process_scorecards_message(message: dict):
 
     observer = result["observer"]
     full = result["fullScores"]
-    clear_set = set(result["clearPubkeys"])
 
     async with db_session() as db:
         request_row = await select_brainstorm_request_by_id_on_db(db, run_id)
@@ -134,16 +147,26 @@ async def process_scorecards_message(message: dict):
 
     # A compromised account keeps no score (app/services/compromised_service.py):
     # never written, and cleared every run, as a run can have put one back.
-    cards: list[ScoreCard] = [
-        c for pubkey, c in scorecards.items() if pubkey not in compromised
+    held = set((await ids_for(compromised, create=False)).values())
+    # The one extra the Scorecard database stores; 0 for an algorithm without it.
+    followers = columns.get(STORED_EXTRA) or repeat(0)
+    rows = [
+        row
+        for row in zip(columns["ids"], columns["influence"], columns["hops"], followers)
+        if row[0] not in held
     ]
-    clear_set |= compromised
-
+    clear_ids = sorted(held | set(result["clearIds"]))
+    # A compromised account is cleared above whatever the graph's age.
+    unreached_ids = [
+        user_id for user_id in result.get("unreachedIds") or () if user_id not in held
+    ]
     cleared = await _write_to_postgres(
         observer,
-        cards,
-        sorted(clear_set),
-        {c["observee"] for c in cards} if clear_unreached else None,
+        rows,
+        clear_ids,
+        {row[0] for row in rows} if clear_unreached else None,
+        unreached_ids,
+        result.get("graphAsOf"),
     )
 
     async with db_session() as db:
@@ -161,7 +184,9 @@ async def process_scorecards_message(message: dict):
     logger.info(
         f"Took {final_time:.2f} seconds to process score writes "
         f"(store=postgres "
-        f"mode={'full' if full else 'changed'} written={len(cards)} "
-        f"clear_set={len(clear_set)} cleared={cleared}) run={run_id} "
+        f"mode={'full' if full else 'changed'} "
+        f"written={len(rows)} "
+        f"clear_set={len(clear_ids)} unreached={len(unreached_ids)} "
+        f"cleared={cleared}) run={run_id} "
         f"observer={observer}"
     )

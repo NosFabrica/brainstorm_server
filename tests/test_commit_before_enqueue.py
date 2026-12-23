@@ -27,6 +27,7 @@ def _create(monkeypatch, enqueue, compromised=None) -> tuple[list, MagicMock]:
         "select_compromised_on_db": AsyncMock(return_value=compromised),
         "fetch_designated_pubkeys": AsyncMock(return_value=[]),
         "get_graperank_preset_by_pubkey_on_db": AsyncMock(return_value=None),
+        "get_score_algorithm_by_pubkey_on_db": AsyncMock(return_value="graperank"),
         "resolve_preset_params": AsyncMock(
             return_value=(SimpleNamespace(value="default"), MagicMock())
         ),
@@ -50,9 +51,7 @@ def _create(monkeypatch, enqueue, compromised=None) -> tuple[list, MagicMock]:
 
 def _run(db):
     asyncio.run(
-        service.create_brainstorm_request(
-            db, "graperank", "a" * 64, "a" * 64, nsec_exists=True
-        )
+        service.create_brainstorm_request(db, "a" * 64, "a" * 64, nsec_exists=True)
     )
 
 

@@ -118,6 +118,25 @@ taken from it. No Scorecard means the Observer's last run did not reach that Obs
 negligible Influence. An Observer has a Scorecard for themselves.
 _Avoid_: score (reserve for Rank), card, metrics card, score row
 
+**Score algorithm**:
+One way of scoring an Observer's network, under a unique name (`graperank`, `graperank_jacobi`). The worker runs
+it; the server declares it under the same name. An Observer is on one algorithm at a time, and each run names the
+one that scored it.
+_Avoid_: engine, scorer, model
+
+**Revision**:
+An algorithm's counter, raised only when its scores can change. A run's result records the revision that scored
+it; shown with the name as `graperank@1`.
+_Avoid_: version
+
+**Declaration**:
+What an algorithm says it reads and gives back: its inputs, whether it honours compromised keys and designations,
+its extras and its reporter rules. The pipeline acts on the declaration, and tests hold the algorithm to it.
+
+**Extra**:
+A count on a Scorecard beyond Influence and hops, declared by name (`trusted_followers`). Some are stored, some
+are published as Trusted Assertion tags.
+
 **Path network**:
 Everything that links one account to another at the shortest Hops: every Path between them, together,
 with its Connectors grouped by hop. Directed — the Path network from A to B is not the one from B to A.

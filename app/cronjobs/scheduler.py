@@ -91,7 +91,6 @@ async def _run_cycle(db) -> None:
             continue  # no grapevine — picked up once they follow someone
         await create_brainstorm_request(
             db=db,
-            algorithm="graperank",
             parameters=candidate.pubkey,
             pubkey=candidate.pubkey,
             nsec_exists=True,

@@ -6,6 +6,7 @@ from app.message_queue_tasks.write_scorecards import full_scores_wanted
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
+    get_score_algorithm_by_pubkey_on_db,
     update_last_time_triggered_graperank_on_db,
 )
 from app.repos.brainstorm_request_repo import (
@@ -46,6 +47,7 @@ def brainstorm_request_db_obj_to_schema_converter(
         created_at=brainstorm_request_db_obj.created_at,
         updated_at=brainstorm_request_db_obj.updated_at,
         algorithm=brainstorm_request_db_obj.algorithm,
+        algorithm_revision=brainstorm_request_db_obj.algorithm_revision,
         parameters=brainstorm_request_db_obj.parameters,
         how_many_others_with_priority=how_many_others_with_priority,
         internal_publication_status=(
@@ -113,7 +115,6 @@ async def delete_brainstorm_request_by_id(
 
 async def create_brainstorm_request(
     db: AsyncDBSession,
-    algorithm: str,
     parameters: str,
     pubkey: str,
     nsec_exists: bool = False,
@@ -133,6 +134,8 @@ async def create_brainstorm_request(
     # Before any DB work, so a slow relay never holds a transaction open.
     designated_pubkeys = await fetch_designated_pubkeys(parameters)
 
+    # Snapshotted like the params: a later change of algorithm is for later runs.
+    algorithm = await get_score_algorithm_by_pubkey_on_db(db, parameters)
     stored_preset = await get_graperank_preset_by_pubkey_on_db(db, parameters)
     requested_preset = normalize_preset(stored_preset)
     effective_preset, params = await resolve_preset_params(

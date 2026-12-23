@@ -44,7 +44,6 @@ async def _trigger_graperank(pubkey: str, reason: str) -> None:
         # Backstop forces a full RE-ASSERT only
         triggered = await create_brainstorm_request(
             db=db,
-            algorithm="graperank",
             parameters=pubkey,
             pubkey=pubkey,
             nsec_exists=True,

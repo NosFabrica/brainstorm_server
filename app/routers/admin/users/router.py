@@ -235,7 +235,6 @@ async def resync_observer_endpoint(
     # flags off the row and re-assert the full state on each targeted sink.
     result = await create_brainstorm_request(
         db=db,
-        algorithm="graperank",
         parameters=pubkey,
         pubkey=pubkey,
         force_full_relay=force.relay,

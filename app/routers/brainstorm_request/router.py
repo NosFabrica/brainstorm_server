@@ -43,7 +43,6 @@ async def create_brainstorm_request_endpoint(
 ) -> BrainstormRequestResponse:
     result: BrainstormRequestInstance = await create_brainstorm_request(
         db=db,
-        algorithm=brainstorm_request_creation_body.algorithm,
         parameters=brainstorm_request_creation_body.parameters,
         pubkey=brainstorm_request_creation_body.pubkey,
     )

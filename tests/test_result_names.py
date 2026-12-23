@@ -29,8 +29,7 @@ def _by_id():
             "1": {"hops": 0, "influence": 1.0},
             "2": {"hops": 1, "influence": 0.5, "trusted_followers": 3},
         },
-        "changedScoreIds": [2],
-        "clearIds": [3],
+        "changedScoreIds": [2, 3],
         "rounds": 7,
         "success": True,
     }
@@ -56,31 +55,30 @@ def test_an_id_named_result_becomes_the_pubkey_form(users):
                 "observee": ALICE,
             },
         },
-        "changedScorePubkeys": [ALICE],
-        "clearPubkeys": [BOB],
+        "changedScorePubkeys": [ALICE, BOB],
         "rounds": 7,
         "success": True,
     }
-    # One lookup for the whole result, the cleared user included.
+    # One lookup for the whole result, a listed user without a card included.
     assert users == [[1, 2, 3]]
 
 
 def test_a_list_the_queue_is_not_sent_stays_absent():
     result = _by_id()
-    del result["clearIds"]
+    del result["changedScoreIds"]
     asyncio.run(result_names.name_by_pubkey(result))
-    assert "clearPubkeys" not in result
+    assert "changedScorePubkeys" not in result
 
 
-def test_a_message_with_no_cards_still_names_its_clears(users):
+def test_a_message_with_no_cards_still_names_its_list(users):
     result = {
         "observer": OBSERVER,
         "success": True,
         "scorecardsById": {},
-        "clearIds": [3],
+        "changedScoreIds": [3],
     }
     asyncio.run(result_names.name_by_pubkey(result))
-    assert result["scorecards"] == {} and result["clearPubkeys"] == [BOB]
+    assert result["scorecards"] == {} and result["changedScorePubkeys"] == [BOB]
     assert users == [[3]]
 
 

@@ -29,6 +29,9 @@ def _message(changed: list[str]) -> dict:
             "observee": observee,
             "influence": influence,
             "hops": 1,
+            "trusted_followers": 0,
+            "trusted_reporters": 0,
+            "trusted_muters": 0,
         }
 
     return {

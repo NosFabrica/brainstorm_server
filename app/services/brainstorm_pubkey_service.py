@@ -36,7 +36,6 @@ async def get_or_create_brainstorm_pubkey(
         try:
             triggered_graperank = await create_brainstorm_request(
                 db=db,
-                algorithm="graperank",
                 parameters=nostr_pubkey,
                 pubkey=nostr_pubkey,
                 nsec_exists=True,

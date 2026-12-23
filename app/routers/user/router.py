@@ -151,7 +151,6 @@ async def create_graperank_calc_endpoint(
 
     result = await create_brainstorm_request(
         db=db,
-        algorithm="graperank",
         parameters=user_pubkey,
         pubkey=user_pubkey,
         nsec_exists=True,

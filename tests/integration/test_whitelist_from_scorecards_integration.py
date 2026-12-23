@@ -90,16 +90,26 @@ def _go(test):
     return asyncio.run(_run())
 
 
-def _scorecards(observer, observees) -> dict:
+async def _result(observer, observees) -> dict:
+    """The scores as the worker sends them: columns by User id."""
+    ids = await ids_for(observees, create=False)
+    zeros = [0] * len(observees)
     return {
-        observee: {
-            "observer": observer,
-            "observee": observee,
-            "influence": influence,
-            "hops": 2,
-            "trusted_followers": 0,
-        }
-        for observee, influence in zip(observees, INFLUENCES)
+        "success": True,
+        "observer": observer,
+        "fullScores": True,
+        "algorithm": "graperank",
+        "revision": 1,
+        "extras": ["trusted_followers", "trusted_reporters", "trusted_muters"],
+        "columns": {
+            "ids": [ids[observee] for observee in observees],
+            "influence": list(INFLUENCES),
+            "hops": [2] * len(observees),
+            "trusted_followers": zeros,
+            "trusted_reporters": zeros,
+            "trusted_muters": zeros,
+        },
+        "clearIds": [],
     }
 
 
@@ -107,16 +117,7 @@ def _scorecards(observer, observees) -> dict:
 def test_the_list_follows_the_snapshot_rule(writer, threshold):
     async def test(observer, observees):
         await process_scorecards_message(
-            {
-                "private_id": 1,
-                "result": {
-                    "success": True,
-                    "observer": observer,
-                    "fullScores": True,
-                    "clearPubkeys": [],
-                    "scorecards": _scorecards(observer, observees),
-                },
-            }
+            {"private_id": 1, "result": await _result(observer, observees)}
         )
         async with scorecard_session() as db:
             listed = await user_service.get_whitelisted_pubkeys_of_observer(
@@ -145,16 +146,7 @@ def test_no_scorecards_is_no_whitelist_and_a_write_stamps_it(writer, monkeypatch
                 == []
             )
         await process_scorecards_message(
-            {
-                "private_id": 1,
-                "result": {
-                    "success": True,
-                    "observer": observer,
-                    "fullScores": True,
-                    "clearPubkeys": [],
-                    "scorecards": _scorecards(observer, observees),
-                },
-            }
+            {"private_id": 1, "result": await _result(observer, observees)}
         )
         async with scorecard_session() as db:
             first = await user_service.whitelist_updated_at(db, observer)

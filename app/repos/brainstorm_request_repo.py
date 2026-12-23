@@ -295,6 +295,7 @@ async def update_brainstorm_request_result_by_id_on_db(
     count_values: str,
     status: BrainstormRequestStatus,
     error: dict | None = None,
+    algorithm_revision: int | None = None,
 ) -> None:
     # Only from a non-terminal status: a reaped run stays failed if its worker
     # reports late.
@@ -308,6 +309,7 @@ async def update_brainstorm_request_result_by_id_on_db(
             status=status.value,
             count_values=count_values,
             error=error,
+            algorithm_revision=algorithm_revision,
         )
     )
 
