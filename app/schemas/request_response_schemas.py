@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.schemas.graperank_schemas import (
     BuiltinPresetTemplate,
     GrapeRankPresetParams,
@@ -212,6 +213,12 @@ class GrapeRankPresetsData(BaseModel):
     custom: GrapeRankPresetItem | None = None
     # Whether this account's Policy includes score tuning.
     canTune: bool = False
+    # The algorithm these presets and the schema belong to: the account's own.
+    algorithm: str = DEFAULT_SCORE_ALGORITHM
+    # The Default preset's values: what a custom editor opens on.
+    defaults: dict[str, Any] = {}
+    # The params as JSON Schema: each one's label, explanation and range.
+    paramsSchema: dict[str, Any] = {}
 
 
 class GrapeRankPresetsResponse(SuccessfulResponseDataSchema):

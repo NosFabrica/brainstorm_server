@@ -201,9 +201,10 @@ Attribute and dismiss both answer `UnresolvedResolutionOutcome`. `applied` false
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/preset` | Returns enum: DEFAULT \| PERMISSIVE \| RESTRICTIVE \| CUSTOM |
-| PUT | `/preset` | Body: `SetGrapeRankPresetBody{preset}` |
-| PUT | `/preset/custom` | 204; body: `GrapeRankPresetParams` (11 floats). Gated by `verify_admin_access` |
-| GET | `/presets` | List all + caller's custom |
+| PUT | `/preset` | Body: `SetGrapeRankPresetBody{preset}`. CUSTOM needs score tuning and stored weights |
+| PUT | `/preset/custom` | 204; body: the weights, checked against the account's algorithm's params model (422 names the field). Needs score tuning on the account's Policy (`services/score_tuning.py`): 403 `SCORE_TUNING_NOT_INCLUDED` otherwise. No admin bypass |
+| DELETE | `/preset/custom` | 204; removes the custom weights; an account on CUSTOM goes back to DEFAULT. Same gate |
+| GET | `/presets` | The built-in presets and the caller's custom set, plus `canTune`, the caller's `algorithm`, `defaults` (the Default preset's values) and `paramsSchema` (each param's label, explanation and range, from the algorithm's params model) |
 
 ### `admin/...` — administrative endpoints
 

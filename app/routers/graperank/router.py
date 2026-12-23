@@ -1,25 +1,32 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import get_db
 from app.repos.brainstorm_nsec import (
+    clear_graperank_custom_params_by_pubkey_on_db,
     get_graperank_custom_params_by_pubkey_on_db,
     get_graperank_preset_by_pubkey_on_db,
+    get_score_algorithm_by_pubkey_on_db,
     set_graperank_custom_params_by_pubkey_on_db,
     set_graperank_preset_by_pubkey_on_db,
 )
-from app.routers.admin.router import verify_admin_access
-from app.schemas.graperank_schemas import GrapeRankPresetParams, GrapeRankPresetTemplate
+from app.schemas.graperank_schemas import GrapeRankPresetTemplate
 from app.schemas.request_body_schemas import SetGrapeRankPresetBody
 from app.schemas.request_response_schemas import (
     GrapeRankPreset,
     GrapeRankPresetResponse,
     GrapeRankPresetsResponse,
 )
+from app.services.algorithm_descriptors import descriptor_for
 from app.services.graperank_preset_service import (
     list_graperank_presets,
     normalize_preset,
 )
+from app.services.score_tuning import require_may_tune
 from app.utils.auth.auth_models import JWTData
 
 router = APIRouter()
@@ -55,6 +62,7 @@ async def set_graperank_preset_endpoint(
     jwt_data: JWTData = request.state.jwt_data
 
     if body.preset == GrapeRankPresetTemplate.CUSTOM:
+        await require_may_tune(db, jwt_data.nostr_pubkey)
         stored = await get_graperank_custom_params_by_pubkey_on_db(
             db, jwt_data.nostr_pubkey
         )
@@ -74,20 +82,49 @@ async def set_graperank_preset_endpoint(
 @router.put(
     path="/preset/custom",
     tags=[],
-    # TODO: gate custom preset feature — admin-only for now
-    dependencies=[Depends(verify_admin_access)],
-    summary="Set the current user's CUSTOM GrapeRank preset values",
+    dependencies=[],
+    summary="Set the current user's CUSTOM weights (needs score tuning)",
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def set_custom_graperank_preset_endpoint(
-    body: GrapeRankPresetParams,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    db: AsyncDBSession = Depends(dependency=get_db),
+) -> None:
+    jwt_data: JWTData = request.state.jwt_data
+    pubkey = jwt_data.nostr_pubkey
+    await require_may_tune(db, pubkey)
+    # The weights are the account's algorithm's: its params model decides.
+    algorithm = await get_score_algorithm_by_pubkey_on_db(db, pubkey)
+    try:
+        params = descriptor_for(algorithm).parse_params(body)
+    except ValidationError as error:
+        raise RequestValidationError(
+            [{**e, "loc": ("body", *e["loc"])} for e in error.errors()]
+        ) from error
+    await set_graperank_custom_params_by_pubkey_on_db(db, pubkey, params.model_dump())
+
+
+@router.delete(
+    path="/preset/custom",
+    tags=[],
+    dependencies=[],
+    summary="Remove the current user's CUSTOM weights (needs score tuning)",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_custom_graperank_preset_endpoint(
     request: Request,
     db: AsyncDBSession = Depends(dependency=get_db),
 ) -> None:
     jwt_data: JWTData = request.state.jwt_data
-    await set_graperank_custom_params_by_pubkey_on_db(
-        db, jwt_data.nostr_pubkey, body.model_dump()
-    )
+    pubkey = jwt_data.nostr_pubkey
+    await require_may_tune(db, pubkey)
+    await clear_graperank_custom_params_by_pubkey_on_db(db, pubkey)
+    stored = await get_graperank_preset_by_pubkey_on_db(db, pubkey)
+    if normalize_preset(stored) == GrapeRankPresetTemplate.CUSTOM:
+        await set_graperank_preset_by_pubkey_on_db(
+            db, pubkey, GrapeRankPresetTemplate.DEFAULT.value
+        )
 
 
 @router.get(

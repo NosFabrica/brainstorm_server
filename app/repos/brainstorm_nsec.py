@@ -203,6 +203,16 @@ async def set_graperank_custom_params_by_pubkey_on_db(
     await db.execute(statement)
 
 
+async def clear_graperank_custom_params_by_pubkey_on_db(
+    db: AsyncDBSession, pubkey: str
+) -> None:
+    await db.execute(
+        update(BrainstormNsec)
+        .where(BrainstormNsec.pubkey == pubkey)
+        .values(graperank_custom_params=None)
+    )
+
+
 # 32-byte raw nostr pubkey, packed back-to-back (no separator) for compact storage.
 _PUBKEY_BYTES = 32
 

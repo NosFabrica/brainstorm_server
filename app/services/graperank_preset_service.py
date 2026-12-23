@@ -3,7 +3,10 @@ import time
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.loggr import loggr
-from app.repos.brainstorm_nsec import get_graperank_custom_params_by_pubkey_on_db
+from app.repos.brainstorm_nsec import (
+    get_graperank_custom_params_by_pubkey_on_db,
+    get_score_algorithm_by_pubkey_on_db,
+)
 from app.repos.graperank_preset_repo import (
     get_all_presets_on_db,
     get_preset_on_db,
@@ -19,6 +22,7 @@ from app.schemas.request_response_schemas import (
     GrapeRankPresetItem,
     GrapeRankPresetsData,
 )
+from app.services.algorithm_descriptors import descriptor_for
 from app.services.score_tuning import may_tune
 
 logger = loggr.get_logger(__name__)
@@ -85,8 +89,15 @@ async def list_graperank_presets(
         if custom_raw
         else None
     )
+    algorithm = await get_score_algorithm_by_pubkey_on_db(db, pubkey)
+    default = next(p for p in presets if p.id == GrapeRankPresetTemplate.DEFAULT)
     return GrapeRankPresetsData(
-        presets=presets, custom=custom, canTune=await may_tune(db, pubkey)
+        presets=presets,
+        custom=custom,
+        canTune=await may_tune(db, pubkey),
+        algorithm=algorithm,
+        defaults=default.params.model_dump(),
+        paramsSchema=descriptor_for(algorithm).params_model.model_json_schema(),
     )
 
 

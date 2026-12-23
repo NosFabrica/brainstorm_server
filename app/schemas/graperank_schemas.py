@@ -18,18 +18,80 @@ class BuiltinPresetTemplate(str, Enum):
     RESTRICTIVE = "RESTRICTIVE"
 
 
+def _weight(title: str, description: str, low: float) -> float:
+    """A param as people see it: its label, a one-line explanation and its range.
+    The UI draws its editor from the model's JSON Schema, so these are the texts."""
+    return Field(title=title, description=description, ge=low, le=1.0)
+
+
 class GrapeRankPresetParams(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    rigor: float = Field(ge=0.0, le=1.0)
-    attenuationFactor: float = Field(ge=0.0, le=1.0)
-    followRating: float = Field(ge=-1.0, le=1.0)
-    followConfidence: float = Field(ge=0.0, le=1.0)
-    muteRating: float = Field(ge=-1.0, le=1.0)
-    muteConfidence: float = Field(ge=0.0, le=1.0)
-    reportRating: float = Field(ge=-1.0, le=1.0)
-    reportConfidence: float = Field(ge=0.0, le=1.0)
-    followConfidenceOfObserver: float = Field(ge=0.0, le=1.0)
-    verifiedFollowersInfluenceCutoff: float = Field(ge=0.0, le=1.0)
-    verifiedReportersInfluenceCutoff: float = Field(ge=0.0, le=1.0)
-    verifiedMutersInfluenceCutoff: float = Field(ge=0.0, le=1.0)
+    rigor: float = _weight(
+        "Rigor",
+        "How much evidence it takes to be confident in a score. Higher asks for "
+        "more trusted raters before an account's score counts.",
+        0.0,
+    )
+    attenuationFactor: float = _weight(
+        "Trust kept per step",
+        "How much trust is kept at each step away from you. 1 keeps all of it; "
+        "lower makes accounts further from you count for less.",
+        0.0,
+    )
+    followRating: float = _weight(
+        "Follow: rating",
+        "The rating a follow gives the followed account. 1 is full approval.",
+        -1.0,
+    )
+    followConfidence: float = _weight(
+        "Follow: weight",
+        "How much one follow counts. Low on purpose: following is cheap, so it "
+        "takes many trusted followers to add up.",
+        0.0,
+    )
+    muteRating: float = _weight(
+        "Mute: rating",
+        "The rating a mute gives the muted account. Below 0 pulls its score down.",
+        -1.0,
+    )
+    muteConfidence: float = _weight(
+        "Mute: weight",
+        "How much one mute counts against the rating it gives.",
+        0.0,
+    )
+    reportRating: float = _weight(
+        "Report: rating",
+        "The rating a report gives the reported account. Below 0 pulls its score "
+        "down.",
+        -1.0,
+    )
+    reportConfidence: float = _weight(
+        "Report: weight",
+        "How much one report counts against the rating it gives.",
+        0.0,
+    )
+    followConfidenceOfObserver: float = _weight(
+        "Your own follows: weight",
+        "How much your own follows count. Higher than anyone else's: you chose "
+        "these accounts yourself.",
+        0.0,
+    )
+    verifiedFollowersInfluenceCutoff: float = _weight(
+        "Verified line",
+        "The Influence an account must be above to count as verified, and for its "
+        "follow to count as a verified follower.",
+        0.0,
+    )
+    verifiedReportersInfluenceCutoff: float = _weight(
+        "Verified reporter line",
+        "The Influence an account must be above for its report to count as a "
+        "verified report.",
+        0.0,
+    )
+    verifiedMutersInfluenceCutoff: float = _weight(
+        "Verified muter line",
+        "The Influence an account must be above for its mute to count as a "
+        "verified mute.",
+        0.0,
+    )
