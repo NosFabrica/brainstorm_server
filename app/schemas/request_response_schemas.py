@@ -215,6 +215,8 @@ class GrapeRankPresetsData(BaseModel):
     canTune: bool = False
     # The algorithm these presets and the schema belong to: the account's own.
     algorithm: str = DEFAULT_SCORE_ALGORITHM
+    # The algorithms this account may pick: name, label, explanation.
+    algorithms: list[dict[str, str]] = []
     # The Default preset's values: what a custom editor opens on.
     defaults: dict[str, Any] = {}
     # The params as JSON Schema: each one's label, explanation and range.

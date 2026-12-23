@@ -10,6 +10,7 @@ import pytest
 from app.core.database import get_db
 from app.schemas.graperank_schemas import GrapeRankPresetParams
 from app.services import graperank_preset_service as presets
+from app.services.algorithm_descriptors import descriptor_for
 
 ROUTER = "app.routers.graperank.router"
 
@@ -191,9 +192,16 @@ def test_the_presets_read_carries_the_defaults_and_the_schema(monkeypatch):
         AsyncMock(return_value="graperank"),
     )
     monkeypatch.setattr(presets, "may_tune", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        presets,
+        "algorithms_offered",
+        AsyncMock(return_value=[descriptor_for("graperank")]),
+    )
 
     data = asyncio.run(presets.list_graperank_presets(AsyncMock(), "a" * 64))
 
     assert data.algorithm == "graperank"
+    assert [a["name"] for a in data.algorithms] == ["graperank"]
+    assert set(data.algorithms[0]) == {"name", "label", "explanation"}
     assert data.defaults == WEIGHTS
     assert data.paramsSchema == GrapeRankPresetParams.model_json_schema()

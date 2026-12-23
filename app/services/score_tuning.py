@@ -8,7 +8,9 @@ includes it, the same as anyone.
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
+from app.core.admin_whitelist import get_whitelisted_pubkeys
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
+from app.services.algorithm_descriptors import AlgorithmDescriptor, all_descriptors
 
 
 async def may_tune(db: AsyncDBSession, pubkey: str) -> bool:
@@ -28,3 +30,21 @@ async def require_may_tune(db: AsyncDBSession, pubkey: str) -> None:
                 "message": "Score tuning isn't included in your plan.",
             },
         )
+
+
+ALGORITHM_NOT_OFFERED = "ALGORITHM_NOT_OFFERED"
+
+
+def is_offered(algorithm: AlgorithmDescriptor, pubkey: str) -> bool:
+    """Whether an account that may tune can pick [algorithm]: some are for admin
+    accounts only. Being an admin is not enough without score tuning."""
+    return not algorithm.admins_only or pubkey in get_whitelisted_pubkeys()
+
+
+async def algorithms_offered(
+    db: AsyncDBSession, pubkey: str
+) -> list[AlgorithmDescriptor]:
+    """The algorithms the account may pick; none without score tuning."""
+    if not await may_tune(db, pubkey):
+        return []
+    return [d for d in all_descriptors() if is_offered(d, pubkey)]

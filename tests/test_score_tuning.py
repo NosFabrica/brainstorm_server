@@ -156,6 +156,8 @@ def test_the_presets_read_says_whether_the_account_may_tune(monkeypatch):
         AsyncMock(return_value="graperank"),
     )
 
+    monkeypatch.setattr(presets, "algorithms_offered", AsyncMock(return_value=[]))
+
     for allowed in (True, False):
         monkeypatch.setattr(presets, "may_tune", AsyncMock(return_value=allowed))
         data = asyncio.run(presets.list_graperank_presets(AsyncMock(), PK))

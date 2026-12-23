@@ -23,7 +23,7 @@ from app.schemas.request_response_schemas import (
     GrapeRankPresetsData,
 )
 from app.services.algorithm_descriptors import descriptor_for
-from app.services.score_tuning import may_tune
+from app.services.score_tuning import algorithms_offered, may_tune
 
 logger = loggr.get_logger(__name__)
 
@@ -96,6 +96,10 @@ async def list_graperank_presets(
         custom=custom,
         canTune=await may_tune(db, pubkey),
         algorithm=algorithm,
+        algorithms=[
+            {"name": d.name, "label": d.label, "explanation": d.explanation}
+            for d in await algorithms_offered(db, pubkey)
+        ],
         defaults=default.params.model_dump(),
         paramsSchema=descriptor_for(algorithm).params_model.model_json_schema(),
     )

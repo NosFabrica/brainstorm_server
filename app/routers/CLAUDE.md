@@ -206,6 +206,12 @@ Attribute and dismiss both answer `UnresolvedResolutionOutcome`. `applied` false
 | DELETE | `/preset/custom` | 204; removes the custom weights; an account on CUSTOM goes back to DEFAULT. Same gate |
 | GET | `/presets` | The built-in presets and the caller's custom set, plus `canTune`, the caller's `algorithm`, `defaults` (the Default preset's values) and `paramsSchema` (each param's label, explanation and range, from the algorithm's params model) |
 
+### `score_algorithm/router.py` — the caller's score algorithm (`/user/score-algorithm`)
+
+| Method | Path | Notes |
+|---|---|---|
+| PUT | `` | Body `{algorithm}`. Needs score tuning (403 `SCORE_TUNING_NOT_INCLUDED`); the algorithm must be declared (404 `UNKNOWN_ALGORITHM`) and offered to this account (403 `ALGORITHM_NOT_OFFERED`: some are for admin accounts only). The preset and custom weights carry over when the params model is the same, else they reset to DEFAULT. The algorithms an account may pick are in `GET /user/graperank/presets` |
+
 ### `admin/...` — administrative endpoints
 
 - **`admin/users`** — list users (paginated). Sort: `pubkey | times_calculated | last_triggered | last_updated`. `search` supports hex or npub. Each item carries `signup_client` and `last_client`. History: `/{pubkey}/history`. Login clients: `/{pubkey}/clients` (newest `last_seen` first). `POST /{pubkey}/resync?target=relay|neo4j|both` (default `both`) forces a full re-assert of that one observer on the chosen sinks. `POST /{pubkey}/sessions/revoke` kills that user's session tokens (users sign out everywhere themselves via `POST /user/sessions/revoke`).
