@@ -13,7 +13,7 @@ One `AlgorithmDescriptor` in `app/services/algorithm_descriptors.py`, added to `
 | `name` | The worker's name for it, exactly. |
 | `params_model` | The Pydantic model a run's params are checked against, as it is now. |
 | `builtin_presets` | The names of its built-in presets. |
-| `honours_compromised_keys`, `honours_designations` | The same as the worker's declaration. The server publishes a compromised key at rank 0 whatever the algorithm did. |
+| `honours_designations` | The same as the worker's declaration. Compromised keys are not declared: every algorithm must hold them at 0, and the server publishes each at rank 0 whatever arrived. |
 | `extras` | The counts on each Scorecard beyond Influence and hops, by the worker's names. |
 | `persisted_extras` | Which of them the Scorecard database stores. |
 | `published_tags` | extra -> the Trusted Assertion tag it is published as. |

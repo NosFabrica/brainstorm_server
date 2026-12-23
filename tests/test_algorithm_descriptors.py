@@ -55,10 +55,8 @@ def test_an_algorithm_the_server_does_not_know_is_refused_by_name():
         descriptor_for("graperank_v2")
 
 
-def test_graperank_honours_compromised_keys_and_designations():
-    graperank = descriptor_for("graperank")
-    assert graperank.honours_compromised_keys is True
-    assert graperank.honours_designations is True
+def test_graperank_honours_designations():
+    assert descriptor_for("graperank").honours_designations is True
 
 
 def test_graperanks_presets_and_params_are_todays():

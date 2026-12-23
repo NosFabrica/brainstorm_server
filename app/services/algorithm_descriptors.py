@@ -33,7 +33,6 @@ class AlgorithmDescriptor:
     name: str
     params_model: type[BaseModel]
     builtin_presets: tuple[str, ...]
-    honours_compromised_keys: bool
     honours_designations: bool
     # An account at or below the verified line is flagged with this many trusted
     # reporters; None: the algorithm flags nobody.
@@ -68,7 +67,6 @@ GRAPERANK = AlgorithmDescriptor(
     name=DEFAULT_SCORE_ALGORITHM,
     params_model=GrapeRankPresetParams,
     builtin_presets=tuple(t.value for t in BuiltinPresetTemplate),
-    honours_compromised_keys=True,
     honours_designations=True,
     flagged=GRAPERANK_FLAGGED,
     alerts=GRAPERANK_ALERTS,
