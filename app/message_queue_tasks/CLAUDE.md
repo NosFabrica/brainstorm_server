@@ -120,6 +120,8 @@ deletes them every run. No stored score = Influence at or below the floor, or ou
 
 **Columns, by User id.** `run:scorecards` holds `columns` (`ids`, `influence`, `hops`, one array per extra) and `clearIds`, not a card per user. They are written by id (`set_observer_scores_on_db` and the two clears): no pubkey is looked up for them, and a compromised account's id is found once. `result_extras` refuses a message whose columns differ in length or lack `ids`, `influence`, `hops` or a declared extra.
 
+**Scores the run no longer reaches** are cleared every run, not only at the cleanup interval. The worker reads all of an Observer's stored scores, so it names the ones for users it did not score at all (`unreachedIds`) and how fresh its graph was (`graphAsOf`: now for the live graph, the build time for a snapshot). The writer clears them only when that is no older than `scorecard_observer.written_at`: a run on an older snapshot, or one that overlapped a newer run, would otherwise delete what the newer write stored. A run that reached nobody names none. Held ones are cleared by a later run on a fresher graph; the interval clear below stays as a backstop.
+
 **One transaction per run:** the listed
 scorecards upserted, the clear set deleted and, when the unreached clear is due, every row not in
 the message deleted.

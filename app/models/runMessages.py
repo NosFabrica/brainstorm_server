@@ -66,3 +66,7 @@ class RunScorecards(ScoredBy):
     columns: dict[str, list[Any]]
     # Stored scores now at or below the persist floor: cleared, never written.
     clearIds: list[int]
+    # Stored scores for users the run no longer scores, and how fresh its graph
+    # was (epoch millis): cleared only when that is no older than the last write.
+    unreachedIds: NotRequired[list[int]]
+    graphAsOf: NotRequired[int]

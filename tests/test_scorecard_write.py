@@ -65,8 +65,12 @@ def stores(monkeypatch):
 
 
 def _written(stores):
-    observer, rows, clear_ids, reached = stores.by_id.await_args.args
+    observer, rows, clear_ids, reached = stores.by_id.await_args.args[:4]
     return observer, list(rows), clear_ids, reached
+
+
+def _unreached(stores):
+    return stores.by_id.await_args.args[4:]
 
 
 def test_columns_are_written_by_id(stores):
@@ -134,6 +138,46 @@ def test_a_failed_run_writes_nothing(stores):
     asyncio.run(writer_module.process_scorecards_message(message))
 
     stores.by_id.assert_not_awaited()
+
+
+def test_unreached_scores_go_to_the_writer_with_how_fresh_the_graph_was(stores):
+    result = _result()
+    result.update(unreachedIds=[21, 22], graphAsOf=1_700_000_000_000)
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": result})
+    )
+
+    # Kept apart from the clear set: the writer decides whether they may be cleared.
+    assert _written(stores)[2] == [14]
+    assert _unreached(stores) == ([21, 22], 1_700_000_000_000)
+
+
+def test_a_message_that_names_no_unreached_scores_clears_none(stores):
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": _result()})
+    )
+
+    assert _unreached(stores) == ([], None)
+
+
+def test_a_compromised_account_is_never_among_the_unreached(stores, monkeypatch):
+    monkeypatch.setattr(
+        writer_module,
+        "select_compromised_pubkeys_on_db",
+        AsyncMock(return_value={COMPROMISED}),
+    )
+    monkeypatch.setattr(
+        writer_module, "ids_for", AsyncMock(return_value={COMPROMISED: 21})
+    )
+    result = _result()
+    result.update(unreachedIds=[21, 22], graphAsOf=1_700_000_000_000)
+    asyncio.run(
+        writer_module.process_scorecards_message({"private_id": 1, "result": result})
+    )
+
+    # Cleared whatever the graph's age: a compromised account keeps no score.
+    assert _written(stores)[2] == [14, 21]
+    assert _unreached(stores)[0] == [22]
 
 
 def test_a_column_of_another_length_is_refused():

@@ -27,6 +27,7 @@ from app.repos.scorecard_repo import (
     mark_observer_written_on_db,
     observer_id_on_db,
     set_observer_scores_on_db,
+    written_after_on_db,
 )
 from app.repos.user_id_repo import ids_for
 from app.utils.datetimes import utc_now
@@ -41,18 +42,36 @@ async def _write_to_postgres(
     rows: Iterable[ScoreRow],
     clear_ids: list[int],
     reached: set[int] | None,
+    unreached_ids: list[int] | None = None,
+    graph_as_of: int | None = None,
 ) -> int:
     """The run's Scorecard writes as one transaction; returns how many
     out-of-reach scores were cleared. A scored id without a user raises, which
-    fails the run with nothing written."""
+    fails the run with nothing written.
+
+    `unreached_ids`: stored scores for users the run no longer scores. They are
+    cleared only when the run's graph (`graph_as_of`, epoch millis) is no older
+    than the Observer's last write: a run on an older graph, or one that
+    overlapped a newer run, must not delete what that write stored."""
     async with scorecard_session() as db:
         observer_id = await observer_id_on_db(db, observer)
+        cleared = 0
+        if unreached_ids and graph_as_of is not None:
+            if await written_after_on_db(db, observer_id, graph_as_of):
+                logger.info(
+                    f"holding {len(unreached_ids)} unreached scores of {observer}: "
+                    "its graph is older than the last write"
+                )
+            else:
+                cleared = await clear_observer_scores_on_db(
+                    db, observer_id, unreached_ids
+                )
         await set_observer_scores_on_db(db, observer_id, rows)
         await clear_observer_scores_on_db(db, observer_id, clear_ids)
         await mark_observer_written_on_db(db, observer_id)
         if reached is None:
-            return 0
-        return await clear_unreached_scores_on_db(db, observer_id, reached)
+            return cleared
+        return cleared + await clear_unreached_scores_on_db(db, observer_id, reached)
 
 
 def cleanup_due(last: datetime | None, interval_days: int, now: datetime) -> bool:
@@ -137,11 +156,17 @@ async def process_scorecards_message(message: dict):
         if row[0] not in held
     ]
     clear_ids = sorted(held | set(result["clearIds"]))
+    # A compromised account is cleared above whatever the graph's age.
+    unreached_ids = [
+        user_id for user_id in result.get("unreachedIds") or () if user_id not in held
+    ]
     cleared = await _write_to_postgres(
         observer,
         rows,
         clear_ids,
         {row[0] for row in rows} if clear_unreached else None,
+        unreached_ids,
+        result.get("graphAsOf"),
     )
 
     async with db_session() as db:
@@ -161,6 +186,7 @@ async def process_scorecards_message(message: dict):
         f"(store=postgres "
         f"mode={'full' if full else 'changed'} "
         f"written={len(rows)} "
-        f"clear_set={len(clear_ids)} cleared={cleared}) run={run_id} "
+        f"clear_set={len(clear_ids)} unreached={len(unreached_ids)} "
+        f"cleared={cleared}) run={run_id} "
         f"observer={observer}"
     )

@@ -7,6 +7,7 @@ on the writer must not touch Neo4j at all.
 
 import asyncio
 import secrets
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -279,6 +280,67 @@ def test_an_observer_past_the_cleanup_interval_clears_on_a_full_message(run):
             writer_module.mark_neo4j_cleanup_on_db.assert_awaited()
         finally:
             await _forget([observer, a, gone])
+
+    _go(_test)
+
+
+async def _unreached_message(observer, cards, unreached, graph_as_of) -> dict:
+    message = await _message(observer, cards)
+    ids = await ids_for(unreached, create=False)
+    message["result"]["unreachedIds"] = [ids[pk] for pk in unreached]
+    message["result"]["graphAsOf"] = graph_as_of
+    return message
+
+
+def test_a_score_the_run_no_longer_reaches_is_cleared_by_a_fresh_graph(run):
+    async def _test():
+        observer, a, gone = _pk(), _pk(), _pk()
+        await ids_for([observer, a, gone])
+        try:
+            first = [_card(observer, a), _card(observer, gone)]
+            await process_scorecards_message(await _message(observer, first))
+            fresh = int((time.time() + 5) * 1000)
+            await process_scorecards_message(
+                await _unreached_message(observer, [], [gone], fresh)
+            )
+            assert set(await _stored(observer)) == {a}
+        finally:
+            await _forget([observer, a, gone])
+
+    _go(_test)
+
+
+def test_a_graph_older_than_the_last_write_clears_no_unreached_score(run):
+    async def _test():
+        observer, a, back = _pk(), _pk(), _pk()
+        await ids_for([observer, a, back])
+        try:
+            older = int((time.time() - 3600) * 1000)
+            # A newer run stored `back`; a run on an older graph does not reach it.
+            first = [_card(observer, a), _card(observer, back)]
+            await process_scorecards_message(await _message(observer, first))
+            await process_scorecards_message(
+                await _unreached_message(observer, [], [back], older)
+            )
+            assert set(await _stored(observer)) == {a, back}
+        finally:
+            await _forget([observer, a, back])
+
+    _go(_test)
+
+
+def test_an_observers_first_write_can_clear_unreached_scores(run):
+    async def _test():
+        observer, a = _pk(), _pk()
+        await ids_for([observer, a])
+        try:
+            now = int(time.time() * 1000)
+            await process_scorecards_message(
+                await _unreached_message(observer, [_card(observer, a)], [], now)
+            )
+            assert set(await _stored(observer)) == {a}
+        finally:
+            await _forget([observer, a])
 
     _go(_test)
 

@@ -148,6 +148,20 @@ async def _delete_unreached(db: AsyncDBSession, observer_id: int) -> int:
     return deleted.scalar_one()
 
 
+async def written_after_on_db(
+    db: AsyncDBSession, observer_id: int, epoch_millis: int
+) -> bool:
+    """Whether the Observer's Scorecards were written after that moment."""
+    row = await db.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM scorecard_observer WHERE observer_id = :observer"
+            " AND written_at > to_timestamp(CAST(:millis AS double precision) / 1000.0))"
+        ),
+        {"observer": observer_id, "millis": epoch_millis},
+    )
+    return bool(row.scalar_one())
+
+
 async def get_pubkeys_scored_by_observer_on_db(
     db: AsyncDBSession, observer_id: int
 ) -> list[str]:
