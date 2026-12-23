@@ -26,7 +26,7 @@ from app.services.graperank_preset_service import (
     list_graperank_presets,
     normalize_preset,
 )
-from app.services.score_tuning import require_may_tune
+from app.services.score_tuning import may_tune, require_may_tune
 from app.utils.auth.auth_models import JWTData
 
 router = APIRouter()
@@ -45,6 +45,11 @@ async def get_graperank_preset_endpoint(
     jwt_data: JWTData = request.state.jwt_data
     stored = await get_graperank_preset_by_pubkey_on_db(db, jwt_data.nostr_pubkey)
     preset = normalize_preset(stored)
+    # What the account's runs and reads use: Custom only while it may tune.
+    if preset == GrapeRankPresetTemplate.CUSTOM and not await may_tune(
+        db, jwt_data.nostr_pubkey
+    ):
+        preset = GrapeRankPresetTemplate.DEFAULT
     return GrapeRankPresetResponse(data=GrapeRankPreset(preset=preset))
 
 

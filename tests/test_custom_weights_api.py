@@ -148,6 +148,18 @@ def test_selecting_a_built_in_preset_needs_no_score_tuning(api):
     api.set_preset.assert_awaited_once()
 
 
+def test_the_preset_read_says_custom_only_while_the_account_may_tune(api):
+    api.stored_preset.return_value = "CUSTOM"
+
+    assert api.client.get("/user/graperank/preset").json()["data"] == {
+        "preset": "CUSTOM"
+    }
+    api.allow(False)
+    assert api.client.get("/user/graperank/preset").json()["data"] == {
+        "preset": "DEFAULT"
+    }
+
+
 def test_every_weight_has_a_label_an_explanation_and_its_range():
     schema = GrapeRankPresetParams.model_json_schema()
     for name, field in GrapeRankPresetParams.model_fields.items():

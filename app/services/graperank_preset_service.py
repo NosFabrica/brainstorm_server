@@ -23,7 +23,7 @@ from app.schemas.request_response_schemas import (
     GrapeRankPresetsData,
 )
 from app.services.algorithm_descriptors import descriptor_for
-from app.services.score_tuning import algorithms_offered, may_tune
+from app.services.score_tuning import algorithms_offered, effective_algorithm, may_tune
 
 logger = loggr.get_logger(__name__)
 
@@ -89,7 +89,9 @@ async def list_graperank_presets(
         if custom_raw
         else None
     )
-    algorithm = await get_score_algorithm_by_pubkey_on_db(db, pubkey)
+    algorithm = await effective_algorithm(
+        db, pubkey, await get_score_algorithm_by_pubkey_on_db(db, pubkey)
+    )
     default = next(p for p in presets if p.id == GrapeRankPresetTemplate.DEFAULT)
     return GrapeRankPresetsData(
         presets=presets,
@@ -118,16 +120,16 @@ async def resolve_preset_params(
     if preset == GrapeRankPresetTemplate.CUSTOM:
         if pubkey is None:
             raise ValueError("pubkey is required to resolve CUSTOM preset")
-        custom_params = await get_graperank_custom_params_by_pubkey_on_db(db, pubkey)
+        # Custom weights count only while the account may tune; they stay stored.
+        custom_params = (
+            await get_graperank_custom_params_by_pubkey_on_db(db, pubkey)
+            if await may_tune(db, pubkey)
+            else None
+        )
         if custom_params is not None:
             return preset, GrapeRankPresetParams(**custom_params)
-        # PUT /preset rejects CUSTOM without stored params, so this is stale
-        # state — fall back to DEFAULT for this request, no DB write.
-        logger.warning(
-            "User %s has preset=CUSTOM but no custom params stored; "
-            "falling back to DEFAULT for this request",
-            pubkey,
-        )
+        # Score tuning lost, or stale state (PUT /preset rejects CUSTOM without
+        # stored params): DEFAULT for this request, no DB write.
         preset = GrapeRankPresetTemplate.DEFAULT
 
     row = await get_preset_on_db(db, preset.value)
