@@ -75,6 +75,8 @@ def _create(monkeypatch, stored_algorithm: str) -> AsyncMock:
         "fetch_designated_pubkeys": AsyncMock(return_value=[]),
         "get_graperank_preset_by_pubkey_on_db": AsyncMock(return_value=None),
         "get_score_algorithm_by_pubkey_on_db": AsyncMock(return_value=stored_algorithm),
+        # Whether the account may still use it is `test_score_tuning_fallback`'s.
+        "effective_algorithm": AsyncMock(side_effect=lambda db, pk, stored: stored),
         "resolve_preset_params": AsyncMock(
             return_value=(SimpleNamespace(value="default"), MagicMock())
         ),

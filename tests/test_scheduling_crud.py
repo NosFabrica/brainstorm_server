@@ -25,6 +25,7 @@ def _policy(
     window=604800,
     is_public=False,
     support_included=False,
+    score_tuning_included=False,
     ai_token_limit=None,
     ai_token_window_seconds=2592000,
 ):
@@ -39,6 +40,7 @@ def _policy(
         manual_quota_window_seconds=window,
         is_public=is_public,
         support_included=support_included,
+        score_tuning_included=score_tuning_included,
         ai_token_limit=ai_token_limit,
         ai_token_window_seconds=ai_token_window_seconds,
     )

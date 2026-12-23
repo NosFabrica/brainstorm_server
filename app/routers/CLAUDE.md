@@ -201,13 +201,20 @@ Attribute and dismiss both answer `UnresolvedResolutionOutcome`. `applied` false
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/preset` | Returns enum: DEFAULT \| PERMISSIVE \| RESTRICTIVE \| CUSTOM |
-| PUT | `/preset` | Body: `SetGrapeRankPresetBody{preset}` |
-| PUT | `/preset/custom` | 204; body: `GrapeRankPresetParams` (11 floats). Gated by `verify_admin_access` |
-| GET | `/presets` | List all + caller's custom |
+| PUT | `/preset` | Body: `SetGrapeRankPresetBody{preset}`. CUSTOM needs score tuning and stored weights |
+| PUT | `/preset/custom` | 204; body: the weights, checked against the account's algorithm's params model (422 names the field). Needs score tuning on the account's Policy (`services/score_tuning.py`): 403 `SCORE_TUNING_NOT_INCLUDED` otherwise. No admin bypass |
+| DELETE | `/preset/custom` | 204; removes the custom weights; an account on CUSTOM goes back to DEFAULT. Same gate |
+| GET | `/presets` | The built-in presets and the caller's custom set, plus `canTune`, the caller's `algorithm`, `defaults` (the Default preset's values) and `paramsSchema` (each param's label, explanation and range, from the algorithm's params model) |
+
+### `score_algorithm/router.py` — the caller's score algorithm (`/user/score-algorithm`)
+
+| Method | Path | Notes |
+|---|---|---|
+| PUT | `` | Body `{algorithm}`. Needs score tuning (403 `SCORE_TUNING_NOT_INCLUDED`); the algorithm must be declared (404 `UNKNOWN_ALGORITHM`) and offered to this account (403 `ALGORITHM_NOT_OFFERED`: some are for admin accounts only). The preset and custom weights carry over when the params model is the same, else they reset to DEFAULT. The algorithms an account may pick are in `GET /user/graperank/presets` |
 
 ### `admin/...` — administrative endpoints
 
-- **`admin/users`** — list users (paginated). Sort: `pubkey | times_calculated | last_triggered | last_updated`. `search` supports hex or npub. Each item carries `signup_client` and `last_client`. History: `/{pubkey}/history`. Login clients: `/{pubkey}/clients` (newest `last_seen` first). `POST /{pubkey}/resync?target=relay|neo4j|both` (default `both`) forces a full re-assert of that one observer on the chosen sinks. `POST /{pubkey}/sessions/revoke` kills that user's session tokens (users sign out everywhere themselves via `POST /user/sessions/revoke`).
+- **`admin/users`** — list users (paginated). Sort: `pubkey | times_calculated | last_triggered | last_updated`. `search` supports hex or npub. Each item carries `signup_client` and `last_client`. History: `/{pubkey}/history`. Login clients: `/{pubkey}/clients` (newest `last_seen` first). `POST /{pubkey}/resync?target=relay|neo4j|both` (default `both`) forces a full re-assert of that one observer on the chosen sinks. `POST /{pubkey}/score-settings/reset` puts the account back on the Default preset and removes its custom weights (troubleshooting; the algorithm is left alone, the action is logged with the admin's pubkey, and no admin route writes someone's weights). `POST /{pubkey}/sessions/revoke` kills that user's session tokens (users sign out everywhere themselves via `POST /user/sessions/revoke`).
 - **`admin/activity`** — platform-wide request activity feed (paginated, filter by `status`, `algorithm`, `pubkey`, `days`).
 - **`admin/stats`** — `GET /` → `AdminStats{total_users, scored_users, sp_adopters, queue_depth}`.
 - **`admin/graperank`** — `PUT/GET /preset/{id}` for DEFAULT/PERMISSIVE/RESTRICTIVE; `GET /preset/{id}/history` for the audit log.

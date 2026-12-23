@@ -326,6 +326,11 @@ class Scheduling(TimestampMixin, Base):
     support_included: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # Entitlement: users on this policy may choose their score algorithm and
+    # edit their weights (`services/score_tuning.py`).
+    score_tuning_included: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     # The AI gateway's token allowance (ADR ai-gateway/0001): at most this many
     # SoundAI tokens (prompt + completion) per rolling window. Null is uncapped,
     # 0 is no AI at all.

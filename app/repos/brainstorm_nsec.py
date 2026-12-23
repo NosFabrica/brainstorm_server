@@ -169,6 +169,17 @@ async def get_score_algorithm_by_pubkey_on_db(db: AsyncDBSession, pubkey: str) -
     return result.scalar_one_or_none() or DEFAULT_SCORE_ALGORITHM
 
 
+async def set_score_algorithm_by_pubkey_on_db(
+    db: AsyncDBSession, pubkey: str, algorithm: str
+) -> None:
+    await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, pubkey)
+    await db.execute(
+        update(BrainstormNsec)
+        .where(BrainstormNsec.pubkey == pubkey)
+        .values(score_algorithm=algorithm)
+    )
+
+
 async def set_graperank_preset_by_pubkey_on_db(
     db: AsyncDBSession, pubkey: str, preset: str
 ) -> None:
@@ -201,6 +212,16 @@ async def set_graperank_custom_params_by_pubkey_on_db(
         .values(graperank_custom_params=params)
     )
     await db.execute(statement)
+
+
+async def clear_graperank_custom_params_by_pubkey_on_db(
+    db: AsyncDBSession, pubkey: str
+) -> None:
+    await db.execute(
+        update(BrainstormNsec)
+        .where(BrainstormNsec.pubkey == pubkey)
+        .values(graperank_custom_params=None)
+    )
 
 
 # 32-byte raw nostr pubkey, packed back-to-back (no separator) for compact storage.

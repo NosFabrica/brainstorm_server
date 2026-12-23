@@ -47,7 +47,14 @@ def test_the_default_algorithm_is_declared():
 def test_graperank_jacobi_is_declared_as_graperank_is():
     graperank = descriptor_for("graperank")
     jacobi = descriptor_for("graperank_jacobi")
-    assert jacobi == dataclasses.replace(graperank, name="graperank_jacobi")
+    # It differs in how the worker computes, and in who is offered it.
+    assert jacobi == dataclasses.replace(
+        graperank,
+        name="graperank_jacobi",
+        label=jacobi.label,
+        explanation=jacobi.explanation,
+        admins_only=True,
+    )
 
 
 def test_an_algorithm_the_server_does_not_know_is_refused_by_name():

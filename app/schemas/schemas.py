@@ -196,6 +196,7 @@ class SchedulingItem(BaseModel):
     is_default: bool
     is_public: bool
     support_included: bool
+    score_tuning_included: bool
     manual_quota_limit: int
     manual_quota_window_seconds: int
     # The AI gateway's allowance (ADR ai-gateway/0001 D4): null is uncapped.

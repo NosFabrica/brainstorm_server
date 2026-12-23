@@ -31,6 +31,11 @@ class UnknownScoreAlgorithm(LookupError):
 @dataclass(frozen=True)
 class AlgorithmDescriptor:
     name: str
+    # As people see it when choosing one.
+    label: str
+    explanation: str
+    # Offered to admin accounts only, not to everyone who may tune.
+    admins_only: bool
     params_model: type[BaseModel]
     builtin_presets: tuple[str, ...]
     honours_designations: bool
@@ -65,6 +70,12 @@ def _graperank_cutoffs(params: GrapeRankPresetParams) -> tuple[float, float, flo
 
 GRAPERANK = AlgorithmDescriptor(
     name=DEFAULT_SCORE_ALGORITHM,
+    label="GrapeRank",
+    explanation=(
+        "Brainstorm's standard scoring: follows raise an account, mutes and "
+        "reports lower it, weighted by how much you trust who made them."
+    ),
+    admins_only=False,
     params_model=GrapeRankPresetParams,
     builtin_presets=tuple(t.value for t in BuiltinPresetTemplate),
     honours_designations=True,
@@ -84,7 +95,16 @@ GRAPERANK = AlgorithmDescriptor(
 
 # GrapeRank with synchronous rounds: the worker's rule differs, what it reads,
 # takes and returns does not.
-GRAPERANK_JACOBI = replace(GRAPERANK, name="graperank_jacobi")
+GRAPERANK_JACOBI = replace(
+    GRAPERANK,
+    name="graperank_jacobi",
+    label="GrapeRank (synchronous)",
+    explanation=(
+        "The same rules as GrapeRank, with every score in a round worked out "
+        "from the round before. Under evaluation."
+    ),
+    admins_only=True,
+)
 
 _DESCRIPTORS: dict[str, AlgorithmDescriptor] = {
     d.name: d for d in (GRAPERANK, GRAPERANK_JACOBI)
@@ -100,3 +120,7 @@ def descriptor_for(name: str) -> AlgorithmDescriptor:
 
 def registered_algorithms() -> tuple[str, ...]:
     return tuple(_DESCRIPTORS)
+
+
+def all_descriptors() -> tuple[AlgorithmDescriptor, ...]:
+    return tuple(_DESCRIPTORS.values())
