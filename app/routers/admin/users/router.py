@@ -1,9 +1,10 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi_pagination import Page
 from fastapi_pagination.ext.sqlalchemy import apaginate
 from nostr_sdk import Keys
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
@@ -11,7 +12,14 @@ from app.core.database import get_db
 from app.core.flash import FlashCredentialError, FlashUnavailable
 from app.core.loggr import loggr
 from app.db_models import TriggerSource
-from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
+from app.repos.brainstorm_nsec import (
+    brainstorm_nsec_exists_by_pubkey_on_db,
+    clear_graperank_custom_params_by_pubkey_on_db,
+    get_graperank_custom_params_by_pubkey_on_db,
+    get_graperank_preset_by_pubkey_on_db,
+    get_scheduling_for_pubkey_on_db,
+    set_graperank_preset_by_pubkey_on_db,
+)
 from app.repos.brainstorm_request_repo import (
     build_recent_active_pubkeys_stmt,
     build_recent_brainstorm_requests_stmt,
@@ -22,6 +30,7 @@ from app.repos.scheduling_repo import (
     scheduling_exists_on_db,
 )
 from app.schemas.admin_sort import SortOrder, UsersSort
+from app.schemas.graperank_schemas import GrapeRankPresetTemplate
 from app.schemas.request_body_schemas import SetUserSchedulingBody
 from app.schemas.request_response_schemas import (
     BrainstormRequestResponse,
@@ -41,6 +50,7 @@ from app.services.brainstorm_request_service import (
     brainstorm_request_db_obj_to_schema_converter,
     create_brainstorm_request,
 )
+from app.services.graperank_preset_service import normalize_preset
 from app.services.login_client_service import list_login_clients
 from app.services.publish_drift import RESYNC_TARGETS, ResyncTarget
 from app.services.relay_audit_service import audit_observer_relay
@@ -217,6 +227,50 @@ async def get_user_history_endpoint(
             brainstorm_request_db_obj_to_schema_converter(r, is_admin=True)
             for r in rows
         ],
+    )
+
+
+class ScoreSettingsReset(BaseModel):
+    pubkey: str
+    preset_before: str
+    had_custom_weights: bool
+    preset: str
+
+
+@router.post(
+    path="/{pubkey}/score-settings/reset",
+    response_model=ScoreSettingsReset,
+    summary="Admin: put an account back on the Default preset and remove its custom weights",
+)
+async def reset_score_settings_endpoint(
+    pubkey: str,
+    request: Request,
+    db: AsyncDBSession = Depends(dependency=get_db),
+) -> ScoreSettingsReset:
+    """For troubleshooting misconfigured weights. The account's algorithm is
+    left alone, and nothing here lets an admin write someone's weights."""
+    if not await brainstorm_nsec_exists_by_pubkey_on_db(db, pubkey):
+        raise HTTPException(status_code=404, detail="No such account")
+    before = normalize_preset(await get_graperank_preset_by_pubkey_on_db(db, pubkey))
+    had_custom = (
+        await get_graperank_custom_params_by_pubkey_on_db(db, pubkey)
+    ) is not None
+    await set_graperank_preset_by_pubkey_on_db(
+        db, pubkey, GrapeRankPresetTemplate.DEFAULT.value
+    )
+    await clear_graperank_custom_params_by_pubkey_on_db(db, pubkey)
+    logger.info(
+        "score settings reset by admin %s for %s (was %s, custom weights: %s)",
+        request.state.jwt_data.nostr_pubkey,
+        pubkey,
+        before.value,
+        had_custom,
+    )
+    return ScoreSettingsReset(
+        pubkey=pubkey,
+        preset_before=before.value,
+        had_custom_weights=had_custom,
+        preset=GrapeRankPresetTemplate.DEFAULT.value,
     )
 
 
