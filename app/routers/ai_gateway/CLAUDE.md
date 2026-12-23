@@ -15,7 +15,7 @@ profile.
 |---|---|---|
 | `GET /ai/v1/models` | caller key | SoundAI's `/models`: status, body, `Content-Type`, `Retry-After` as it answers. Reads no quota |
 | `POST /ai/v1/chat/completions` | caller key | Checks the body (422 naming the rule, nothing sent), takes a slot, admits it against the reader's quota, forwards it byte for byte with the deployment's key, passes the answer back and settles what it cost |
-| `GET /user/ai/v1/models` | `verify_reader_session` | The models in `AI_GATEWAY_MODELS`, from settings (`{"object":"list","data":[{id, object, owned_by, max_tokens}]}`); SoundAI isn't asked. Only with `AI_GATEWAY_READERS_ENABLED` |
+| `GET /user/ai/v1/models` | `verify_reader_session` | The models in `AI_GATEWAY_MODELS`, then the chat key's, each with a `use`, from settings (`{"object":"list","data":[{id, object, owned_by, max_tokens, use?}]}`); SoundAI isn't asked. Only with `AI_GATEWAY_READERS_ENABLED` |
 | `POST /user/ai/v1/chat/completions` | `verify_reader_session` | The same rules and the same `forward_chat`, as caller `reader`, charged to the reader signed in: `user` may be left out, or must be theirs (else 422 "user must be left out, or be you"); it is then set and the body re-serialized. Only with `AI_GATEWAY_READERS_ENABLED` |
 | `GET /user/aiUsage` | `verify_token` | The caller's own `AiUsageSummary`, in the success envelope |
 | `GET /admin/aiUsage/{pubkey}` | `verify_token` + `verify_admin_access` | A reader's summary and their calls (`Page[AiUsageCallItem]`, newest first), raw as the admin surface answers |
@@ -23,7 +23,10 @@ profile.
 - **Caller keys** (`auth.py`): `Authorization: Bearer <key>`, one of `AI_GATEWAY_CALLER_KEYS`' `name:key` entries,
   compared in constant time against every entry. The name goes on `request.state.ai_caller` and in the ledger. No
   JWT and no NIP-98: callers are services, which name the reader in the body's `user` (64 lowercase hex).
-- **The rules** (`router.checked`): `model` in `AI_GATEWAY_MODELS`, `user` a hex pubkey, `max_tokens` an integer
+- **Two SoundAI keys** ([ADR 0003](../../../engineering-team/decisions/ai-gateway/0003-chat-models-have-their-own-key.md)).
+  `SOUNDAI_OBSERVER_KEY` calls `AI_GATEWAY_MODELS`; `SOUNDAI_CHAT_KEY`, when set, calls `AI_GATEWAY_CHAT_MODELS`
+  (`use:model`; uses `agent`, `chat`, `reasoning`). `forward_chat` picks the key, address and slots by the call's model.
+- **The rules** (`router.checked`): `model` in `AI_GATEWAY_MODELS` or, with the chat key, `AI_GATEWAY_CHAT_MODELS`, `user` a hex pubkey, `max_tokens` an integer
   1..32,000 (each name at most 100 characters, the ledger's `model` column; the settings check it), `messages` a non-empty list, no field twice, only `model`, `messages`, `user`, `max_tokens`, `stream`,
   `stream_options`, `temperature`, `top_p`, `stop`, `tools` (a list of objects), `tool_choice` (a string or an
   object); on the reader route `user` may be left out (`checked(raw, user_required=False)`); `stream`, if present, a boolean; a streamed call must ask for
@@ -46,7 +49,9 @@ profile.
   429 `ai-reader-busy` with `Retry-After: 10` (`AI_GATEWAY_MAX_CALLS_PER_READER` running), then the quota as above,
   with no grace: a reader past their limit is refused at once (D9). A client gone before its body is whole is a
   quiet 400, on both chat routes (`router.whole_body`).
-  `Slots.take(reader)` answers a token or the `X-Reason` it refused with.
+  Slots are per SoundAI key: the chat key has `AI_GATEWAY_MAX_CONCURRENT_CHAT_CALLS`, no readers' share, and the
+  per-reader cap counts on each key apart.
+  `Slots.take(reader, chat=…)` answers a token or the `X-Reason` it refused with.
 - **Metering** is `app/services/ai_quota.py` (`admit` reserves `max_tokens` + ⌈body/4⌉, committed before SoundAI
   is called; `settle` writes the cost once the call ends) and `app/services/ai_metering.py` (reading `usage`, the
   estimate when there is none, which counts tool calls' names and arguments too; a stream is read in one pass, and a

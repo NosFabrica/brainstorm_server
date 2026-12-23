@@ -105,6 +105,13 @@ def _rate_refused(refusal: HTTPException) -> Response:
 
 @reader_router.get("/v1/models", summary="The models a signed-in reader may ask for")
 async def reader_models() -> dict[str, Any]:
+    """AI_GATEWAY_MODELS first, so an app that takes the first model listed
+    keeps the one it had; then the chat key's, each saying what it is for in
+    `use` (ADR ai-gateway/0003 D4)."""
+    listed: list[tuple[str, dict[str, str]]] = [
+        *((name, {}) for name in gateway.configured_models()),
+        *((name, {"use": use}) for use, name in gateway.chat_models().items()),
+    ]
     return {
         "object": "list",
         "data": [
@@ -113,8 +120,9 @@ async def reader_models() -> dict[str, Any]:
                 "object": "model",
                 "owned_by": "brainstorm",
                 "max_tokens": gateway.MAX_TOKENS,
+                **use,
             }
-            for name in gateway.configured_models()
+            for name, use in listed
         ],
     }
 
