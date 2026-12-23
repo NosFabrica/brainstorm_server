@@ -26,11 +26,16 @@ def get_client() -> httpx.AsyncClient:
     return _client
 
 
-def url(path: str) -> str:
-    """`path` under SoundAI's /v1 root."""
-    return settings.soundai_base_url.rstrip("/") + path
+def url(path: str, *, chat: bool = False) -> str:
+    """`path` under SoundAI's /v1 root: the chat key's own, where it has one."""
+    base = settings.soundai_base_url
+    if chat:
+        base = settings.soundai_chat_base_url.strip() or base
+    return base.rstrip("/") + path
 
 
-def auth_headers() -> dict[str, str]:
-    """The deployment's own key: never the caller's, never logged."""
-    return {"Authorization": f"Bearer {settings.soundai_observer_key.strip()}"}
+def auth_headers(*, chat: bool = False) -> dict[str, str]:
+    """The deployment's own key, the Observer's or the chat's: never the
+    caller's, never logged."""
+    key = settings.soundai_chat_key if chat else settings.soundai_observer_key
+    return {"Authorization": f"Bearer {key.strip()}"}

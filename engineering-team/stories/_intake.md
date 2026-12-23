@@ -150,3 +150,10 @@ cross-repo contract, response headers), so an ADR is owed and the story runs the
 **Gate A (2026-12-15, operator):** the approach put to them (a route taking the reader's session that charges the
 reader signed in; the tool fields; CORS) approved with "Yes, go ahead with the server side first". Gate-command
 deviation as for story 1: `poe check_all` with integration tests deselected.
+
+## 2026-12-23 — Chats on GetSoundAI's chat models
+
+**Raw request (operator):** "Do a review on how the assistant is using SoundAI", with GetSoundAI's table of keys and
+models; then, to a chat key on the server and a model per job in the chat: "Build the split".
+
+**Story:** `stories/ai-gateway/3-chat-models-on-their-own-key.md`. **ADR:** `decisions/ai-gateway/0003-chat-models-have-their-own-key.md`.

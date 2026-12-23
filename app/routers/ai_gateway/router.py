@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
-from app.core.config import settings
+from app.core.config import parse_chat_models, settings
 from app.core.loggr import loggr
 from app.db_models import AiUsageStatus
 from app.routers.ai_gateway import client as soundai
@@ -62,7 +62,7 @@ ALLOWED_FIELDS = frozenset(
 CALL_DEADLINE_SECONDS = 30 * 60
 # A slot held this long is taken as leaked: the backstop, should a call's
 # cleanup never run. Past the deadline, so it never takes a live call's slot.
-SLOT_LEAK_SECONDS = CALL_DEADLINE_SECONDS + 5 * 60
+SLOT_LEAK_SECONDS = ai_quota.LONGEST_CALL_SECONDS
 BUSY_RETRY_AFTER_SECONDS = "30"
 UNREACHABLE_REASON = "soundai-unreachable"
 # On the gateway's own 429s, so neither can be taken for SoundAI's.
@@ -74,8 +74,10 @@ READER_BUSY_RETRY_AFTER_SECONDS = "10"
 
 
 class Slots:
-    """At most AI_GATEWAY_MAX_CONCURRENT_CALLS chat calls in this process (a
-    SoundAI key's own limit; more would wait in its queue).
+    """At most AI_GATEWAY_MAX_CONCURRENT_CALLS calls in this process on the
+    Observer's key, and AI_GATEWAY_MAX_CONCURRENT_CHAT_CALLS on the chat's (a
+    SoundAI key's own limit; more would wait in its queue). Each key's slots are
+    its own, so a chat never holds up a paper (ADR ai-gateway/0003 D3).
 
     Timestamps, not a semaphore: a call's cleanup frees its slot, but a slot
     some unforeseen ending failed to free would stay taken until a restart, so
@@ -83,18 +85,26 @@ class Slots:
     a leaked holder that cleans up late can't free its successor's slot."""
 
     def __init__(self) -> None:
-        # token -> (when taken, the reader holding it, or None for a service)
-        self._held: dict[object, tuple[float, str | None]] = {}
+        # token -> (when taken, the reader holding it, or None for a service,
+        # whether it is on the chat key)
+        self._held: dict[object, tuple[float, str | None, bool]] = {}
 
-    def take(self, reader: str | None = None) -> object | str:
+    def take(self, reader: str | None = None, *, chat: bool = False) -> object | str:
         """A token for the slot taken, or the X-Reason it was refused with. A
-        reader's call also counts against the readers' share and their own
-        cap (ADR ai-gateway/0002 D6)."""
+        reader's call also counts against their own cap and, on the Observer's
+        key, the readers' share (ADR ai-gateway/0002 D6). The chat key has no
+        such share: it is the readers'."""
         now = time.monotonic()
-        for token, (since, _) in list(self._held.items()):
+        for token, (since, _, _) in list(self._held.items()):
             if now - since >= SLOT_LEAK_SECONDS:
                 del self._held[token]
-        readers = [who for _, who in self._held.values() if who is not None]
+        held = [who for _, who, on_chat in self._held.values() if on_chat is chat]
+        readers = [who for who in held if who is not None]
+        most = (
+            settings.ai_gateway_max_concurrent_chat_calls
+            if chat
+            else settings.ai_gateway_max_concurrent_calls
+        )
         # Their own call first: it may be what fills the gateway, and is over
         # sooner than a wait for everyone's.
         if (
@@ -102,12 +112,16 @@ class Slots:
             and readers.count(reader) >= settings.ai_gateway_max_calls_per_reader
         ):
             return READER_BUSY_REASON
-        if len(self._held) >= settings.ai_gateway_max_concurrent_calls:
+        if len(held) >= most:
             return BUSY_REASON
-        if reader is not None and len(readers) >= settings.ai_gateway_max_reader_calls:
+        if (
+            reader is not None
+            and not chat
+            and len(readers) >= settings.ai_gateway_max_reader_calls
+        ):
             return BUSY_REASON
         token = object()
-        self._held[token] = (now, reader)
+        self._held[token] = (now, reader, chat)
         return token
 
     def free(self, token: object) -> None:
@@ -126,8 +140,15 @@ def configured_models() -> list[str]:
     return [m.strip() for m in settings.ai_gateway_models.split(",") if m.strip()]
 
 
+def chat_models() -> dict[str, str]:
+    """The chat key's models, by what each is for; none without the key."""
+    if not settings.soundai_chat_key.strip():
+        return {}
+    return parse_chat_models(settings.ai_gateway_chat_models)
+
+
 def allowed_models() -> set[str]:
-    return set(configured_models())
+    return {*configured_models(), *chat_models().values()}
 
 
 class _RepeatedField(ValueError):
@@ -335,7 +356,7 @@ def _unreachable() -> Response:
     )
 
 
-def _busy(reason: str = BUSY_REASON) -> Response:
+def _busy(reason: str = BUSY_REASON, *, retry_after: str | None = None) -> Response:
     if reason == READER_BUSY_REASON:
         return JSONResponse(
             status_code=429,
@@ -350,7 +371,10 @@ def _busy(reason: str = BUSY_REASON) -> Response:
     return JSONResponse(
         status_code=429,
         content={"detail": "The AI gateway is busy; try again shortly."},
-        headers={"Retry-After": BUSY_RETRY_AFTER_SECONDS, "X-Reason": BUSY_REASON},
+        headers={
+            "Retry-After": retry_after or BUSY_RETRY_AFTER_SECONDS,
+            "X-Reason": BUSY_REASON,
+        },
     )
 
 
@@ -426,22 +450,24 @@ async def forward_chat(
     ends. Holds a slot for the whole call, the stream included. `reader` is the
     signed-in reader on their own route, whose slots are limited too."""
     model: str = body["model"]
+    # The key the model belongs to, and that key's slots.
+    chat = model in chat_models().values()
     client = soundai.get_client()
     # Built before the slot is taken, so a request that can't be built leaves
     # it free.
     outgoing = client.build_request(
         "POST",
-        soundai.url("/chat/completions"),
+        soundai.url("/chat/completions", chat=chat),
         content=raw,
         headers={
-            **soundai.auth_headers(),
+            **soundai.auth_headers(chat=chat),
             "Content-Type": "application/json",
             # Uncompressed: a proxy compressing the event stream would hold
             # tokens back to fill a block.
             "Accept-Encoding": "identity",
         },
     )
-    token = slots.take(reader)
+    token = slots.take(reader, chat=chat)
     if isinstance(token, str):
         return _busy(token)
     started = time.monotonic()
@@ -457,6 +483,10 @@ async def forward_chat(
         slots.free(token)
         _log("over quota", caller=caller, model=model, status=None, started=started)
         return _over_quota(refusal)
+    except ai_quota.CallRunning:
+        slots.free(token)
+        _log("call running", caller=caller, model=model, status=None, started=started)
+        return _busy(BUSY_REASON if reader is None else READER_BUSY_REASON)
     except ai_quota.AiUsageUnavailable:
         slots.free(token)
         _log(
@@ -517,6 +547,17 @@ async def forward_chat(
             await upstream.aclose()
         # SoundAI refused it: nothing to charge.
         await settle(AiUsageStatus.REFUSED_UPSTREAM, upstream.status_code, NOTHING)
+        if reader is not None and upstream.status_code in (401, 403):
+            # It is our key SoundAI refused. Passed on, it would read as the
+            # reader's own session refused, and their app would sign them out.
+            logger.error(
+                f"ai gateway: SoundAI refused the {'chat' if chat else 'observer'} "
+                f"key ({upstream.status_code})"
+            )
+            return _unreachable()
+        if reader is not None and upstream.status_code == 429:
+            # Said as our own busy, which a reader's app knows to wait on.
+            return _busy(retry_after=upstream.headers.get("retry-after"))
         return _passed(upstream.status_code, refused_body, upstream.headers)
 
     is_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")

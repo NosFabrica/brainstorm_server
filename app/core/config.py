@@ -41,6 +41,33 @@ def parse_caller_keys(raw: str) -> list[tuple[str, str]]:
     return pairs
 
 
+# What a chat model is for, as GetSoundAI names them: `agent` a chat with
+# tools, `chat` quick words with none, `reasoning` thinking first, no tools.
+CHAT_MODEL_USES = ("agent", "chat", "reasoning")
+
+
+def parse_chat_models(raw: str) -> dict[str, str]:
+    """AI_GATEWAY_CHAT_MODELS as use -> model name, or a ValueError naming the
+    variable and the rule (ADR ai-gateway/0003 D2)."""
+    models: dict[str, str] = {}
+    for entry in (part.strip() for part in raw.split(",")):
+        if not entry:
+            continue
+        use, _, name = (part.strip() for part in entry.partition(":"))
+        if use not in CHAT_MODEL_USES or not 1 <= len(name) <= 100:
+            # The ledger's `model` column holds 100 characters.
+            raise ValueError(
+                "AI_GATEWAY_CHAT_MODELS entries are use:model, the use one of "
+                f"{', '.join(CHAT_MODEL_USES)}, the model at most 100 characters"
+            )
+        if use in models:
+            raise ValueError("AI_GATEWAY_CHAT_MODELS must not name a use twice")
+        models[use] = name
+    if not models:
+        raise ValueError("SOUNDAI_CHAT_KEY needs AI_GATEWAY_CHAT_MODELS")
+    return models
+
+
 class Settings(BaseSettings):
     # extra="ignore": a .env still setting a removed key must not fail boot.
     model_config = SettingsConfigDict(
@@ -315,6 +342,22 @@ class Settings(BaseSettings):
     soundai_observer_key: str = Field(default="", repr=False)
     # Model names a call may ask for, comma-separated.
     ai_gateway_models: str = Field(default="brainstorm-observer")
+    # GetSoundAI's chat key (ADR ai-gateway/0003): its models are called with it,
+    # the ones above with the Observer's. A secret, as that is. Empty: no chat
+    # model is offered, and readers' chats use the models above.
+    soundai_chat_key: str = Field(default="", repr=False)
+    # The chat key's /v1 root; https only. Empty: SOUNDAI_BASE_URL.
+    soundai_chat_base_url: str = Field(default="")
+    # The chat key's models, as comma-separated `use:model`.
+    ai_gateway_chat_models: str = Field(
+        default=(
+            "agent:brainstorm-chat-agent,chat:brainstorm-chat,"
+            "reasoning:brainstorm-chat-reasoning"
+        )
+    )
+    # Calls at once in this process on the chat key, apart from the Observer
+    # key's: neither waits for the other.
+    ai_gateway_max_concurrent_chat_calls: int = Field(default=1, gt=0)
     # Who may call the gateway: comma-separated `name:key` entries (the Observer
     # service as `observer:<key>`, a benchmark as `bench:<key>`). The name goes
     # in the ledger; one name may hold two keys while one is rotated out. A
@@ -337,7 +380,7 @@ class Settings(BaseSettings):
     # Of the process's slots, the most readers' calls may hold together, so
     # some can be kept for the Observer. At most AI_GATEWAY_MAX_CONCURRENT_CALLS.
     ai_gateway_max_reader_calls: int = Field(default=1, gt=0)
-    # Calls one reader may have running at once in this process.
+    # Calls one reader may have running at once in this process, on each key.
     ai_gateway_max_calls_per_reader: int = Field(default=1, gt=0)
     # Chat calls one reader may make a minute, across replicas (Redis).
     ai_gateway_reader_calls_per_minute: int = Field(default=30, gt=0)
@@ -371,6 +414,22 @@ class Settings(BaseSettings):
             # The ledger's `model` column holds 100 characters.
             raise ValueError(
                 "AI_GATEWAY_MODELS needs 1+ model names of at most 100 characters"
+            )
+        if not self.soundai_chat_key.strip():
+            return self
+        if not self.soundai_chat_key.isascii():
+            raise ValueError("SOUNDAI_CHAT_KEY must be ASCII")
+        if self.soundai_chat_base_url.strip():
+            chat_base = urlsplit(self.soundai_chat_base_url.strip())
+            if chat_base.scheme != "https" or not chat_base.hostname:
+                raise ValueError(
+                    "SOUNDAI_CHAT_BASE_URL must be an https:// URL with a host"
+                )
+        if set(models) & set(parse_chat_models(self.ai_gateway_chat_models).values()):
+            # A model is called with one key: which, would be a guess.
+            raise ValueError(
+                "a model must not be in both AI_GATEWAY_MODELS and "
+                "AI_GATEWAY_CHAT_MODELS"
             )
         return self
 
