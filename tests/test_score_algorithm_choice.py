@@ -83,6 +83,20 @@ def test_an_admin_that_may_tune_is_also_offered_the_admin_only_ones(api, caller)
     assert [d.name for d in offered] == ["graperank", "graperank_jacobi"]
 
 
+def test_who_is_an_admin_does_not_depend_on_the_apps_startup(monkeypatch):
+    from app.core import admin_whitelist
+    from app.core.config import settings
+
+    admin = "d" * 64
+    monkeypatch.setattr(admin_whitelist, "_whitelisted_pubkeys", set())
+    monkeypatch.setattr(settings, "admin_whitelisted_pubkeys", admin)
+
+    # A script that queues runs must see the same admins as the server does, or
+    # it queues an admin-only algorithm as `graperank` and the result is dropped.
+    assert admin_whitelist.get_whitelisted_pubkeys() == {admin}
+    assert score_tuning.is_offered(descriptor_for("graperank_jacobi"), admin)
+
+
 def test_an_admin_without_score_tuning_is_offered_nothing(api, caller):
     api.admin(True)
     api.allow(False)
