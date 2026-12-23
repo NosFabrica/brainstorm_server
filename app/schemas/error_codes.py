@@ -36,5 +36,9 @@ class ErrorCode(str, Enum):
     # its consumer kept dying, so this stage never processed it.
     RESULT_PAYLOAD_LOST = "RESULT_PAYLOAD_LOST"
 
+    # Python-only: the Observer changed algorithm while this run was in flight;
+    # its result was neither stored nor published.
+    SUPERSEDED_ALGORITHM = "SUPERSEDED_ALGORITHM"
+
     # Python-only sentinel: code received from Java is not in this enum (Python lagging Java).
     UNKNOWN = "UNKNOWN"
