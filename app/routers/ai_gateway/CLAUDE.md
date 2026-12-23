@@ -35,8 +35,11 @@ profile.
   `AI_GATEWAY_MAX_CONCURRENT_CALLS` per process, `Retry-After: 30`; every caller shares them, so a benchmark call
   during a print makes the print a 429, which the Observer waits 15 minutes on), 429 `X-Reason: ai-token-quota` (`Retry-After`
   until the window lets enough go; none for a limit of 0), 503 `X-Reason: ai-usage-unavailable` (the ledger or the
-  Policy can't be read, or no Policy resolves: metering never fails open). SoundAI's own errors pass through with no
-  `X-Reason`; unreachable, or an answer that won't decode, is 502 `X-Reason: soundai-unreachable`.
+  Policy can't be read, or no Policy resolves: metering never fails open). A reader over their limit only by
+  what a call still running reserves is told that call is running (429 `ai-reader-busy`; a service, `ai-gateway-busy`),
+  not that the quota is spent. SoundAI's own errors pass through with no
+  `X-Reason`, but on the reader route its 401 and 403 (our key refused, logged as an error) are the 502 below, or the
+  reader's app would sign them out, and its 429 is `ai-gateway-busy`; unreachable, or an answer that won't decode, is 502 `X-Reason: soundai-unreachable`.
 - **Signed-in readers** (`reader.py`, ADR 0002). `verify_reader_session` reads the body under 2 MiB first
   (`READER_MAX_BODY_BYTES`; 413 by `Content-Length` or as it streams) and keeps it in `request._body`, so
   NIP-98's hash and the handler read the same bytes and a larger body is refused before sign-in; then it runs

@@ -6,11 +6,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.core.config import Settings, settings
+from app.services import ai_quota
 from tests.ai_gateway_support import (
     BASE,
     CALLER_KEYS,
@@ -209,3 +211,54 @@ def test_env_example_names_the_chat_settings():  # C6
         "AI_GATEWAY_MAX_CONCURRENT_CHAT_CALLS",
     ):
         assert f"#{name}=" in example, name
+
+
+# --- AC7, AC8: what the audit found ---------------------------------------------
+
+
+def test_a_call_held_back_by_one_running_is_busy(chat):  # C7
+    chat.metering.refusal = ai_quota.CallRunning()
+    client = TestClient(mounted_app())
+    refused = post(client, reader_body(model=AGENT))
+    assert refused.status_code == 429
+    assert refused.headers["x-reason"] == "ai-reader-busy"
+    assert refused.headers["retry-after"] == "10"
+    service = client.post(
+        CHAT, json=chat_body(), headers={"Authorization": f"Bearer {OBSERVER_KEY}"}
+    )
+    assert service.headers["x-reason"] == "ai-gateway-busy"
+    nothing = chat.upstream.requests
+    assert nothing == [] and slots().in_use == 0
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_our_key_refused_is_not_the_readers_session(chat, status):  # C8
+    chat.upstream.reply = lambda r: httpx.Response(status, json={"error": "bad key"})
+    client = TestClient(mounted_app())
+    answer = post(client, reader_body(model=AGENT))
+    assert answer.status_code == 502
+    assert answer.headers["x-reason"] == "soundai-unreachable"
+    assert chat.metering.settles[0]["upstream_status"] == status
+    assert slots().in_use == 0
+    # A service is told what SoundAI said, as before.
+    service = client.post(
+        CHAT, json=chat_body(), headers={"Authorization": f"Bearer {OBSERVER_KEY}"}
+    )
+    assert service.status_code == status
+
+
+@pytest.mark.parametrize("given, said", [("7", "7"), (None, "30")])
+def test_soundai_busy_is_a_busy_a_reader_waits_on(chat, given, said):  # C8b
+    chat.upstream.reply = lambda r: httpx.Response(
+        429, headers={"retry-after": given} if given else {}, json={"error": "slow"}
+    )
+    answer = post(TestClient(mounted_app()), reader_body(model=AGENT))
+    assert answer.status_code == 429
+    assert answer.headers["x-reason"] == "ai-gateway-busy"
+    assert answer.headers["retry-after"] == said
+
+
+def test_a_call_is_taken_as_lost_after_the_longest_one():
+    from app.routers.ai_gateway import router as gateway_router
+
+    assert ai_quota.LONGEST_CALL_SECONDS > gateway_router.CALL_DEADLINE_SECONDS

@@ -46,11 +46,18 @@ values in more than one repo (the new variables, which brainstorm-k8s sets).
 - **D4 — The list.** `GET /user/ai/v1/models` lists `AI_GATEWAY_MODELS` first, unchanged, then the chat models, each
   with `"use"`. A UI that takes the first listed keeps the model it had, so either repo can ship first.
 
+- **D5 — What two keys at once made likelier** (audit, 2026-12-23). A reader can now have a call running on each key,
+  so one's reservation (32,000 tokens and its prompt) can put the other over the limit: that is answered as the
+  call running (429 `ai-reader-busy`, or `ai-gateway-busy` for a service), not as a quota spent for the rest of the
+  window. On the reader route, amending ADR 0002 D6, SoundAI's 401 and 403 are 502 `soundai-unreachable` (a mistyped
+  chat key would have signed readers out), and its 429 is `ai-gateway-busy`. The service route passes them on as before.
+
 ## Consequences
 
 - Reasoning is written, so counted: SoundAI's `completion_tokens` settles a call, and a chat with tools is expected to
   use a plan faster than before. Look at `ai_usage` by model before settling the Policies' limits.
-- brainstorm-k8s sets the key from a Secret. Rolling back is unsetting it.
+- brainstorm-k8s sets the key from a Secret. Rolling back is unsetting it: a page that
+  listed the chat models before is refused them (422), and Brainstorm-UI then asks the first model.
 - `GET /ai/v1/models` (services) still passes on what the Observer's key lists, so doesn't name the chat models.
 - Not known, to ask GetSoundAI: each chat key's calls at once and its address; whether `brainstorm-chat-agent` wants
   its reasoning sent back between tool calls (Brainstorm-UI drops it); whether the chat models see images.

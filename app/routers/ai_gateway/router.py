@@ -62,7 +62,7 @@ ALLOWED_FIELDS = frozenset(
 CALL_DEADLINE_SECONDS = 30 * 60
 # A slot held this long is taken as leaked: the backstop, should a call's
 # cleanup never run. Past the deadline, so it never takes a live call's slot.
-SLOT_LEAK_SECONDS = CALL_DEADLINE_SECONDS + 5 * 60
+SLOT_LEAK_SECONDS = ai_quota.LONGEST_CALL_SECONDS
 BUSY_RETRY_AFTER_SECONDS = "30"
 UNREACHABLE_REASON = "soundai-unreachable"
 # On the gateway's own 429s, so neither can be taken for SoundAI's.
@@ -356,7 +356,7 @@ def _unreachable() -> Response:
     )
 
 
-def _busy(reason: str = BUSY_REASON) -> Response:
+def _busy(reason: str = BUSY_REASON, *, retry_after: str | None = None) -> Response:
     if reason == READER_BUSY_REASON:
         return JSONResponse(
             status_code=429,
@@ -371,7 +371,10 @@ def _busy(reason: str = BUSY_REASON) -> Response:
     return JSONResponse(
         status_code=429,
         content={"detail": "The AI gateway is busy; try again shortly."},
-        headers={"Retry-After": BUSY_RETRY_AFTER_SECONDS, "X-Reason": BUSY_REASON},
+        headers={
+            "Retry-After": retry_after or BUSY_RETRY_AFTER_SECONDS,
+            "X-Reason": BUSY_REASON,
+        },
     )
 
 
@@ -480,6 +483,10 @@ async def forward_chat(
         slots.free(token)
         _log("over quota", caller=caller, model=model, status=None, started=started)
         return _over_quota(refusal)
+    except ai_quota.CallRunning:
+        slots.free(token)
+        _log("call running", caller=caller, model=model, status=None, started=started)
+        return _busy(BUSY_REASON if reader is None else READER_BUSY_REASON)
     except ai_quota.AiUsageUnavailable:
         slots.free(token)
         _log(
@@ -540,6 +547,17 @@ async def forward_chat(
             await upstream.aclose()
         # SoundAI refused it: nothing to charge.
         await settle(AiUsageStatus.REFUSED_UPSTREAM, upstream.status_code, NOTHING)
+        if reader is not None and upstream.status_code in (401, 403):
+            # It is our key SoundAI refused. Passed on, it would read as the
+            # reader's own session refused, and their app would sign them out.
+            logger.error(
+                f"ai gateway: SoundAI refused the {'chat' if chat else 'observer'} "
+                f"key ({upstream.status_code})"
+            )
+            return _unreachable()
+        if reader is not None and upstream.status_code == 429:
+            # Said as our own busy, which a reader's app knows to wait on.
+            return _busy(retry_after=upstream.headers.get("retry-after"))
         return _passed(upstream.status_code, refused_body, upstream.headers)
 
     is_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")

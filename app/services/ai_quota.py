@@ -40,6 +40,7 @@ from app.repos.ai_usage_repo import (
     insert_reservation_on_db,
     lock_reader_for_admission_on_db,
     settle_usage_on_db,
+    used_without_running_on_db,
 )
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
 from app.schemas.schemas import AdminAiUsageView, AiUsageCallItem, AiUsageSummary
@@ -89,6 +90,16 @@ class QuotaRefused(Exception):
         if at.microsecond:
             at = at.replace(microsecond=0) + timedelta(seconds=1)
         return f"{reached} Resets at {at.isoformat()}Z."
+
+
+class CallRunning(Exception):
+    """The reader is over their limit only by what a call still running holds
+    in reserve: it settles for less, so it is worth asking again shortly."""
+
+
+# No call runs longer than this (the gateway's slot reclaim): a row in flight
+# for longer lost its process, and will never settle.
+LONGEST_CALL_SECONDS = 35 * 60
 
 
 class AiUsageUnavailable(Exception):
@@ -161,8 +172,8 @@ async def admit(
     model: str,
     reserved_tokens: int,
 ) -> Admitted:
-    """Decide and reserve, committed before returning. Raises QuotaRefused or
-    AiUsageUnavailable; nothing is reserved then."""
+    """Decide and reserve, committed before returning. Raises QuotaRefused,
+    CallRunning or AiUsageUnavailable; nothing is reserved then."""
     try:
         async with db_session() as db:
             await lock_reader_for_admission_on_db(db, pubkey)
@@ -202,6 +213,16 @@ async def admit(
             )
             if admission is None:
                 assert limit is not None  # refusals need a limit
+                if (
+                    await used_without_running_on_db(
+                        db,
+                        pubkey,
+                        now - timedelta(seconds=window),
+                        now - timedelta(seconds=LONGEST_CALL_SECONDS),
+                    )
+                    < limit
+                ):
+                    raise CallRunning
                 raise QuotaRefused(
                     limit=limit,
                     window_seconds=window,
@@ -219,7 +240,7 @@ async def admit(
             )
             await db.commit()
             return Admitted(usage_id=usage_id, admission=admission)
-    except QuotaRefused:
+    except (QuotaRefused, CallRunning):
         raise
     except NoPolicy as e:
         logger.error("ai quota: no Policy resolves (is there a default Policy?)")
