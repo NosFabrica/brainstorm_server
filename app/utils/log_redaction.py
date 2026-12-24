@@ -2,7 +2,7 @@
 
 The consent page reads `GET /oauth/requests/{id}`, and that id is the request's
 only secret (whoever holds it can read the request, and a signed-in person can
-decide it). The request logger (`app.api.log_requests`) and uvicorn's access
+decide it). The request logger (`app.core.request_log.LogRequests`) and uvicorn's access
 log both write the path, so both go through `redact_path`, which also blanks
 the values of OAuth parameters that are secrets or bind one (`code`, `state`,
 the request id, tokens) wherever a client put them in a query.
