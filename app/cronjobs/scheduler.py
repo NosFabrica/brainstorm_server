@@ -47,6 +47,10 @@ SCHEDULER_INTERVAL_SECONDS = 60
 WAKE_DELAY_SECONDS = 5
 # A Manual/Admin run that hasn't moved for this long no longer holds admission.
 INTERACTIVE_PROGRESS_WITHIN = timedelta(minutes=30)
+# Nor does a scheduled one that hasn't moved for this long take a slot.
+# Generous, though a mistake is cheap: taking a slow run for lost admits one run
+# beyond the target, it doesn't end or repeat the slow one.
+SCHEDULED_PROGRESS_WITHIN = timedelta(hours=2)
 FOLLOWS_CHECK_BATCH = 200
 LEADER_LOCK_TTL_MS = 120_000
 _INSTANCE_ID = f"{socket.gethostname()}:{uuid.uuid4()}"
@@ -83,7 +87,9 @@ async def _next_with_grapevine(
 
 
 async def _run_cycle(db) -> None:
-    inflight = await count_scheduled_publishing_inflight_on_db(db)
+    inflight = await count_scheduled_publishing_inflight_on_db(
+        db, SCHEDULED_PROGRESS_WITHIN
+    )
     interactive = await any_interactive_in_pipeline_on_db(
         db, INTERACTIVE_PROGRESS_WITHIN
     )

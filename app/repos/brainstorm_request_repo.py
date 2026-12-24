@@ -350,11 +350,16 @@ async def any_request_in_pipeline_for_pubkey_on_db(
     return result.scalar_one_or_none() is not None
 
 
-async def count_scheduled_publishing_inflight_on_db(db: AsyncDBSession) -> int:
-    """Scheduled runs still in the pipeline (the backpressure signal)."""
+async def count_scheduled_publishing_inflight_on_db(
+    db: AsyncDBSession, progress_within: timedelta
+) -> int:
+    """Scheduled runs still in the pipeline that have moved within
+    `progress_within` (the backpressure signal): a lost one must not take a slot
+    until it is reaped."""
     statement = select(func.count()).where(
         BrainstormRequest.trigger_source == TriggerSource.SCHEDULED.value,
         in_pipeline_condition(),
+        BrainstormRequest.updated_at >= utc_now() - progress_within,
     )
     result = await execute_db_statement(db, statement, __name__)
     return int(result.scalar_one())

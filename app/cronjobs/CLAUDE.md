@@ -35,6 +35,8 @@ Admits overdue Observers as scheduled runs, most overdue first within a priority
   overdue, would be run every cycle and the others never.
 - **Yields to interactive runs.** Nothing is admitted while a Manual/Admin run is in the pipeline and has moved in the
   last 30 minutes. One that hasn't is taken for lost; the stale sweep above fails it later.
+- **A lost scheduled run** (its worker died with it) stops taking a slot after 2 hours without moving. Its own user
+  waits for the stale sweep.
 - **Follows are checked 200 candidates at a time** (`pubkeys_following_someone`): users who follow no one are never
   scored, so they stay overdue and rank first in every cycle. Same rule as `has_grapevine`.
 - **Leader-locked** (`SCHEDULER_LOCK_KEY`, 120 s). Released when the server stops, so the next one needn't wait it out.
