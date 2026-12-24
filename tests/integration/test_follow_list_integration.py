@@ -31,7 +31,7 @@ from nostr_sdk import Keys
 from app.core import scorecard_database
 from app.core.config import settings
 from app.neo4j_db.driver import driver as neo4j_driver
-from app.services.onboarding_service import ingest_follow_list
+from app.services.onboarding_service import drain_forwards, ingest_follow_list
 from tests.conftest import signed_kind3
 
 pytestmark = pytest.mark.integration
@@ -92,6 +92,7 @@ def test_ingest_writes_follows_to_neo4j(search_relay_publish):
             count = await ingest_follow_list(caller_pubkey, event)
 
             assert count == 3
+            await drain_forwards()
             search_relay_publish.assert_awaited_once_with(event)
             assert await _followees_in_neo4j(caller_pubkey) == set(followees)
         finally:

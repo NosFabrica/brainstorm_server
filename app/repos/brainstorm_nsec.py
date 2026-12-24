@@ -229,15 +229,14 @@ _PUBKEY_BYTES = 32
 
 
 def _pack_pubkeys(pubkeys: list[str]) -> bytes:
-    return b"".join(bytes.fromhex(pk) for pk in pubkeys)
+    return bytes.fromhex("".join(pubkeys))
 
 
 def _unpack_pubkeys(blob: bytes | None) -> list[str]:
     if not blob:
         return []
-    return [
-        blob[i : i + _PUBKEY_BYTES].hex() for i in range(0, len(blob), _PUBKEY_BYTES)
-    ]
+    digits, size = blob.hex(), 2 * _PUBKEY_BYTES
+    return [digits[i : i + size] for i in range(0, len(digits), size)]
 
 
 def holds_pubkey(blob: bytes | None, pubkey: str) -> bool:

@@ -15,6 +15,7 @@ import pytest
 from app.core import billing_admin_whitelist as wl
 from app.core.config import settings
 from app.core.database import get_db
+from tests.limiter_script import RunsLimiterScript
 
 PUBKEY = "a" * 64
 OTHER = "b" * 64
@@ -843,6 +844,7 @@ def test_billing_visibility_survives_general_administration_being_off(
 
 def test_the_billing_surface_is_absent_where_payments_are_not_configured(monkeypatch):
     from fastapi import APIRouter
+
     from app.routers.router import include_billing_routers
 
     monkeypatch.setattr(settings, "flash_enabled", False)
@@ -856,7 +858,7 @@ def test_the_billing_surface_is_absent_where_payments_are_not_configured(monkeyp
 # ---------------------------------------------------------------------------
 # Flash's own record, at the source
 # ---------------------------------------------------------------------------
-class _FakeRedis:
+class _FakeRedis(RunsLimiterScript):
     """Enough of redis for the fixed-window limiter."""
 
     def __init__(self) -> None:
@@ -878,7 +880,7 @@ def flash_record_client(billing_client, monkeypatch):
     """The real limiter, over a fake redis — so the wiring is under test, not stubbed."""
     fake = _FakeRedis()
     monkeypatch.setattr(
-        "app.utils.rate_limiting.rate_limiting.get_redis_client", lambda: fake
+        "app.utils.rate_limiting.rate_limiting.redis_client", fake
     )
     _stored_id_is(monkeypatch, None)
     return billing_client

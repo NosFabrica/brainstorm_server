@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from app.db_models import AiAdmission
 from app.services import ai_quota
+from tests.limiter_script import RunsLimiterScript
 
 SOUNDAI_KEY = "sk-soundai-test-key-0001"
 BASE = "https://soundai.test.example/v1"
@@ -209,7 +210,7 @@ READER_CHAT = "/user/ai/v1/chat/completions"
 READER_MODELS = "/user/ai/v1/models"
 
 
-class FakeRedis:
+class FakeRedis(RunsLimiterScript):
     """The rate limiter's Redis: INCR/EXPIRE/TTL over a dict. `down` names
     what every command raises instead: "ConnectionError" (redis.asyncio's,
     when the server is gone) or "OSError"."""

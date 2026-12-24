@@ -1,12 +1,15 @@
 """Load auto-scheduler candidates from Postgres.
 
 One user per brainstorm_nsec row, annotated with tier priority/cadence (from the
-scheduling policy, or the default) and the freshness clock. Excludes the
+scheduling policy, or the default), the freshness clock, and its failures if it had
+one since `failures_since` (an older one holds nobody back). Excludes the
 platform observer and anyone with a run in flight. The pure ranking/eligibility
 decisions live in app/services/scheduler.py.
 """
 
-from sqlalchemy import func, or_, select
+from datetime import datetime
+
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import execute_db_statement
@@ -19,6 +22,7 @@ from app.db_models import (
 )
 from app.repos.brainstorm_request_repo import (
     counts_toward_limits_condition,
+    failed_run_condition,
     in_pipeline_condition,
 )
 from app.services.scheduler import SchedulerCandidate
@@ -31,49 +35,53 @@ async def load_scheduler_candidates_on_db(
     default_priority: int,
     default_interval_seconds: int,
     default_enabled: bool,
+    failures_since: datetime,
 ) -> list[SchedulerCandidate]:
-    last_failed_at = (
-        select(func.max(BrainstormRequest.updated_at))
-        .where(
-            BrainstormRequest.pubkey == BrainstormNsec.pubkey,
-            BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
-            counts_toward_limits_condition(),
-        )
-        .correlate(BrainstormNsec)
-        .scalar_subquery()
+    # A publish that failed counts too. By `status` alone, still success then, it
+    # would never back off, and its user, still the most overdue, would be run
+    # again before anyone else.
+    counted_failure = and_(failed_run_condition(), counts_toward_limits_condition())
+    published = and_(
+        BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
+        BrainstormRequest.status_ta_publication
+        == BrainstormRequestStatus.SUCCESS.value,
     )
-    last_success_at = (
-        select(func.max(BrainstormRequest.updated_at))
-        .where(
-            BrainstormRequest.pubkey == BrainstormNsec.pubkey,
-            BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
-        )
-        .correlate(BrainstormNsec)
-        .scalar_subquery()
+    # Only these users' runs are read, not everybody's since the beginning.
+    failed_lately = select(BrainstormRequest.pubkey).where(
+        failed_run_condition(), BrainstormRequest.updated_at >= failures_since
     )
+    in_flight = select(BrainstormRequest.pubkey).where(
+        in_pipeline_condition(), BrainstormRequest.pubkey.is_not(None)
+    )
+    runs = (
+        select(
+            BrainstormRequest.pubkey,
+            func.max(BrainstormRequest.updated_at)
+            .filter(counted_failure)
+            .label("last_failed_at"),
+            func.max(BrainstormRequest.updated_at)
+            .filter(published)
+            .label("last_success_at"),
+            func.array_agg(BrainstormRequest.updated_at)
+            .filter(counted_failure)
+            .label("failed_at"),
+        )
+        .where(BrainstormRequest.pubkey.in_(failed_lately))
+        .group_by(BrainstormRequest.pubkey)
+        .subquery()
+    )
+    failures = func.unnest(runs.c.failed_at).table_valued("at").render_derived()
     consecutive_failures = (
         select(func.count())
-        .select_from(BrainstormRequest)
+        .select_from(failures)
         .where(
-            BrainstormRequest.pubkey == BrainstormNsec.pubkey,
-            BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
-            counts_toward_limits_condition(),
             or_(
-                last_success_at.is_(None),
-                BrainstormRequest.updated_at > last_success_at,
-            ),
+                runs.c.last_success_at.is_(None),
+                failures.c.at > runs.c.last_success_at,
+            )
         )
-        .correlate(BrainstormNsec)
+        .correlate(runs)
         .scalar_subquery()
-    )
-    in_flight = (
-        select(BrainstormRequest.private_id)
-        .where(
-            BrainstormRequest.pubkey == BrainstormNsec.pubkey,
-            in_pipeline_condition(),
-        )
-        .correlate(BrainstormNsec)
-        .exists()
     )
     statement = (
         select(
@@ -84,13 +92,14 @@ async def load_scheduler_candidates_on_db(
             ).label("interval_seconds"),
             func.coalesce(Scheduling.enabled, default_enabled).label("enabled"),
             BrainstormNsec.last_time_published_graperank.label("last_published"),
-            last_failed_at.label("last_failed_at"),
+            runs.c.last_failed_at,
             consecutive_failures.label("consecutive_failures"),
         )
         .outerjoin(Scheduling, Scheduling.id == BrainstormNsec.scheduling_id)
+        .outerjoin(runs, runs.c.pubkey == BrainstormNsec.pubkey)
         .where(
             BrainstormNsec.pubkey != platform_pubkey,
-            ~in_flight,
+            BrainstormNsec.pubkey.not_in(in_flight),
             # A compromised key's own perspective is whoever holds it now.
             ~select(CompromisedPubkey.pubkey)
             .where(CompromisedPubkey.pubkey == BrainstormNsec.pubkey)

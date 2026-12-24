@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from alembic import context
 from app.core.config import settings
+from app.core.migration_lock import wait_for_migration_lock
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -14,7 +15,8 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # The app's own loggers too: the wait for the migration lock is one of them.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # add your model's MetaData object here
 # for 'autogenerate' support
@@ -71,6 +73,7 @@ async def run_migrations_online() -> None:
     )
 
     async with connectable.connect() as connection:
+        await wait_for_migration_lock(connection)
         await connection.run_sync(do_run_migrations)
 
     await connectable.dispose()

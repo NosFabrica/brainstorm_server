@@ -29,6 +29,8 @@ aioredis = "^2.0.1"
 nostr-sdk = "0.41.0"
 httpx = {version = "^0.28.1", extras = ["http2"]}
 neo4j = "^6.0.3"
+# The driver's native Bolt codec: same version as the locked `neo4j`, plus its own build number.
+neo4j-rust-ext = "6.1.0.0"
 tqdm = "^4.67.1"
 pynacl = "^1.6.2"
 fastapi-pagination = ">=0.12.26,<1.0"

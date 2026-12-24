@@ -18,16 +18,22 @@ result consumers stop first (see below).
 `run:summary`, `run:assertions` and `run:scorecards` carry an
 envelope `{private_id, result_key}`; the worker stores each queue's part of the run under its own
 `result_key`. Each consumer `BLMOVE`s into `<queue>:processing`, acks after the handler, then
-deletes its payload (7d TTL only catches leaks). On start, `:processing` is requeued at the head, so a
-consumer killed mid-handler retries; after `MAX_ATTEMPTS` the stage is marked `FAILURE`, as is a
-missing payload. Handler exceptions are not retried. Inline `result` messages (failure results)
-still work. **Assumes one consumer per queue** — recovery would steal a live replica's message.
+deletes its payload (7d TTL only catches leaks). After `MAX_ATTEMPTS` interrupted attempts the stage is
+marked `FAILURE`, as is a missing payload. Handler exceptions are not retried. Inline `result` messages
+(failure results) still work.
+
+**Leases.** While it handles a message the consumer holds `<queue>:lease:<result_key>` (60 s, renewed every 15 s).
+Between messages every consumer requeues, at the head, what lies in `:processing` without a lease: a killed server's
+message is taken up again at most a minute later, a cancelled one's at once. What another server holds is left alone,
+and the consumer takes nothing until it is done, so runs stay in order. A rolling deploy needs this: the new server is
+up while the old one is still publishing. A server from before leases holds none, so the deploy that brings them in can
+still handle a message twice.
 
 **Stopping.** On SIGTERM (`stop_taking`) the result consumers take nothing more; a message
 taken as the signal lands goes back to the head of its queue. The lifespan then waits up to
-`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand, because the replacing
-server has already run its start-up recovery and would not find it. That wait must stay below
-the deployment's `terminationGracePeriodSeconds`.
+`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand; the replacing server waits
+for it too, and would have to start a cut-off one over. That wait must stay below the deployment's
+`terminationGracePeriodSeconds`.
 
 ## process_strfry_event.py
 
@@ -38,6 +44,7 @@ Dispatches incoming Nostr events by kind:
 - **Kind 1984** (reports) → `REPORTS` relationships. **Only user-level reports count**: per NIP-56 a note/media report carries an `e` tag, a user report is `p`-only.
 - **Kind 10040** (designations) → `process_event_kind_10040`. Replaces the author's `DESIGNATES` edges. Only public rows (`parse_designated_pubkeys`). Backfill: `scripts/backfill_designations.py`. See [ADR 0007](../../docs/adr/0007-designations-are-graph-edges.md).
 - **Lists (3, 10000, 10040) replace only if newer** (`replace_list`): NIP-01, the newer `created_at` wins, on the same second the lower id; the same event again is skipped. The event a list came from is kept on the author as `follows_event`/`follows_at`, `mutes_*`, `designations_*`, the names and rule graph-streamer uses, so either can take over the edges. One transaction per list: re-check under the author's write lock (a writer that checks second waits for the first's commit; an author created in the transaction is re-checked after its merge), merge, drop the unlisted, record. The onboarding follow list (`POST /user/followList`) goes through the same rule: it is signed at that moment, so it is the newest, and the same event arriving later through ingest is skipped.
+- **Held reads**: a handler that writes FOLLOWS/MUTES/REPORTS tells `repos/graph_members.py` (`forget_author`, `report_edges`) and `services/house_answers.py` (`forget_subjects`), after the write.
 - **A compromised key's** kind 3/10000/1984/5/10040 are ignored before dispatch (`services/compromised_authors.py`, cached 30 s): what it publishes about others isn't recorded.
 - **Kind 5** (NIP-09 deletion) → `process_event_kind_5`. Reconciles the deleting author's `REPORTS` edges.
 - **Kind 39999** (Decentralized-Lists item) → `process_event_kind_39999`. Tag elements, pubkey taggings, tagging headers and event taggings share this kind and are told apart by their `z` tags (`app/services/tagging_parse.py`); anything matching none is foreign traffic and is dropped. Persists to `nostr_tag_element` / `nostr_user_tagging` / `nostr_tagging_header` / `nostr_event_tagging` — the input set for Trusted Lists. Events held before a shape's parser shipped are replayed by `scripts/backfill_event_taggings.py`.
@@ -70,15 +77,42 @@ The longest module here. The main entry point is `process_nostr_upload_message(m
 
 1. Read the inbound `RunAssertions` (a plain dict, see `app/models/CLAUDE.md`). Bail if it carries no scorecards (the Observer's own card is always sent, so acting on none would delete every TA). Refuse a worker `publishCutoff` above our own: the cards in between are missing and would read as dropped.
 2. Resolve the observer's nsec via `get_or_create_brainstorm_observer_nsec_by_pubkey_on_db`.
+   An Assistant that never published its kind 0 has it started when the run is queued (`start_assistant_kind0`, a few at a time, and only once the search relay has the owner's name) and waited for here (`ensure_assistant_kind0_published`), before the first TA: scores are never authored by a profile-less key.
 3. Plan the run: TA inputs (above-cutoff scorecards) + the relay delete set for dropped pubkeys.
 4. Sign and publish as one stream (`sign_publish_events` → `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
 5. Mark the brainstorm request as `SUCCESS` and persist the published-pubkey list — reached only when every event was OK'd. A full relay run resets the every-Nth backstop counter.
+
+Naming a result's users, planning the publish and building the score rows are pure Python over 150-360k entries,
+so each runs in a thread (`asyncio.to_thread`): the event loop gets its turn between bytecodes instead of
+waiting 0.2-0.6 s. The functions stay plain and synchronous. Parsing the payload (orjson, ~0.2 s) can't be
+broken up this way: it holds the GIL throughout.
 
 ### Publish mode and deletes
 
 - `relay_full_sync` (default `False` = delta) or the request row's `force_full_relay`: `False` publishes only _changed_ scores (`changedScorePubkeys`), `True` re-asserts every above-cutoff scorecard. Drift is repaired by the `full_sync_every_n_runs` backstop + admin `resync`, not by leaving it `True`. **Re-assertion only — never deletes.**
 - The delete set is computed by `plan_publish` from a local diff (no relay read): `fell_off = previously_published − currently_above_cutoff`.
 - **Compromised accounts** (`compromised_pubkey`, read once per run) are asserted at rank 0 by `pin_compromised`, after the plan, whenever the run would otherwise assert or delete them: a computed TA goes out at rank 0, and so does a delete (clients keep the zero, not an absence). The baseline is the plan's own, so an account the worker holds at 0 is zeroed the run it falls below cutoff and then left alone; nothing is re-signed every run. Marking it zeroed every Observer's existing TA. A run that was publishing when an account was marked re-reads the set once its publish is acked (`zero_newly_compromised`) and sends rank 0 for any account it just asserted at a real rank, dated a second later; the run fails if the relay doesn't take them. After an admin unmarks one, the zero stays until the Observer re-asserts it (a changed score or a full sync). See `services/compromised_service.py`.
+
+### The publish process (`publish_process.py`)
+
+A run of at least `ta_publish_process_threshold` TAs (default 2000, 0 = never) signs and sends them in a child
+process, `python -m app.message_queue_tasks.publish_process`. Signing holds the GIL, so in the server's own process
+a 150k publish blocked its loop for 32 s of 39, up to 57 ms at a time; with the child, 1.5-3 s in total, up to 14 ms.
+Below ~1000 TAs starting the child (0.25 s of CPU) costs more than it saves.
+
+- **The child gets everything on stdin**: relay URL, nsec, `TaInput` batches, deletions. The nsec is never in its
+  arguments, environment or logs. It must not import `app.core.config` or anything that does
+  (`tests/test_publish_process.py`): it needs no secret file and opens no database.
+- **Little is held.** It signs a batch as it reads it and reads at most 2 MB (~20k TAs) ahead, so a slow relay holds
+  the server's writes back. It peaks at about 50 MB; the server grows by nothing.
+- **It returns `PublishStats` and nothing else.** The plan, the baseline and the run's status stay in the server.
+- **It dies without a result** (killed, out of memory) or can't start: logged as an error, `child_died=1` in the
+  timing line, and the publish is done over in the server's process. Sending a TA twice is safe. An error it reports,
+  or events the relay didn't take, fail the run as they do in process.
+- **It never outlives the publish.** Cancelled (the drain ran out), the server kills it; the result is still in
+  `:processing`, its lease given up, and the next server handles it. If the server itself is killed, the kernel kills the child with it (`PR_SET_PDEATHSIG`; elsewhere
+  than on Linux it exits when it reaches the end of its stdin).
+- SIGTERM reaches only the server (it has its own session), so a publish in hand finishes within `RESULT_DRAIN_SECONDS`.
 
 ### Relay publishing (`relay_publisher.py`)
 
@@ -90,7 +124,16 @@ there is no turning signed JSON back into `Event`s (costs more than signing). `P
 in flight per connection, ≤10k unresolved events in memory, 30s ack timeout,
 retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 `t_sign_cpu`, `n_acked`/`n_failed`/`n_retried`/`n_reconnects`/`n_rejected_*`,
-`loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`).
+`loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`, of the server's process), and
+`child_rss_peak_mb` when a child published.
+
+**Several children** (`TA_PUBLISH_MAX_PROCESSES`, default 2). A run of 20,000 TAs or more is dealt out over up to that
+many, one per 10,000 TAs and never more than the CPUs less one (a container's CPU limit isn't seen). They open 2
+connections each instead of 4: more made it no faster. 150k TAs to a local relay, on 4 shared CPUs: 17-25 s with
+one, 10-13 s with two, 8-12 s with three, ~50 MB each. The deletions go out from the server once every TA is
+acknowledged, and not at all if one isn't. A child that dies has only its own share done over in the server; one that
+reports an error ends the others and fails the run, and so does one that sent fewer events than it was given. A
+cancellation kills them all.
 
 ## write_scorecards.py
 

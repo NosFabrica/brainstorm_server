@@ -1,4 +1,5 @@
 """Migrations for the Scorecard database: `alembic -n scorecard upgrade head`."""
+
 import asyncio
 from logging.config import fileConfig
 
@@ -7,12 +8,14 @@ from sqlalchemy.pool import NullPool
 
 from alembic import context
 from app.core.config import settings
+from app.core.migration_lock import wait_for_migration_lock
 from app.core.scorecard_database import MIGRATION_SERVER_SETTINGS
 
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # The app's own loggers too: the wait for the migration lock is one of them.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 VERSION_TABLE = "alembic_version_scorecard"
 
@@ -35,6 +38,7 @@ async def run_migrations_online() -> None:
         connect_args={"server_settings": MIGRATION_SERVER_SETTINGS},
     )
     async with engine.connect() as connection:
+        await wait_for_migration_lock(connection)
         await connection.run_sync(do_run_migrations)
     await engine.dispose()
 

@@ -2,6 +2,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.db_models import BrainstormRequest, BrainstormRequestStatus, TriggerSource
+from app.message_queue_tasks.upload_nostr_events import start_assistant_kind0
 from app.message_queue_tasks.write_scorecards import full_scores_wanted
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
@@ -199,4 +200,5 @@ async def create_brainstorm_request(
         await db.commit()
         raise
 
+    start_assistant_kind0(parameters)
     return instance

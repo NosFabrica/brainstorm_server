@@ -1,9 +1,10 @@
 import asyncio
+import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from nostr_sdk import Client, Event, Keys, NostrSigner  # type: ignore
 
@@ -12,15 +13,25 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.db_models import BrainstormRequestStatus
 from app.message_queue_tasks.loop_probe import LoopProbe
-from app.message_queue_tasks.relay_publisher import PublishStats, publish_events
+from app.message_queue_tasks.publish_process import (
+    ChildPublish,
+    PublishProcessDied,
+    publish_in_child,
+)
+from app.message_queue_tasks.relay_publisher import (
+    RUN_CONNECT_PATIENCE_S,
+    PublishConfig,
+    PublishStats,
+    combined,
+    publish_events,
+)
 from app.message_queue_tasks.ta_signing import (
     DELETION_COORDS_PER_EVENT,
     SignedEvent,
     TaInput,
-    atag_deletion_tags,
     build_atag_deletion_builders,
     build_ta_event_builder,
-    sign_deletion_json,
+    sign_publish_events,
     sign_ta_json,
     zero_ta_input,
 )
@@ -29,6 +40,7 @@ from app.repos.brainstorm_nsec import (
     get_last_published_pubkeys_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
     reset_runs_since_full_on_db,
+    select_brainstorm_nsec_by_pubkey_on_db,
     update_assistant_kind0_published_at_on_db,
     update_last_published_pubkeys_by_pubkey_on_db,
     update_last_time_published_graperank_on_db,
@@ -41,7 +53,10 @@ from app.repos.brainstorm_request_repo import (
     update_brainstorm_request_ta_status_by_id_on_db,
 )
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
-from app.services.assistant_profile_service import publish_assistant_kind0_for_user
+from app.services.assistant_profile_service import (
+    OwnerNameUnknown,
+    publish_assistant_kind0_for_user,
+)
 from app.services.publish_drift import resolve_full_sync
 
 logger = loggr.get_logger(__name__)
@@ -164,7 +179,11 @@ async def zero_newly_compromised(
         for pk in late:
             yield sign_ta_json(zero_ta_input(pk), keys, pubkey_hex, created_at)
 
-    stats = await publish_events(settings.nostr_upload_ta_events_relay, events())
+    stats = await publish_events(
+        settings.nostr_upload_ta_events_relay,
+        events(),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
+    )
     if stats.aborted or stats.n_unacked:
         raise RuntimeError(
             f"rank-0 TAs for {len(late)} newly compromised accounts: "
@@ -204,9 +223,6 @@ RELAYS: list[str] = [
     ]
     if x
 ]
-
-# TAs signed between event-loop yields (~1.6ms of signing per chunk).
-SIGN_CHUNK = 50
 
 
 @contextmanager
@@ -303,28 +319,108 @@ def get_ta_inputs(
     )
 
 
-async def sign_publish_events(
+# TAs a child process must have to itself to be worth starting.
+TAS_PER_PROCESS = 10_000
+
+
+def _process_count(n_inputs: int) -> int:
+    """How many child processes to publish this many TAs with; 0 = none."""
+    threshold = settings.ta_publish_process_threshold
+    if threshold <= 0 or n_inputs < threshold:
+        return 0
+    most = min(settings.ta_publish_max_processes, _usable_cpus() - 1)
+    return max(1, min(most, n_inputs // TAS_PER_PROCESS))
+
+
+def _usable_cpus() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+async def _publish_here(
+    inputs: list[TaInput], deletion_observees: list[str], keys: Keys
+) -> ChildPublish:
+    sign_timing: dict[str, float] = {}
+    stats = await publish_events(
+        settings.nostr_upload_ta_events_relay,
+        sign_publish_events(inputs, deletion_observees, keys, sign_timing),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
+    )
+    return ChildPublish(stats, sign_timing.get("sign_cpu", 0.0), None)
+
+
+async def _publish(
     inputs: list[TaInput],
     deletion_observees: list[str],
     keys: Keys,
-    sign_timing: dict[str, float],
-) -> AsyncIterator[SignedEvent]:
-    """The run's TAs, then its kind-5 deletions, signed lazily in chunks so only
-    the events the publisher hasn't confirmed yet are ever held in memory."""
-    pubkey_hex = keys.public_key().to_hex()
-    sign_timing.setdefault("sign_cpu", 0.0)
-    for start in range(0, len(inputs), SIGN_CHUNK):
-        t = time.perf_counter()
-        batch = [
-            sign_ta_json(i, keys, pubkey_hex)
-            for i in inputs[start : start + SIGN_CHUNK]
-        ]
-        sign_timing["sign_cpu"] += time.perf_counter() - t
-        for event in batch:
-            yield event
-        await asyncio.sleep(0)
-    for tags in atag_deletion_tags(deletion_observees, pubkey_hex):
-        yield sign_deletion_json(tags, keys, pubkey_hex)
+    nsec: str,
+    timings: dict[str, float],
+    counts: dict[str, int | float],
+) -> PublishStats:
+    """Sign and send the run's TAs, then its deletions. A large run does it in
+    child processes, so the requests this one serves don't wait on the signing."""
+    n_children = _process_count(len(inputs))
+    counts["n_children"] = n_children
+
+    async def in_child(shard: list[TaInput], deletes: list[str]) -> ChildPublish:
+        try:
+            part = await publish_in_child(
+                settings.nostr_upload_ta_events_relay,
+                shard,
+                deletes,
+                nsec,
+                # Together about what one opens: more made it no faster.
+                connections=max(2, PublishConfig.connections // n_children),
+            )
+        except (PublishProcessDied, OSError) as e:
+            # Sending it all again is safe: a TA replaces the one before it.
+            logger.error(f"TA publish: {e!r}; publishing in the server's process")
+            counts["child_died"] = counts.get("child_died", 0) + 1
+            return await _publish_here(shard, deletes, keys)
+        fed = len(shard) - (-len(deletes) // DELETION_COORDS_PER_EVENT)
+        if not part.stats.aborted and part.stats.n_events != fed:
+            raise RuntimeError(
+                f"publish process sent {part.stats.n_events} of {fed} events"
+            )
+        return part
+
+    if n_children == 0:
+        parts = [await _publish_here(inputs, deletion_observees, keys)]
+    elif n_children == 1:
+        parts = [await in_child(inputs, deletion_observees)]
+    else:
+        # Dealt out in turn, so the highest Influence still goes first.
+        parts = await _all_or_none(
+            [in_child(inputs[i::n_children], []) for i in range(n_children)]
+        )
+        # After every TA, as in one stream, and only if they all landed: few events,
+        # each with one signature.
+        landed = not any(p.stats.aborted or p.stats.n_unacked for p in parts)
+        if deletion_observees and landed:
+            parts.append(await _publish_here([], deletion_observees, keys))
+
+    timings["sign_cpu"] = round(sum(part.sign_cpu for part in parts), 3)
+    peaks = [part.rss_peak_mb for part in parts if part.rss_peak_mb is not None]
+    if peaks:
+        counts["child_rss_peak_mb"] = round(max(peaks))
+    return combined([part.stats for part in parts])
+
+
+async def _all_or_none(
+    parts: list[Coroutine[Any, Any, ChildPublish]],
+) -> list[ChildPublish]:
+    """Run them together. One that raises, or a cancellation, ends the others,
+    their processes included, before this returns."""
+    tasks = [asyncio.create_task(part) for part in parts]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            # Not twice: a second would cut its wait for the process to end short.
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _publish_counts(stats: PublishStats) -> dict[str, int]:
@@ -374,6 +470,58 @@ async def get_deletion_events_for_dropped_pubkeys(
     return [await nostr_client.sign_event_builder(b) for b in builders]
 
 
+# Publishes in flight by Observer: a TA publish that starts meanwhile waits for
+# the one running instead of sending a second.
+_kind0_tasks: dict[str, asyncio.Task[None]] = {}
+# A bulk trigger must not open relay connections for every new Assistant at
+# once. The ones past this get their profile just before their first TAs.
+MAX_EARLY_KIND0 = 4
+
+
+async def _publish_kind0_once(observer: str, early: bool) -> None:
+    """Best-effort: on failure the flag stays unset, so the next try is due.
+
+    `early` goes out only under the owner's name. The profile is published once, and
+    someone new may not have theirs on the search relay yet: the name falls back to
+    their pubkey only when the first TAs can't wait any longer."""
+    try:
+        async with db_session() as db:
+            nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, observer)
+            if nsec_row.assistant_kind0_published_at is not None:
+                return
+            await publish_assistant_kind0_for_user(
+                db, user_pubkey=observer, needs_owner_name=early
+            )
+            await update_assistant_kind0_published_at_on_db(db, pubkey=observer)
+            await db.commit()
+    except OwnerNameUnknown:
+        logger.info(f"assistant kind-0 for {observer} waits for the owner's name")
+    except Exception as e:
+        logger.warning(f"assistant kind-0 publish failed for observer {observer}: {e}")
+
+
+def _forget_kind0_task(observer: str, done: asyncio.Task[None]) -> None:
+    if _kind0_tasks.get(observer) is done:
+        del _kind0_tasks[observer]
+
+
+def _kind0_task(observer: str, early: bool) -> asyncio.Task[None]:
+    task = _kind0_tasks.get(observer)
+    if task is None or task.done():
+        task = asyncio.create_task(_publish_kind0_once(observer, early))
+        _kind0_tasks[observer] = task
+        task.add_done_callback(lambda done: _forget_kind0_task(observer, done))
+    return task
+
+
+def start_assistant_kind0(observer: str) -> None:
+    """Called when a run is queued: an Assistant without a profile gets it while
+    the scores are calculated, so its first publish needn't wait for it. Unless the
+    owner's name isn't known yet: then it is published before the first TAs."""
+    if len(_kind0_tasks) < MAX_EARLY_KIND0:
+        _kind0_task(observer, early=True)
+
+
 async def ensure_assistant_kind0_published(
     observer: str,
     assistant_kind0_published_at: datetime | None,
@@ -382,24 +530,21 @@ async def ensure_assistant_kind0_published(
     """An Assistant that has never published its kind-0 gets it now, BEFORE its
     first TA batch — scores must never be authored by a profile-less key. Only
     the in-app flow calls POST /user/assistantProfile; NIP-07 users reach this
-    consumer with no profile anywhere. Best-effort: on failure the flag stays
-    unset so the next run retries, and the TA publish itself is never blocked.
+    consumer with no profile unless `start_assistant_kind0` has published it.
+    Best-effort: on failure the next run retries, and the TA publish itself is
+    never blocked.
     """
     if assistant_kind0_published_at is not None:
         return
     with _timed(timings, "kind0_profile"):
-        try:
-            async with db_session() as db:
-                await publish_assistant_kind0_for_user(db, user_pubkey=observer)
-                await update_assistant_kind0_published_at_on_db(db, pubkey=observer)
-                await db.commit()
-        except Exception as e:
-            logger.warning(
-                f"assistant kind-0 publish failed for observer {observer}: {e}"
-            )
+        if (running := _kind0_tasks.get(observer)) is not None:
+            await running
+        # Sent now if that one didn't: the flag, read again, says whether it did.
+        await _kind0_task(observer, early=False)
 
 
-async def process_nostr_upload_message(message: dict):
+async def process_nostr_upload_message(message: dict) -> bool:
+    """Publish a run's TAs; whether every one of them landed."""
     # is_success = message["result"]["success"]
 
     # if not is_success:
@@ -423,7 +568,7 @@ async def process_nostr_upload_message(message: dict):
                     status=BrainstormRequestStatus.SUCCESS,
                 )
                 await db.commit()
-        return
+        return bool(assertions.get("success"))
     observer = assertions["observer"]
     timings: dict[str, float] = {}
     counts: dict[str, int | float] = {"n_scorecards": len(scorecards)}
@@ -486,7 +631,11 @@ async def process_nostr_upload_message(message: dict):
         )
 
         with _timed(timings, "prepare"):
-            ta_inputs = get_ta_inputs(assertions, relay_full_sync=relay_full_sync)
+            # In a thread, like the plan below: 0.6s of pure Python on a full
+            # run, which the event loop would otherwise wait out.
+            ta_inputs = await asyncio.to_thread(
+                get_ta_inputs, assertions, relay_full_sync
+            )
 
         with _timed(timings, "last_published"):
             async with db_session() as db:
@@ -500,12 +649,15 @@ async def process_nostr_upload_message(message: dict):
         with _timed(timings, "compute_deletes"):
             # Fetch-free local-diff delete set; catches drops the algo never
             # reported. Independent of full-sync: that re-asserts, it does not delete.
-            plan = plan_publish(
+            plan = await asyncio.to_thread(
+                plan_publish,
                 assertions,
                 previously_published=previously_published_pubkeys,
                 cutoff=settings.cutoff_of_valid_graperank_scores,
             )
-            ta_inputs, plan = pin_compromised(ta_inputs, plan, compromised)
+            ta_inputs, plan = await asyncio.to_thread(
+                pin_compromised, ta_inputs, plan, compromised
+            )
             currently_published_pubkeys = plan.currently_published
         counts["n_signed"] = len(ta_inputs)
         counts["n_compromised_zeroed"] = sum(
@@ -517,15 +669,12 @@ async def process_nostr_upload_message(message: dict):
 
         # Signed and sent as one stream; the run fails unless the relay OKs every
         # event, so last_published_pubkeys never records an unconfirmed TA.
-        sign_timing: dict[str, float] = {}
         with _timed(timings, "publish"):
             async with LoopProbe() as probe:
-                publish_stats = await publish_events(
-                    settings.nostr_upload_ta_events_relay,
-                    sign_publish_events(ta_inputs, plan.deletes, keys, sign_timing),
+                publish_stats = await _publish(
+                    ta_inputs, plan.deletes, keys, nsec_db_obj.nsec, timings, counts
                 )
         timings["acked"] = publish_stats.t_acked
-        timings["sign_cpu"] = round(sign_timing.get("sign_cpu", 0.0), 3)
         counts.update(_publish_counts(publish_stats))
         counts.update(probe.summary())
         if publish_stats.aborted or publish_stats.n_unacked:
@@ -573,6 +722,7 @@ async def process_nostr_upload_message(message: dict):
                 await db.commit()
 
         _log_publish_timing(run_id, observer, timings, counts, run_start)
+        return True
     except Exception as e:
         logger.error(f"Error on request {run_id} , {e}")
         _log_publish_timing(run_id, observer, timings, counts, run_start, error=str(e))
@@ -584,3 +734,4 @@ async def process_nostr_upload_message(message: dict):
             )
 
             await db.commit()
+        return False

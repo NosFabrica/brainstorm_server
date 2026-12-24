@@ -758,7 +758,12 @@ def test_marking_cuts_the_keys_own_ratings(monkeypatch):
     )
     monkeypatch.setattr(svc, "delete_outgoing_ratings", AsyncMock(return_value=cut))
 
+    forgotten: set[str] = set()
+    monkeypatch.setattr(svc, "forget_subjects", forgotten.update)
+
     assert asyncio.run(svc.cut_outgoing_ratings(HEX)) == 5
+    # The House's held answers counted those edges.
+    assert forgotten == {HEX, "s1", "s2", "m1", "r1", "p1"}
 
 
 def test_ingest_ignores_what_a_compromised_key_publishes_about_others(monkeypatch):

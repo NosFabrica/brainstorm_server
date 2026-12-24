@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+from app.message_queue_tasks import process_strfry_event as mod
 from app.message_queue_tasks.process_strfry_event import (
     extract_report_targets,
     process_event_kind_1984,
@@ -83,3 +84,19 @@ def test_user_report_handler_writes_the_edge(user_ids):
     assert session.run.await_args.kwargs["targets"] == [
         {"pubkey": "a" * 64, "user_id": user_ids["a" * 64]}
     ]
+
+
+def test_a_report_joins_the_held_edges_and_drops_the_held_answers(user_ids, monkeypatch):
+    held = mod.graph_members.ReportEdges()
+    forgotten: list = []
+    monkeypatch.setattr(mod.graph_members, "report_edges", held)
+    monkeypatch.setattr(mod, "forget_subjects", lambda pks: forgotten.extend(pks))
+
+    ev = _event([["p", "a" * 64, "nudity"]])
+    for _ in range(2):  # delivered twice, it is one edge
+        asyncio.run(process_event_kind_1984(_mock_session(), ev))
+
+    assert {k: list(v) for k, v in held._by_subject.items()} == {
+        user_ids["a" * 64]: [user_ids["c" * 64]]
+    }
+    assert set(forgotten) == {"a" * 64, "c" * 64}

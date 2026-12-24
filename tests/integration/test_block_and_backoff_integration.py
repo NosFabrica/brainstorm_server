@@ -131,6 +131,7 @@ def _candidate(*rows):
                 default_priority=1,
                 default_interval_seconds=86400,
                 default_enabled=True,
+                failures_since=utc_now() - timedelta(days=7),
             )
         return next(c for c in candidates if c.pubkey == observer)
 
@@ -144,6 +145,24 @@ def test_only_no_eligible_failures_are_not_backoff():
     )
     assert c.last_failed_at is None
     assert c.consecutive_failures == 0
+
+
+def test_a_failed_publish_backs_off_like_a_failed_calculation():
+    """The calculation succeeded, the relay took nothing: run again at once, the
+    user would stay the most overdue and hold everyone else back."""
+
+    def unpublished(minutes_ago):
+        def row(o):
+            run = _req(o, SCHEDULED, S, minutes_ago)
+            run.status_ta_publication = F
+            return run
+
+        return row
+
+    c = _candidate(lambda o: _req(o, SCHEDULED, S, 60), unpublished(20), unpublished(5))
+    assert c.last_failed_at is not None
+    assert c.last_failed_at > utc_now() - timedelta(minutes=6)
+    assert c.consecutive_failures == 2
 
 
 def test_other_failures_still_back_off_past_no_eligible_ones():

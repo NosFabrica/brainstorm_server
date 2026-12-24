@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM, ReporterRule
 from app.core.tier_thresholds import FLAGGED_TIER, classify_tier
 from app.repos import scorecard_repo, user_repo
+from app.repos.scorecard_repo import Members
 from app.schemas.graperank_schemas import BuiltinPresetTemplate, GrapeRankPresetParams
 from app.services import algorithm_descriptors as descriptors
 from app.services.algorithm_descriptors import (
@@ -108,10 +109,12 @@ def test_another_flagged_rule_is_applied_as_declared():
     )
 
 
-def test_the_paged_reads_and_the_graph_query_use_the_declared_flagged_rule():
+def test_the_paged_reads_and_the_flagged_count_use_the_declared_flagged_rule():
     needed = descriptor_for("graperank").flagged.at_least
     assert f"WHEN reporters >= {needed} THEN" in scorecard_repo._TIER_SQL
-    assert user_repo.FLAGGED_CANDIDATE_FILTER == f"size(reporters) >= {needed}"
+    live = {1: needed - 1, 2: needed}
+    candidates = user_repo._flaggable([Members([1, 2, 3], [], live)])
+    assert candidates.ids == [2]
 
 
 def test_the_declared_alert_rule_is_what_network_alerts_apply():

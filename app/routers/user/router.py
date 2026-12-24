@@ -506,12 +506,20 @@ async def get_user_overview_endpoint(
     pubkey: str,
     jwt_data: Optional[JWTData] = Depends(verify_token_optional),
     cutoffs: VerifiedCutoffs = Depends(get_verified_cutoffs),
+    include_flagged_count: bool = Query(
+        default=True,
+        description=(
+            "false leaves `flagged_count` null: counting it reads everyone the "
+            "user is connected to, which takes seconds on a large account"
+        ),
+    ),
 ) -> GetUserOverviewResponse:
     result = await get_user_overview(
         pubkey=pubkey,
         observer=resolve_observer(jwt_data),
         verified_line=cutoffs.verified_line,
         reporter_cutoff=cutoffs.reporter,
+        with_flagged_count=include_flagged_count,
     )
     return GetUserOverviewResponse(data=result)
 

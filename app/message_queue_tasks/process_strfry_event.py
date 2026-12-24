@@ -2,6 +2,7 @@ from neo4j import AsyncSession as AsyncNeoSession
 
 from app.core.database import db_session
 from app.core.loggr import loggr
+from app.repos import graph_members
 from app.repos.event_tagging_repo import (
     upsert_event_tagging_on_db,
     upsert_tagging_header_on_db,
@@ -10,6 +11,7 @@ from app.repos.tagging_repo import upsert_tag_element_on_db, upsert_user_tagging
 from app.repos.user_id_repo import ids_for
 from app.services.compromised_authors import compromised_authors
 from app.services.designation_service import DESIGNATION_KIND, parse_designated_pubkeys
+from app.services.house_answers import forget_subjects
 from app.services.report_graph_service import (
     diff_author_targets,
     extract_report_targets,
@@ -158,6 +160,10 @@ async def process_event_kind_1984(session: AsyncNeoSession, event: dict):
 
     ids = await _user_ids(publisher, reported_pubkeys)
     await _write_with_ids(session, "REPORTS", publisher, reported_pubkeys, ids)
+    graph_members.report_edges.add(
+        ids[publisher], [ids[pubkey] for pubkey in reported_pubkeys]
+    )
+    forget_subjects([publisher, *reported_pubkeys])
 
 
 # A list replaces its author's edges only if it is newer than the one they came from. The
@@ -200,6 +206,12 @@ async def _head(run, publisher: str, prop: str, lock: bool = False) -> tuple:
     return (record.get("id"), record.get("at")) if record else (None, None)
 
 
+def _forget_list(publisher: str) -> None:
+    """Drop what this process holds of the author's list."""
+    graph_members.forget_author(publisher)
+    forget_subjects([publisher])
+
+
 async def replace_list(
     session: AsyncNeoSession,
     kind: int,
@@ -215,7 +227,11 @@ async def replace_list(
     created_at = int(event["created_at"])
 
     # Checked before asking for ids, so a stale list commits none.
-    if not is_newer(event_id, created_at, *await _head(session.run, publisher, prop)):
+    recorded = await _head(session.run, publisher, prop)
+    if not is_newer(event_id, created_at, *recorded):
+        # Another process may have written this very event: what is held here is older.
+        if recorded[0] == event_id:
+            _forget_list(publisher)
         return False
     ids = await _user_ids(publisher, targets) if targets else {}
 
@@ -260,6 +276,7 @@ async def replace_list(
     except UserIdMismatch as exc:
         logger.error("event from %s not applied: %s", publisher, exc)
         raise
+    _forget_list(publisher)
     if not applied:
         logger.debug(
             "kind %s from %s not newer than the graph's; skipped", kind, publisher
@@ -327,21 +344,30 @@ async def process_event_kind_5(session: AsyncNeoSession, event: dict):
     diff = diff_author_targets(desired, current)
 
     if diff.to_remove:
-        await _write(
+        cut = await _write(
             session,
             """
-            MATCH (pub:NostrUser {pubkey: $author})-[r:REPORTS]->(t:NostrUser)
+            MATCH (pub:NostrUser {pubkey: $author})
+            MATCH (t:NostrUser)
             WHERE t.pubkey IN $targets
+            OPTIONAL MATCH (pub)-[r:REPORTS]->(t)
             DELETE r
+            RETURN pub.user_id AS author_id,
+                collect(coalesce(t.user_id, t.pubkey)) AS subjects
             """,
             author=author,
             targets=sorted(diff.to_remove),
         )
+        if cut and cut["author_id"] is not None:
+            graph_members.report_edges.remove(cut["author_id"], cut["subjects"])
+        forget_subjects([author, *diff.to_remove])
 
     if diff.to_add:
         to_add = sorted(diff.to_add)
         ids = await _user_ids(author, to_add)
         await _write_with_ids(session, "REPORTS", author, to_add, ids)
+        graph_members.report_edges.add(ids[author], [ids[pk] for pk in to_add])
+        forget_subjects([author, *to_add])
 
     if diff:
         logger.info(

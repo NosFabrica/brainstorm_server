@@ -144,6 +144,31 @@ class BrainstormRequest(TimestampMixin, Base):
         Boolean, nullable=True, server_default="false"
     )
 
+    __table_args__ = (
+        Index(
+            "ix_brainstorm_request_pubkey_created_at", "pubkey", text("created_at DESC")
+        ),
+        Index("ix_brainstorm_request_created_at", text("created_at DESC")),
+        # For the Scheduler's cycle: `in_pipeline_condition` and
+        # `failed_run_condition` (brainstorm_request_repo) in SQL.
+        Index(
+            "ix_brainstorm_request_in_pipeline",
+            "updated_at",
+            postgresql_where=text(
+                "status IN ('waiting', 'ongoing') OR (status = 'success'"
+                " AND status_ta_publication IN ('waiting', 'ongoing'))"
+            ),
+        ),
+        Index(
+            "ix_brainstorm_request_failed",
+            "updated_at",
+            postgresql_where=text(
+                "status = 'failure' OR (status = 'success'"
+                " AND status_ta_publication = 'failure')"
+            ),
+        ),
+    )
+
 
 class BrainstormNostrRelayTransfer(TimestampMixin, Base):
     __tablename__ = "brainstorm_nostr_relay_transfer"

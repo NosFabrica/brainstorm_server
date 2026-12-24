@@ -77,7 +77,7 @@ _Avoid_: cancel (over-promises that in-progress work stops), abort, kill
 
 **Scheduler**:
 The leader-locked loop that admits overdue Observers as scheduled Brainstorm requests, up to an in-flight
-target (backpressure). Yields to interactive (manual/admin) runs. Periodic runs bypass its admission gate.
+target (backpressure). Yields to interactive (manual/admin) runs that are still moving. Periodic runs bypass its admission gate.
 
 **Influence**:
 The continuous trust score in [0,1] the GrapeRank calculation assigns each user from a given Observer's

@@ -161,8 +161,10 @@ class Settings(BaseSettings):
     # Per-attempt HTTP timeout for Flash reads.
     flash_http_timeout_seconds: float = Field(default=5.0)
     # How long a plan read stays fresh. The pricing page is public, so this is
-    # what keeps anonymous traffic off Flash's quota; a price change takes this
-    # long to appear. The last-known-good copy behind it never expires.
+    # what keeps anonymous traffic off Flash's quota; a price change appears to
+    # the second visitor after this long (the first gets the old copy, at most
+    # ten minutes older, while it is read again). The last-known-good copy behind
+    # it never expires.
     flash_plans_cache_ttl_seconds: int = Field(default=300)
     # Replay window for webhook signatures, per Flash's own reference handler.
     flash_webhook_tolerance_seconds: int = Field(default=300)
@@ -203,6 +205,14 @@ class Settings(BaseSettings):
     # Publish mode. False (default) = only changed scores; True = re-assert
     # every above-cutoff kind-30382 each run. Re-assertion only, not deletes.
     relay_full_sync: bool = Field(default=False)
+    # A run with at least this many TAs signs and publishes them in a child process,
+    # so signing doesn't slow the API; smaller ones cost less than starting it.
+    # 0 = never, always in the server's own process.
+    ta_publish_process_threshold: int = Field(default=2000)
+    # How many child processes a large run is split over: one per 10,000 TAs, up to
+    # this many, and never more than the CPUs less one, which is the server's own.
+    # ~50 MB each. A container's CPU limit isn't seen: set 1 where it is below 2.
+    ta_publish_max_processes: int = Field(default=2)
     # Scorecard write mode (named when scores were Neo4j properties). True (default) =
     # every scorecard each run; False = only the ones that changed.
     neo4j_full_write: bool = Field(default=True)

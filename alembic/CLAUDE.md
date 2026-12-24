@@ -8,6 +8,7 @@ Database migrations for PostgreSQL. Standard Alembic layout.
   - Loads `settings` from `app/core/config.py` to pick up `database_url`.
   - Imports `Base` from `app/db_models/__init__.py` for autogenerate to compare against.
   - Runs migrations through SQLAlchemy's **sync** engine (Alembic doesn't support async out of the box).
+  - Waits for the migration lock first (`app/core/migration_lock.py`; `alembic_scorecard/env.py` too): of two servers starting together, the second finds nothing left to do.
 - `script.py.mako` — boilerplate template.
 - `README` — alembic's stock README.
 - `versions/` — one file per migration. 17 files at the time of writing; see history below.
@@ -49,6 +50,7 @@ sidecar before the server starts. Locally, run them by hand.
   - Index name renames vs drop+create
   - Type changes that need a USING clause on Postgres
 - Set `server_default` on every NOT NULL column you add to an existing table. Otherwise the migration fails on rows that pre-existed.
+- An index on a table that is written while the server runs is built `CONCURRENTLY`, in `op.get_context().autocommit_block()`. A build that is cut off leaves an INVALID index that `IF NOT EXISTS` accepts: drop it and build again (`d9b3f1a6c8e4`). `start.sh` migrates before it serves, so the build is still startup time (two indexes on 2M `brainstorm_request` rows: 7 s), and it waits for every transaction already open on the database.
 - Custom data backfills go inline in the migration (`op.execute("UPDATE ... ")`) — keep them idempotent so re-running doesn't double-apply.
 - Filenames are `<hash>_<slug>.py`. Don't rename them after they've shipped — the hash is the migration's identity.
 - **Two branches that each add a migration on the same parent** leave two heads, and `start.sh`'s

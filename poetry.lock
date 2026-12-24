@@ -1868,6 +1868,70 @@ pandas = ["numpy (>=1.21.2,<3.0.0)", "pandas (>=1.1.0,<3.0.0)"]
 pyarrow = ["pyarrow (>=6.0.0,<23.0.0)"]
 
 [[package]]
+name = "neo4j-rust-ext"
+version = "6.1.0.0"
+description = "Rust Extensions for a Faster Neo4j Bolt Driver for Python"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-macosx_10_12_x86_64.whl", hash = "sha256:ec3bb4f36a1551aa90e7d61a679429d8acd43159126cc13bbf645b147b9547dc"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:b5696c1f83303629cd365bce53430e65b223fb60498fdf3fd8287e57113dc853"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:2c9e9d3c926496cc72c3d587d637274dafdfa715c1929e6419501bd72f72bab3"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:fda48cf342f22c5c0b7124225360d09ef87482cca9cdee26a5891b0a47d9cfc9"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e8ced44a8ce086d61cbc9e5f5bcd77a9ab02eb90e59c0cd155b2f3b528979f26"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:e94806756905ef4363e20bad6975e53f9f052f16b9fc7c66ae72b021802de14b"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-win32.whl", hash = "sha256:efe0ba3eaa849765a8d30c62195f0ec2c18480f88f7d4b061e46c9aa08d19743"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-win_amd64.whl", hash = "sha256:54cbae761666f677798a94812eac6b900c8840cbd1d95679a107d3ab2d10dff1"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp310-cp310-win_arm64.whl", hash = "sha256:9c0af0034ef524bcf547cfdae19ab1d92656b92082a9158a83c2c958d8bf39db"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-macosx_10_12_x86_64.whl", hash = "sha256:22f677120e822ba2c8a9926e21c72f7da074f57c73daa849c6d9cc26320b04fe"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:17cb36dcdaf2bc8d988c877779e3c4b139a2e84157d994e35d961b80fc45c506"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:13eb3a46eeae2503747997827e262dd678734192166fdf96478c1d066312f10e"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:54cda7864cebf4a0995cf5cf22242b436b0caf866a6a1f4d868e6da87eb9151a"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:715f562c10d2dcab3f4bb3c4d3734b0920523c5691cd9a4490ef5daf60ceed66"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:1b883da8352f6dd17cc777acf21dba414eb30ecf63ec0ba0dabd86b55782e79f"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-win32.whl", hash = "sha256:0accc3f8c04c0f79674a2a3e93d404b2e71b1f5f2adf7d4549235d3c0b584a7c"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-win_amd64.whl", hash = "sha256:7bff2f5da15ccb933011750f1bbf891aeabc64b78e7350a24734010f26d613d0"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp311-cp311-win_arm64.whl", hash = "sha256:265359640011c4766740935662cbc068bbdd359c4d6179b1e7f82e19b6999ce2"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:0002dae779cc631d6f818dfb9cc4301d7967d539829df65092c0a55abd3b9170"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:86614073b09a4d154fdd3e5056e52ad6174925a030e5efdbf25f630322309c3b"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:5b074bb5e9898c848cc07917e49afac63a004c1a672cf63b1913b780ae688d27"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:39ad9fdcc46ae7c74e123964749a6da51b712cf20687a8bf61116060f0ea0189"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:fa203d174617922ff35de24b0a19dda491cb3e5bf7d7d2abd3741e384f5faf9c"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:4353bf1ed00411a9db0999705d08755334c90b31c846ce4e125dedeb60a6a2f3"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-win32.whl", hash = "sha256:0728ba284d0824971d6f781b23d8a056c7923e617e8256b99236a6f35f1e52b3"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-win_amd64.whl", hash = "sha256:99e6a0136192b4cbf78eac09f8937bc78d90220dda5c3faee8b661fbe7edf4cc"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp312-cp312-win_arm64.whl", hash = "sha256:e7a2726198f6324e4ef23f2be0b1172abc7b8e59392ae362615b997003902730"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-macosx_10_12_x86_64.whl", hash = "sha256:d99296f86174db542fc29525471d3eb8d0ff683e99388f8bbac08c5fba45a0fe"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:60c5856cd9bb1cd38f8a3b7c397e7e39812f9d7af09b311b4240d57ee1cc72c4"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:a3b76dff835a2534f567e41b2cd87d4883fe07fba1fba31b38e912c2d29a86db"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:691ee9ab5023936ed9ec3e06a36051399a190cdbb8cf7acafea0fe667b3a5974"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7d2907ef7d61e894bcace09406fe545bbbeee8a40bc955561afad45b4c0e5e28"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:f9924794b854b94dcbac0aed87f516f95f95f1da6e2d696c1ef89b4081ea143e"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-win32.whl", hash = "sha256:e80a63e3c760ef506979ce97a9301d88473bb2b426e4f84750478698dc182ab2"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-win_amd64.whl", hash = "sha256:8385986961dab44ccf55374e32bad714b21f6cacd172d5b53815bb983dee4f6c"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp313-cp313-win_arm64.whl", hash = "sha256:eb2830ed78b3f6b284a751e104470034645455aa9feb7526522c002be48abaf5"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:881ddb2b92d7c57bff0137cb71f50c6ee336f14ae3075b62d78c6ed5f5ac40d7"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:283807c537b2e51b06c49620f0550f855ad733e8e62a6d125e900571e67d8995"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:6245e3fb10e9da2ed333669a8ad18a5878a1638b59fa575a98e2a156ae7085c8"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:1647b50cfffcef8b1ab9a35627a7fc9c69af014722d7e7fe9458ff42042af5b5"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d93efaebe5b1ef0ef3b56a542ca154c77e7a3dde076641ce7d587b3197f87c19"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:67c7d73b9172ac5b144b6f5b584ff87a418e5bc2399ffc62bcbe00ab378442a8"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-win32.whl", hash = "sha256:01936426927b785fa6b7dabbdf097da189045bda6b3085f465ed407d8642a396"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-win_amd64.whl", hash = "sha256:c5c0c3f6525eb4dd3cf48c662a2d7d7c9f34619f9bcdae4d4b57addef430be6c"},
+    {file = "neo4j_rust_ext-6.1.0.0-cp314-cp314-win_arm64.whl", hash = "sha256:e9344dbfef2a4d0b4590ac23d29c6470270dada9438c27ab462a9675bdfb6b9e"},
+    {file = "neo4j_rust_ext-6.1.0.0.tar.gz", hash = "sha256:ebee1d20077f73f482766a1b7ba0ebcb93e693263eeea9c25492f2d19f21d2ff"},
+]
+
+[package.dependencies]
+neo4j = "6.1.0"
+
+[package.extras]
+numpy = ["neo4j[numpy]"]
+pandas = ["neo4j[pandas]"]
+pyarrow = ["neo4j[pyarrow]"]
+
+[[package]]
 name = "nostr-sdk"
 version = "0.41.0"
 description = "Nostr protocol implementation, Relay, RelayPool, high-level client library, NWC client and more."
@@ -3957,4 +4021,4 @@ email = ["email-validator"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.12"
-content-hash = "b9f2da1a174aa060de50dd11ec77c790fe7fa4de008c9b91e17f38f1d9a16130"
+content-hash = "48459d21df1cc4f5e71a03fa2f141982457a75c7ebe1a61738fac0d0805dc25e"

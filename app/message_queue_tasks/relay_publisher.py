@@ -31,10 +31,17 @@ class PublishConfig:
     ack_timeout_s: float = 30.0  # no OK for this long with events in flight → reconnect
     max_event_attempts: int = 5  # false OKs before an event counts as failed
     max_connect_attempts: int = 5  # consecutive connections without progress
+    connect_patience_s: float = 0.0  # and not before this long without any
     retry_base_delay_s: float = 0.5
+    max_reconnect_delay_s: float = 10.0
     open_timeout_s: float = 10.0
     close_timeout_s: float = 2.0
     yield_every: int = 50
+
+
+# For a run: it outlasts a restart of the relay, since a run that fails waits an hour
+# or more for its next try and is calculated again. Within `RESULT_DRAIN_SECONDS`.
+RUN_CONNECT_PATIENCE_S = 120.0
 
 
 @dataclass
@@ -59,6 +66,29 @@ class PublishStats:
         if self.t_first_send is None or self.t_last_ack is None:
             return 0.0
         return round(self.t_last_ack - self.t_first_send, 3)
+
+
+def combined(parts: list[PublishStats]) -> PublishStats:
+    """One publish's stats, sent in parts. The clock is the system's monotonic
+    one, so times of different processes compare."""
+    total = PublishStats()
+    for part in parts:
+        total.n_events += part.n_events
+        total.n_acked += part.n_acked
+        total.n_failed += part.n_failed
+        total.n_retried += part.n_retried
+        total.n_reconnects += part.n_reconnects
+        total.aborted = total.aborted or part.aborted
+        total.rejected.update(part.rejected)
+        total.failure_samples += part.failure_samples
+    del total.failure_samples[5:]
+    total.t_first_send = min(
+        (p.t_first_send for p in parts if p.t_first_send is not None), default=None
+    )
+    total.t_last_ack = max(
+        (p.t_last_ack for p in parts if p.t_last_ack is not None), default=None
+    )
+    return total
 
 
 @dataclass(slots=True)
@@ -144,6 +174,7 @@ class _Publisher:
 
     async def _worker(self) -> None:
         failures = 0
+        last_progress = time.monotonic()
         while not self.done.is_set():
             pending: dict[str, _Item] = {}
             progress = [False]
@@ -168,7 +199,13 @@ class _Publisher:
             if self.done.is_set():
                 return
             failures = 0 if progress[0] else failures + 1
-            if failures >= self.config.max_connect_attempts:
+            now = time.monotonic()
+            if progress[0]:
+                last_progress = now
+            if (
+                failures >= self.config.max_connect_attempts
+                and now - last_progress >= self.config.connect_patience_s
+            ):
                 self.dead_workers += 1
                 logger.error(
                     f"relay publish: giving up on a connection to {self.url} after "
@@ -180,7 +217,10 @@ class _Publisher:
                 return
             self.stats.n_reconnects += 1
             await asyncio.sleep(
-                self.config.retry_base_delay_s * 2 ** max(failures - 1, 0)
+                min(
+                    self.config.retry_base_delay_s * 2 ** max(failures - 1, 0),
+                    self.config.max_reconnect_delay_s,
+                )
             )
 
     async def _run_connection(
