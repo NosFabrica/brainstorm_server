@@ -81,28 +81,31 @@ async def resolve_verified_cutoffs(
 ) -> VerifiedCutoffs:
     """The observer's saved preset, as three per-relationship cutoffs."""
     try:
-        stored = (
+        saved = (
             await get_graperank_preset_by_pubkey_on_db(db, observer)
             if observer
             else None
         )
-        _, params = await resolve_preset_params(db, normalize_preset(stored), observer)
-        return build_cutoffs_from_params(params)
     except (RuntimeError, SQLAlchemyError):
-        # Unseeded preset table or a DB blip — serve DEFAULT rather than 500 a
-        # public read. Anything else is a bug and propagates.
-        logger.exception(
-            "Could not resolve verified cutoffs for observer %s; using fallback",
-            observer,
-        )
-        return FALLBACK_VERIFIED_CUTOFFS
+        return _fallback(observer)
+    return await cutoffs_for_saved_preset(db, observer, saved)
+
+
+def _fallback(observer: str | None) -> VerifiedCutoffs:
+    """Unseeded preset table or a DB blip — serve DEFAULT rather than 500 a
+    public read. Anything else is a bug and propagates."""
+    logger.exception(
+        "Could not resolve verified cutoffs for observer %s; using fallback",
+        observer,
+    )
+    return FALLBACK_VERIFIED_CUTOFFS
 
 
 async def cutoffs_for_saved_preset(
-    db: AsyncDBSession, observer: str, saved: str | None
+    db: AsyncDBSession, observer: str | None, saved: str | None
 ) -> VerifiedCutoffs:
     """`resolve_verified_cutoffs` for a caller that has already read the
-    observer's saved preset (the MCP, with its grant): a built-in preset's
+    observer's saved preset (the MCP, with its grant). A built-in preset's
     row comes from the in-process cache, so only CUSTOM reads the database."""
     try:
         preset = normalize_preset(saved)
@@ -112,8 +115,4 @@ async def cutoffs_for_saved_preset(
             params = await cached_builtin_preset_params(db, preset)
         return build_cutoffs_from_params(params)
     except (RuntimeError, SQLAlchemyError):
-        logger.exception(
-            "Could not resolve verified cutoffs for observer %s; using fallback",
-            observer,
-        )
-        return FALLBACK_VERIFIED_CUTOFFS
+        return _fallback(observer)

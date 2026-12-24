@@ -27,8 +27,8 @@ from app.services.score_tuning import algorithms_offered, effective_algorithm, m
 
 logger = loggr.get_logger(__name__)
 
-# The three built-in presets' rows, kept in-process for the MCP's per-call
-# cutoffs (`cached_builtin_preset_params`). An admin's change drops them here
+# The three built-in presets' rows, kept in-process for the cutoffs every score
+# read needs (`cached_builtin_preset_params`). An admin's change drops them here
 # at once; another replica sees it within this many seconds.
 BUILTIN_PRESET_CACHE_SECONDS = 60.0
 _builtin_cache: dict[GrapeRankPresetTemplate, tuple[float, GrapeRankPresetParams]] = {}
