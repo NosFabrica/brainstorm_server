@@ -587,9 +587,11 @@ async def get_user_graph_data(
         ]
         return known + unknown
 
+    # In a thread: a popular account's rows are seconds of work, and the loop
+    # answers everyone else.
+    lists = await asyncio.to_thread(lambda: [rows(members) for members in sections])
     return UserGraphData(
-        influence=own.get(pubkey, NO_SCORE).influence,
-        **{name: rows(members) for name, members in zip(names, sections)},
+        influence=own.get(pubkey, NO_SCORE).influence, **dict(zip(names, lists))
     )
 
 

@@ -4,6 +4,7 @@ Callers pass pubkeys; the statements translate them through `nostr_user`. A writ
 takes the caller's session, so a run's writes commit together; a read opens its own.
 """
 
+import asyncio
 from collections.abc import Iterable, Sequence
 from itertools import islice
 from typing import NamedTuple
@@ -274,7 +275,10 @@ async def scores_by_id(
                 """).bindparams(bindparam("ids", type_=ARRAY(INTEGER))),
             {"observer": observer, "ids": wanted},
         )
-        found = {row[0]: (row[1], Score(row[2], row[3], row[4])) for row in rows}
+        # In a thread: a popular account's every follower is a lot of rows to build.
+        found = await asyncio.to_thread(
+            lambda: {row[0]: (row[1], Score(row[2], row[3], row[4])) for row in rows}
+        )
     missing = [uid for uid in wanted if uid not in found]
     if missing:
         raise MissingUserIds(
