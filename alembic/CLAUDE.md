@@ -8,6 +8,7 @@ Database migrations for PostgreSQL. Standard Alembic layout.
   - Loads `settings` from `app/core/config.py` to pick up `database_url`.
   - Imports `Base` from `app/db_models/__init__.py` for autogenerate to compare against.
   - Runs migrations through SQLAlchemy's **sync** engine (Alembic doesn't support async out of the box).
+  - Waits for the migration lock first (`app/core/migration_lock.py`; `alembic_scorecard/env.py` too): of two servers starting together, the second finds nothing left to do.
 - `script.py.mako` — boilerplate template.
 - `README` — alembic's stock README.
 - `versions/` — one file per migration. 17 files at the time of writing; see history below.

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from alembic import context
 from app.core.config import settings
+from app.core.migration_lock import wait_for_migration_lock
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -71,6 +72,7 @@ async def run_migrations_online() -> None:
     )
 
     async with connectable.connect() as connection:
+        await wait_for_migration_lock(connection)
         await connection.run_sync(do_run_migrations)
 
     await connectable.dispose()
