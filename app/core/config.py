@@ -163,7 +163,8 @@ class Settings(BaseSettings):
     # How long a plan read stays fresh. The pricing page is public, so this is
     # what keeps anonymous traffic off Flash's quota; a price change appears to
     # the second visitor after this long (the first gets the old copy, at most
-    # an hour older, while it is read again). The last-known-good copy behind it never expires.
+    # ten minutes older, while it is read again). The last-known-good copy behind
+    # it never expires.
     flash_plans_cache_ttl_seconds: int = Field(default=300)
     # Replay window for webhook signatures, per Flash's own reference handler.
     flash_webhook_tolerance_seconds: int = Field(default=300)

@@ -46,7 +46,7 @@ _reads: dict[str, asyncio.Lock] = {}
 
 # How long after the short-lived copy expires the last one may still be served
 # while Flash is asked again.
-STALE_SECONDS = 3600
+STALE_SECONDS = 600
 # asyncio keeps only a weak reference to a task. One background read per service.
 _refreshes: dict[str, asyncio.Task] = {}
 

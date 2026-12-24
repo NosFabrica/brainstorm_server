@@ -252,7 +252,8 @@ def test_a_copy_too_old_to_serve_unasked_waits_for_flash(redis, monkeypatch):
         _flash(monkeypatch)
         await cache.read_service_plans(SERVICE)
         expiries = {key: ex for key, _, ex in redis.sets}
-        assert expiries[cache.recent_key(SERVICE)] == 300 + cache.STALE_SECONDS
+        # Fifteen minutes in all after Flash was last read.
+        assert expiries[cache.recent_key(SERVICE)] == 300 + 600
         for key in (cache.fresh_key(SERVICE), cache.recent_key(SERVICE)):
             del redis.store[key]
         _flash(monkeypatch, plans=[RENAMED])
