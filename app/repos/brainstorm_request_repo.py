@@ -28,6 +28,7 @@ from app.db_models import (
 from app.repos.login_client_repo import build_last_login_client_subquery
 from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.error_codes import ErrorCode
+from app.services.scheduler import PublishOutcome
 from app.utils.datetimes import as_naive_utc, utc_now
 
 logger = loggr.get_logger(__name__)
@@ -376,6 +377,38 @@ async def count_scheduled_publishing_inflight_on_db(
     )
     result = await execute_db_statement(db, statement, __name__)
     return int(result.scalar_one())
+
+
+async def select_publish_outcomes_since_on_db(
+    db: AsyncDBSession, since: datetime
+) -> list[PublishOutcome]:
+    """The finished TA publish of every run created since `since`, newest first.
+    A run whose calculation failed never reached the relay and is left out."""
+    statement = (
+        select(BrainstormRequest.status_ta_publication, BrainstormRequest.updated_at)
+        .where(
+            BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
+            BrainstormRequest.status_ta_publication.in_(
+                (
+                    BrainstormRequestStatus.SUCCESS.value,
+                    BrainstormRequestStatus.FAILURE.value,
+                )
+            ),
+            BrainstormRequest.created_at > since,
+        )
+        .order_by(
+            desc(BrainstormRequest.updated_at), desc(BrainstormRequest.private_id)
+        )
+    )
+    result = await execute_db_statement(db, statement, __name__)
+    return [
+        PublishOutcome(
+            published=row.status_ta_publication
+            == BrainstormRequestStatus.SUCCESS.value,
+            at=as_naive_utc(row.updated_at),
+        )
+        for row in result.all()
+    ]
 
 
 def counts_toward_limits_condition():

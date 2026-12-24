@@ -132,6 +132,8 @@ class SchedulerStats(BaseModel):
     median_publish_seconds: float | None
     lane_depths: dict[str, int]
     tier_slip_seconds: dict[str, float]
+    # True while failed publishes hold scheduled admission to one probe run.
+    publishing_paused: bool = False
 
 
 class AdminStats(BaseModel):
