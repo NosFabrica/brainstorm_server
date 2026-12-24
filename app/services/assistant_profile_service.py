@@ -70,15 +70,16 @@ async def _fetch_owner_name(user_pubkey: str) -> str:
     return metadata.get("name") or metadata.get("display_name") or ""
 
 
-async def _owner_name_or_prefix(user_pubkey: str) -> str:
-    """A relay hiccup on the owner-name lookup must not abort the whole kind-0 —
-    the pubkey-prefix fallback is good enough, and a later manual publish
-    (POST /user/assistantProfile) can improve the name."""
+class OwnerNameUnknown(Exception):
+    """The search relay has no name for the owner (yet)."""
+
+
+async def _owner_name_or_none(user_pubkey: str) -> str | None:
     try:
-        return await _fetch_owner_name(user_pubkey) or user_pubkey[:6]
+        return await _fetch_owner_name(user_pubkey) or None
     except Exception as e:
         logger.warning(f"owner kind-0 lookup failed for {user_pubkey}: {e}")
-        return user_pubkey[:6]
+        return None
 
 
 async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
@@ -104,8 +105,12 @@ async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
 
 
 async def publish_assistant_kind0_for_user(
-    db: AsyncDBSession, user_pubkey: str
+    db: AsyncDBSession, user_pubkey: str, *, needs_owner_name: bool = False
 ) -> tuple[str, str]:
+    """Without the owner's name the Assistant is named by their pubkey's prefix: a
+    relay hiccup on the lookup must not abort the whole kind-0, and a later manual
+    publish (POST /user/assistantProfile) can improve the name. With
+    `needs_owner_name` it raises `OwnerNameUnknown` instead, publishing nothing."""
     nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, user_pubkey)
     # The relays can take many seconds.
     await release_connection(db)
@@ -126,11 +131,15 @@ async def publish_assistant_kind0_for_user(
         raise Exception("Failed to add any kind 0 publish relay")
 
     owner_name, _ = await asyncio.gather(
-        _owner_name_or_prefix(user_pubkey), client.connect()
+        _owner_name_or_none(user_pubkey), client.connect()
     )
 
     try:
-        content = json.dumps(_kind0_metadata(owner_name, assistant_pubkey))
+        if owner_name is None and needs_owner_name:
+            raise OwnerNameUnknown(user_pubkey)
+        content = json.dumps(
+            _kind0_metadata(owner_name or user_pubkey[:6], assistant_pubkey)
+        )
         builder = EventBuilder(kind=Kind(0), content=content).tags([client_tag()])
         event = await client.sign_event_builder(builder)
         output, _ = await asyncio.gather(

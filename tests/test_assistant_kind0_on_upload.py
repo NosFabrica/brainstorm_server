@@ -58,7 +58,7 @@ def test_first_run_publishes_the_profile_and_sets_the_flag(fakes):
 
     asyncio.run(upload.ensure_assistant_kind0_published(OBSERVER, None, {}))
 
-    publish.assert_awaited_once_with(db, user_pubkey=OBSERVER)
+    publish.assert_awaited_once_with(db, user_pubkey=OBSERVER, needs_owner_name=False)
     set_flag.assert_awaited_once_with(db, pubkey=OBSERVER)
     db.commit.assert_awaited_once()
 
@@ -158,3 +158,31 @@ def test_a_bulk_trigger_starts_a_few_and_leaves_the_rest_to_their_publish(fakes)
 
     asyncio.run(run())
     assert publish.await_args.kwargs["user_pubkey"] == observers[-1]
+
+
+@pytest.mark.parametrize("still_running", [True, False])
+def test_an_early_publish_without_the_owners_name_is_left_to_the_first_tas(
+    fakes, still_running
+):
+    """The profile is sent once, so the pubkey's prefix must not take the name's
+    place while there is time to learn it."""
+    publish, set_flag, _ = fakes
+
+    async def no_name_yet(db, *, user_pubkey, needs_owner_name):
+        await asyncio.sleep(0)
+        if needs_owner_name:
+            raise upload.OwnerNameUnknown(user_pubkey)
+
+    publish.side_effect = no_name_yet
+
+    async def run():
+        upload.start_assistant_kind0(OBSERVER)
+        if not still_running:
+            await upload._kind0_tasks[OBSERVER]
+            set_flag.assert_not_awaited()
+        await upload.ensure_assistant_kind0_published(OBSERVER, None, {})
+
+    asyncio.run(run())
+    asked = [c.kwargs["needs_owner_name"] for c in publish.await_args_list]
+    assert asked == [True, False]
+    set_flag.assert_awaited_once()

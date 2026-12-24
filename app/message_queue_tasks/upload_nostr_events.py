@@ -52,7 +52,10 @@ from app.repos.brainstorm_request_repo import (
     update_brainstorm_request_ta_status_by_id_on_db,
 )
 from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
-from app.services.assistant_profile_service import publish_assistant_kind0_for_user
+from app.services.assistant_profile_service import (
+    OwnerNameUnknown,
+    publish_assistant_kind0_for_user,
+)
 from app.services.publish_drift import resolve_full_sync
 
 logger = loggr.get_logger(__name__)
@@ -469,34 +472,48 @@ _kind0_tasks: dict[str, asyncio.Task[None]] = {}
 MAX_EARLY_KIND0 = 4
 
 
-async def _publish_kind0_once(observer: str) -> None:
-    """Best-effort: on failure the flag stays unset, so the next try is due."""
+async def _publish_kind0_once(observer: str, early: bool) -> None:
+    """Best-effort: on failure the flag stays unset, so the next try is due.
+
+    `early` goes out only under the owner's name. The profile is published once, and
+    someone new may not have theirs on the search relay yet: the name falls back to
+    their pubkey only when the first TAs can't wait any longer."""
     try:
         async with db_session() as db:
             nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, observer)
             if nsec_row.assistant_kind0_published_at is not None:
                 return
-            await publish_assistant_kind0_for_user(db, user_pubkey=observer)
+            await publish_assistant_kind0_for_user(
+                db, user_pubkey=observer, needs_owner_name=early
+            )
             await update_assistant_kind0_published_at_on_db(db, pubkey=observer)
             await db.commit()
+    except OwnerNameUnknown:
+        logger.info(f"assistant kind-0 for {observer} waits for the owner's name")
     except Exception as e:
         logger.warning(f"assistant kind-0 publish failed for observer {observer}: {e}")
 
 
-def _kind0_task(observer: str) -> asyncio.Task[None]:
+def _forget_kind0_task(observer: str, done: asyncio.Task[None]) -> None:
+    if _kind0_tasks.get(observer) is done:
+        del _kind0_tasks[observer]
+
+
+def _kind0_task(observer: str, early: bool) -> asyncio.Task[None]:
     task = _kind0_tasks.get(observer)
-    if task is None:
-        task = asyncio.create_task(_publish_kind0_once(observer))
+    if task is None or task.done():
+        task = asyncio.create_task(_publish_kind0_once(observer, early))
         _kind0_tasks[observer] = task
-        task.add_done_callback(lambda _: _kind0_tasks.pop(observer, None))
+        task.add_done_callback(lambda done: _forget_kind0_task(observer, done))
     return task
 
 
 def start_assistant_kind0(observer: str) -> None:
     """Called when a run is queued: an Assistant without a profile gets it while
-    the scores are calculated, so its first publish needn't wait for it."""
+    the scores are calculated, so its first publish needn't wait for it. Unless the
+    owner's name isn't known yet: then it is published before the first TAs."""
     if len(_kind0_tasks) < MAX_EARLY_KIND0:
-        _kind0_task(observer)
+        _kind0_task(observer, early=True)
 
 
 async def ensure_assistant_kind0_published(
@@ -514,7 +531,10 @@ async def ensure_assistant_kind0_published(
     if assistant_kind0_published_at is not None:
         return
     with _timed(timings, "kind0_profile"):
-        await _kind0_task(observer)
+        if (running := _kind0_tasks.get(observer)) is not None:
+            await running
+        # Sent now if that one didn't: the flag, read again, says whether it did.
+        await _kind0_task(observer, early=False)
 
 
 async def process_nostr_upload_message(message: dict) -> bool:

@@ -259,3 +259,28 @@ def test_the_database_connection_is_given_back_before_the_relays(
     monkeypatch.setattr(service, "Client", _Watching)
     asyncio.run(service.publish_assistant_kind0_for_user(db, caller.pubkey))
     assert sent_events
+
+
+@pytest.mark.parametrize("lookup", [{}, RuntimeError("relay down")])
+def test_a_caller_that_needs_the_owners_name_publishes_nothing_without_it(
+    client, sent_events, monkeypatch, caller, lookup
+):
+    from app.services import assistant_profile_service as service
+
+    async def fetch(pubkeys):
+        if isinstance(lookup, Exception):
+            raise lookup
+        return lookup
+
+    monkeypatch.setattr(service, "fetch_profiles", fetch)
+    with pytest.raises(service.OwnerNameUnknown):
+        asyncio.run(
+            service.publish_assistant_kind0_for_user(
+                AsyncMock(), caller.pubkey, needs_owner_name=True
+            )
+        )
+    assert sent_events == []
+
+    asyncio.run(service.publish_assistant_kind0_for_user(AsyncMock(), caller.pubkey))
+    kind0 = json.loads(_of_kind(sent_events, 0)[0].content())
+    assert kind0["name"] == f"{caller.pubkey[:6]}'s Brainstorm Assistant"

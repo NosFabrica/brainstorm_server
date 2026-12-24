@@ -77,7 +77,7 @@ The longest module here. The main entry point is `process_nostr_upload_message(m
 
 1. Read the inbound `RunAssertions` (a plain dict, see `app/models/CLAUDE.md`). Bail if it carries no scorecards (the Observer's own card is always sent, so acting on none would delete every TA). Refuse a worker `publishCutoff` above our own: the cards in between are missing and would read as dropped.
 2. Resolve the observer's nsec via `get_or_create_brainstorm_observer_nsec_by_pubkey_on_db`.
-   An Assistant that never published its kind 0 has it started when the run is queued (`start_assistant_kind0`, a few at a time) and waited for here (`ensure_assistant_kind0_published`), before the first TA: scores are never authored by a profile-less key.
+   An Assistant that never published its kind 0 has it started when the run is queued (`start_assistant_kind0`, a few at a time, and only once the search relay has the owner's name) and waited for here (`ensure_assistant_kind0_published`), before the first TA: scores are never authored by a profile-less key.
 3. Plan the run: TA inputs (above-cutoff scorecards) + the relay delete set for dropped pubkeys.
 4. Sign and publish as one stream (`sign_publish_events` → `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
 5. Mark the brainstorm request as `SUCCESS` and persist the published-pubkey list — reached only when every event was OK'd. A full relay run resets the every-Nth backstop counter.
