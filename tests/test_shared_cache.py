@@ -1,6 +1,7 @@
 """One load per key for callers that ask together, and what is kept of it."""
 
 import asyncio
+from collections import OrderedDict
 
 import pytest
 
@@ -184,5 +185,40 @@ def test_a_held_value_that_no_longer_fits_is_replaced_not_kept_beside():
         assert await cache.get(("a",), source, fits=lambda run: run == 1) == 1
         assert await cache.get(("a",), source, fits=lambda run: run == 2) == 2
         assert await cache.get(("a",), source, fits=lambda run: run == 1) == 3
+
+    asyncio.run(body())
+
+
+def test_forgetting_a_group_looks_at_no_other():
+    """It runs for every list ingested: with every profile anyone opened held, it
+    once stopped the server for a tenth of a second each time."""
+
+    class _Entries(OrderedDict):
+        def __iter__(self):
+            raise AssertionError("forget walked every entry")
+
+    async def body():
+        cache, source = _cache(), _Source()
+        for key in (("a", 1), ("a", 2), ("b", 1)):
+            await cache.get(key, source)
+        cache._entries = _Entries(cache._entries.items())
+        cache.forget("a")
+        cache.forget("never held")
+        assert list(cache._entries.keys()) == [("b", 1)]
+        assert cache._groups == {"b": {("b", 1)}}
+
+    asyncio.run(body())
+
+
+def test_entries_nobody_asks_for_again_go_once_they_are_too_old(clock):
+    async def body():
+        cache, source = _cache(), _Source()
+        await cache.get(("a",), source)
+        clock.now += 30
+        await cache.get(("b",), source)
+        clock.now += 30
+        await cache.get(("c",), source)
+        assert list(cache._entries) == [("b",), ("c",)]
+        assert (cache._weight, set(cache._groups)) == (2, {"b", "c"})
 
     asyncio.run(body())

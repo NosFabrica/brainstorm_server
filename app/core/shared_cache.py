@@ -29,7 +29,8 @@ class SharedCache:
     An entry is served for `max_age` seconds from when its load began. With
     `refresh_after`, one older than that is still served, and a background load
     replaces it. At most `max_weight` is held, the least recently used going
-    first; a value heavier than that is shared but not kept.
+    first; a value heavier than that is shared but not kept. Entries too old to
+    be served go when another is kept.
 
     A load runs in a task of its own, in an empty context: a caller that gives
     up doesn't fail the others, and one caller's Neo4j timeout isn't theirs. So
@@ -49,6 +50,8 @@ class SharedCache:
         self._refresh_after = refresh_after
         self._weigh = weigh
         self._entries: OrderedDict[tuple[Hashable, ...], _Entry] = OrderedDict()
+        # The held keys by group, so that `forget` needn't look at the others.
+        self._groups: dict[Hashable, set[tuple[Hashable, ...]]] = {}
         self._weight = 0
         self._loads: dict[tuple[Hashable, ...], asyncio.Task] = {}
 
@@ -75,13 +78,14 @@ class SharedCache:
     def forget(self, group: Hashable) -> None:
         """Drop the group's entries, and don't keep what is being loaded for it:
         that read may have begun before the change."""
-        for key in [k for k in self._entries if k[0] == group]:
+        for key in list(self._groups.get(group, ())):
             self._drop(key)
         for key in [k for k in self._loads if k[0] == group]:
             del self._loads[key]
 
     def clear(self) -> None:
         self._entries.clear()
+        self._groups.clear()
         self._loads.clear()
         self._weight = 0
 
@@ -117,11 +121,23 @@ class SharedCache:
         if entry.weight > self._max_weight:
             return
         self._entries[key] = entry
+        self._groups.setdefault(key[0], set()).add(key)
         self._weight += entry.weight
-        while self._weight > self._max_weight:
+        # The front is the one unused for longest: every entry gets there once it
+        # is no longer served, so what nobody asks for again doesn't pile up.
+        while self._weight > self._max_weight or self._front_is_expired():
             self._drop(next(iter(self._entries)))
+
+    def _front_is_expired(self) -> bool:
+        front = next(iter(self._entries.values()), None)
+        return front is not None and time.monotonic() - front.loaded_at >= self._max_age
 
     def _drop(self, key: tuple[Hashable, ...]) -> None:
         entry = self._entries.pop(key, None)
-        if entry is not None:
-            self._weight -= entry.weight
+        if entry is None:
+            return
+        self._weight -= entry.weight
+        group = self._groups[key[0]]
+        group.discard(key)
+        if not group:
+            del self._groups[key[0]]
