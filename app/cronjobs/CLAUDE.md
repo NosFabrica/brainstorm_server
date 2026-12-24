@@ -22,6 +22,19 @@ admission. The Neo4j stage is not swept: it never blocks admission.
 - **Safe to run on N replicas** — the UPDATE filters on the in-pipeline condition and `updated_at`,
   so concurrent sweeps race-OK.
 
+### `scheduler.py`
+
+Admits overdue Observers as scheduled runs, most overdue first within a priority lane, up to
+`settings.scheduler_inflight_target` in the pipeline. Off unless `settings.scheduler_enabled`.
+
+- **When.** Every 60 s, and 5 s after a run ends in this process (`services/scheduler_wake.py`; the result
+  consumers call it), so a free slot isn't left empty until the next minute. Runs that end together cause one cycle.
+- **Yields to interactive runs.** Nothing is admitted while a Manual/Admin run is in the pipeline and has moved in the
+  last 30 minutes. One that hasn't is taken for lost; the stale sweep above fails it later.
+- **Follows are checked 200 candidates at a time** (`pubkeys_following_someone`): users who follow no one are never
+  scored, so they stay overdue and rank first in every cycle. Same rule as `has_grapevine`.
+- **Leader-locked** (`SCHEDULER_LOCK_KEY`, 120 s). Released when the server stops, so the next one needn't wait it out.
+
 ### `expire_support_diagnostics.py`
 
 Drops the diagnostics snapshot off support tickets past `RETENTION`

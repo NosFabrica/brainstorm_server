@@ -28,6 +28,7 @@ from app.repos.brainstorm_request_repo import (
 )
 from app.schemas.error_codes import ErrorCode
 from app.schemas.schemas import GrapeRankError
+from app.services.scheduler_wake import wake_scheduler
 from app.services.score_tuning import effective_algorithm
 
 logger = loggr.get_logger(__name__)
@@ -84,6 +85,19 @@ async def process_message(message: dict):
         if observer:
             await update_last_time_calculated_graperank_on_db(db, observer)
         await db.commit()
+
+
+def ends_a_run(step):
+    """[step] finished, failed or not, may be the last a run was waiting for: its
+    summary and its publish arrive in either order."""
+
+    async def handle(*args) -> None:
+        try:
+            await step(*args)
+        finally:
+            wake_scheduler()
+
+    return handle
 
 
 async def _consume_results(queue: str, handler, on_lost) -> None:
@@ -189,7 +203,11 @@ GUARDED = {
 
 
 async def consume_messages():
-    await _consume_results(SUMMARY_QUEUE_NAME, GUARDED["RESULT"], _fail_result_stage)
+    await _consume_results(
+        SUMMARY_QUEUE_NAME,
+        ends_a_run(GUARDED["RESULT"]),
+        ends_a_run(_fail_result_stage),
+    )
 
 
 async def wait_until_graph_db_is_populated():
@@ -263,8 +281,8 @@ async def consume_strfry_plugin_messages():
 async def consume_nostr_upload_messages():
     await _consume_results(
         ASSERTIONS_QUEUE_NAME,
-        GUARDED["TA"],
-        _fail_ta_stage,
+        ends_a_run(GUARDED["TA"]),
+        ends_a_run(_fail_ta_stage),
     )
 
 
