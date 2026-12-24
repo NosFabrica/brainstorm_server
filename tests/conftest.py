@@ -279,6 +279,17 @@ class _LimiterRedis:
 
 
 @pytest.fixture(autouse=True)
+def start_assistant_kind0(monkeypatch) -> MagicMock:
+    """Queueing a run would publish a new Assistant's profile to public relays in
+    the background, through nostr-sdk, which the local-only guard doesn't see."""
+    fake = MagicMock()
+    monkeypatch.setattr(
+        "app.services.brainstorm_request_service.start_assistant_kind0", fake
+    )
+    return fake
+
+
+@pytest.fixture(autouse=True)
 def limiter_redis(monkeypatch) -> _LimiterRedis:
     fake = _LimiterRedis()
     monkeypatch.setattr(

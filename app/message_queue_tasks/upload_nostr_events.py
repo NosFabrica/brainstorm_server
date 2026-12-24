@@ -29,6 +29,7 @@ from app.repos.brainstorm_nsec import (
     get_last_published_pubkeys_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
     reset_runs_since_full_on_db,
+    select_brainstorm_nsec_by_pubkey_on_db,
     update_assistant_kind0_published_at_on_db,
     update_last_published_pubkeys_by_pubkey_on_db,
     update_last_time_published_graperank_on_db,
@@ -379,6 +380,44 @@ async def get_deletion_events_for_dropped_pubkeys(
     return [await nostr_client.sign_event_builder(b) for b in builders]
 
 
+# Publishes in flight by Observer: a TA publish that starts meanwhile waits for
+# the one running instead of sending a second.
+_kind0_tasks: dict[str, asyncio.Task[None]] = {}
+# A bulk trigger must not open relay connections for every new Assistant at
+# once. The ones past this get their profile just before their first TAs.
+MAX_EARLY_KIND0 = 4
+
+
+async def _publish_kind0_once(observer: str) -> None:
+    """Best-effort: on failure the flag stays unset, so the next try is due."""
+    try:
+        async with db_session() as db:
+            nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, observer)
+            if nsec_row.assistant_kind0_published_at is not None:
+                return
+            await publish_assistant_kind0_for_user(db, user_pubkey=observer)
+            await update_assistant_kind0_published_at_on_db(db, pubkey=observer)
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"assistant kind-0 publish failed for observer {observer}: {e}")
+
+
+def _kind0_task(observer: str) -> asyncio.Task[None]:
+    task = _kind0_tasks.get(observer)
+    if task is None:
+        task = asyncio.create_task(_publish_kind0_once(observer))
+        _kind0_tasks[observer] = task
+        task.add_done_callback(lambda _: _kind0_tasks.pop(observer, None))
+    return task
+
+
+def start_assistant_kind0(observer: str) -> None:
+    """Called when a run is queued: an Assistant without a profile gets it while
+    the scores are calculated, so its first publish needn't wait for it."""
+    if len(_kind0_tasks) < MAX_EARLY_KIND0:
+        _kind0_task(observer)
+
+
 async def ensure_assistant_kind0_published(
     observer: str,
     assistant_kind0_published_at: datetime | None,
@@ -387,21 +426,14 @@ async def ensure_assistant_kind0_published(
     """An Assistant that has never published its kind-0 gets it now, BEFORE its
     first TA batch — scores must never be authored by a profile-less key. Only
     the in-app flow calls POST /user/assistantProfile; NIP-07 users reach this
-    consumer with no profile anywhere. Best-effort: on failure the flag stays
-    unset so the next run retries, and the TA publish itself is never blocked.
+    consumer with no profile unless `start_assistant_kind0` has published it.
+    Best-effort: on failure the next run retries, and the TA publish itself is
+    never blocked.
     """
     if assistant_kind0_published_at is not None:
         return
     with _timed(timings, "kind0_profile"):
-        try:
-            async with db_session() as db:
-                await publish_assistant_kind0_for_user(db, user_pubkey=observer)
-                await update_assistant_kind0_published_at_on_db(db, pubkey=observer)
-                await db.commit()
-        except Exception as e:
-            logger.warning(
-                f"assistant kind-0 publish failed for observer {observer}: {e}"
-            )
+        await _kind0_task(observer)
 
 
 async def process_nostr_upload_message(message: dict):
