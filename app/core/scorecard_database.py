@@ -14,6 +14,8 @@ SERVER_COMMAND_TIMEOUT_SECONDS = 180.0
 MIGRATION_SERVER_SETTINGS = {"lock_timeout": "10s", "statement_timeout": "0"}
 
 _engine: AsyncEngine | None = None
+# `_engine` seen through AUTOCOMMIT, beside the engine it was made from.
+_read_engine: tuple[AsyncEngine, AsyncEngine] | None = None
 _unbounded = False
 
 
@@ -53,10 +55,11 @@ def scorecard_engine() -> AsyncEngine:
 
 
 async def dispose_scorecard_engine() -> None:
-    global _engine
+    global _engine, _read_engine
     if _engine is not None:
         await _engine.dispose()
         _engine = None
+        _read_engine = None
 
 
 @asynccontextmanager
@@ -77,6 +80,11 @@ async def scorecard_read_session() -> AsyncGenerator[AsyncDBSession, None]:
     """A session for single-statement reads: no transaction, so none of the
     round trips that open and end one. It shares the engine's pool. Never write
     through it: each statement commits by itself."""
-    engine = scorecard_engine().execution_options(isolation_level="AUTOCOMMIT")
-    async with AsyncDBSession(engine, expire_on_commit=False) as session:
+    global _read_engine
+    engine = scorecard_engine()
+    if _read_engine is None or _read_engine[0] is not engine:
+        # Made once: it costs about 40 us, and a small read 600.
+        autocommit = engine.execution_options(isolation_level="AUTOCOMMIT")
+        _read_engine = (engine, autocommit)
+    async with AsyncDBSession(_read_engine[1], expire_on_commit=False) as session:
         yield session
