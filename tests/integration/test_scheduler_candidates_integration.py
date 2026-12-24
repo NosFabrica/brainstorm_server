@@ -47,11 +47,21 @@ def _run(pubkey: str | None, rng: random.Random, statuses: list[str]):
 def _expected(nsec, runs, policy) -> SchedulerCandidate | None:
     if any(request_in_pipeline(r.status, r.status_ta_publication) for r in runs):
         return None
-    successes = [r.updated_at for r in runs if r.status == "success"]
+    # A run whose publish failed is a failed run: its calculation succeeded, but
+    # the user's Scores are as old as before.
+    successes = [
+        r.updated_at
+        for r in runs
+        if r.status == "success" and r.status_ta_publication == "success"
+    ]
     failures = [
         r.updated_at
         for r in runs
-        if r.status == "failure" and (r.error or {}).get("code") != "NO_ELIGIBLE_USERS"
+        if (r.status == "success" and r.status_ta_publication == "failure")
+        or (
+            r.status == "failure"
+            and (r.error or {}).get("code") != "NO_ELIGIBLE_USERS"
+        )
     ]
     since = max(successes, default=None)
     return SchedulerCandidate(
@@ -108,7 +118,8 @@ def test_the_query_agrees_with_the_rule(seed, aware_columns):
                     runs = [_run(pubkey, rng, statuses) for _ in range(i % 6)]
                     if i % 5:
                         for run in runs:
-                            run.status_ta_publication = "success"
+                            if run.status_ta_publication == "waiting":
+                                run.status_ta_publication = "success"
                     db.add(nsec)
                     db.add_all(runs)
                     compromised = i % 11 == 10

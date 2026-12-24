@@ -1,7 +1,7 @@
 """Auto-scheduler loop. Disabled unless settings.scheduler_enabled.
 
 A cycle runs every minute, and soon after a run
-ends. Each cycle, under a Redis leader-lock so exactly one instance schedules, admits
+succeeds. Each cycle, under a Redis leader-lock so exactly one instance schedules, admits
 the most-overdue eligible users (highest tier first) up to the publish-stage
 in-flight target, skipping any with no follows or a run in flight.
 """
@@ -42,7 +42,7 @@ from app.utils.datetimes import utc_now
 logger = loggr.get_logger(__name__)
 
 SCHEDULER_INTERVAL_SECONDS = 60
-# After a run ends, before the cycle it causes: runs that end together, and the
+# After a run succeeds, before the cycle it causes: runs that end together, and the
 # two messages that end one, cause a single cycle.
 WAKE_DELAY_SECONDS = 5
 # A Manual/Admin run that hasn't moved for this long no longer holds admission.

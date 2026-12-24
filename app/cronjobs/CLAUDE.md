@@ -27,8 +27,12 @@ admission. The Neo4j stage is not swept: it never blocks admission.
 Admits overdue Observers as scheduled runs, most overdue first within a priority lane, up to
 `settings.scheduler_inflight_target` in the pipeline. Off unless `settings.scheduler_enabled`.
 
-- **When.** Every 60 s, and 5 s after a run ends in this process (`services/scheduler_wake.py`; the result
+- **When.** Every 60 s, and 5 s after a run succeeds in this process (`services/scheduler_wake.py`; the result
   consumers call it), so a free slot isn't left empty until the next minute. Runs that end together cause one cycle.
+  A run that fails causes none: with the relay or the worker down, each failure would start the next run.
+- **A failed run backs its user off** (`services/scheduler.py`: 1 h, doubling, up to 7 days), whether the
+  calculation or the TA publish failed (`status` stays `success` then). Otherwise that user, still the most
+  overdue, would be run every cycle and the others never.
 - **Yields to interactive runs.** Nothing is admitted while a Manual/Admin run is in the pipeline and has moved in the
   last 30 minutes. One that hasn't is taken for lost; the stale sweep above fails it later.
 - **Follows are checked 200 candidates at a time** (`pubkeys_following_someone`): users who follow no one are never

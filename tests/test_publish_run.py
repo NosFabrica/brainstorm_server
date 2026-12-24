@@ -127,9 +127,9 @@ def run(monkeypatch):
         AsyncMock(side_effect=lambda db: compromised),
     )
 
-    def _go(changed: list[str], force_full_relay: bool = False) -> None:
+    def _go(changed: list[str], force_full_relay: bool = False) -> bool:
         request_row.force_full_relay = force_full_relay
-        asyncio.run(upload.process_nostr_upload_message(_message(changed)))
+        return asyncio.run(upload.process_nostr_upload_message(_message(changed)))
 
     return SimpleNamespace(go=_go, relay=relay, repo=repo, compromised=compromised)
 
@@ -143,8 +143,9 @@ def _persisted(repo) -> list[str]:
 
 
 def test_clean_run_succeeds_and_prunes_the_baseline(run):
-    run.go(changed=["hi"])
+    published = run.go(changed=["hi"])
 
+    assert published is True
     assert _final_status(run.repo) == BrainstormRequestStatus.SUCCESS
     # One TA for "hi", one kind-5 for "gone".
     assert len(run.relay.sent) == 2
@@ -155,8 +156,9 @@ def test_clean_run_succeeds_and_prunes_the_baseline(run):
 def test_unacked_publish_fails_the_run_and_keeps_the_baseline(run):
     run.relay.fail = True
 
-    run.go(changed=["hi"])
+    published = run.go(changed=["hi"])
 
+    assert published is False
     assert _final_status(run.repo) == BrainstormRequestStatus.FAILURE
     run.repo.persist.assert_not_awaited()
 

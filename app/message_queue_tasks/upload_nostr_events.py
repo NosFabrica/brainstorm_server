@@ -436,7 +436,8 @@ async def ensure_assistant_kind0_published(
         await _kind0_task(observer)
 
 
-async def process_nostr_upload_message(message: dict):
+async def process_nostr_upload_message(message: dict) -> bool:
+    """Publish a run's TAs; whether every one of them landed."""
     # is_success = message["result"]["success"]
 
     # if not is_success:
@@ -460,7 +461,7 @@ async def process_nostr_upload_message(message: dict):
                     status=BrainstormRequestStatus.SUCCESS,
                 )
                 await db.commit()
-        return
+        return bool(assertions.get("success"))
     observer = assertions["observer"]
     timings: dict[str, float] = {}
     counts: dict[str, int | float] = {"n_scorecards": len(scorecards)}
@@ -614,6 +615,7 @@ async def process_nostr_upload_message(message: dict):
                 await db.commit()
 
         _log_publish_timing(run_id, observer, timings, counts, run_start)
+        return True
     except Exception as e:
         logger.error(f"Error on request {run_id} , {e}")
         _log_publish_timing(run_id, observer, timings, counts, run_start, error=str(e))
@@ -625,3 +627,4 @@ async def process_nostr_upload_message(message: dict):
             )
 
             await db.commit()
+        return False

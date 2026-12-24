@@ -328,21 +328,45 @@ def test_a_lock_another_instance_took_is_not_released():
     assert redis.store == {SCHEDULER_LOCK_KEY: "instance-B"}
 
 
-def test_every_way_a_run_ends_wakes_the_scheduler(monkeypatch):
+def test_only_a_run_that_succeeded_wakes_the_scheduler(monkeypatch):
+    """A failure waits for the minute's cycle: with a relay or a worker down,
+    each failed run would otherwise start the next one at once."""
     from app.message_queue_tasks import message_queue_consumer as consumer
 
     woken = []
     monkeypatch.setattr(consumer, "wake_scheduler", lambda: woken.append(1))
 
-    async def works(*_args):
-        pass
+    async def failed(_message):
+        return False
 
-    async def breaks(*_args):
+    async def breaks(_message):
         raise RuntimeError("boom")
 
-    asyncio.run(consumer.ends_a_run(works)({}))
+    async def works(_message):
+        return True
+
+    asyncio.run(consumer.wakes_scheduler(failed)({}))
     try:
-        asyncio.run(consumer.ends_a_run(breaks)({}, "reason"))
+        asyncio.run(consumer.wakes_scheduler(breaks)({}))
     except RuntimeError:
         pass
-    assert len(woken) == 2
+    assert woken == []
+    asyncio.run(consumer.wakes_scheduler(works)({}))
+    assert len(woken) == 1
+
+
+def test_a_dropped_result_does_not_wake_the_scheduler(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.message_queue_tasks import message_queue_consumer as consumer
+
+    woken = []
+    monkeypatch.setattr(consumer, "wake_scheduler", lambda: woken.append(1))
+    monkeypatch.setattr(consumer, "_superseded_by", AsyncMock(return_value="left"))
+    handler, fail = AsyncMock(return_value=True), AsyncMock()
+
+    step = consumer.wakes_scheduler(consumer.unless_superseded(handler, fail))
+    asyncio.run(step({"private_id": 7}))
+
+    fail.assert_awaited_once()
+    assert woken == []

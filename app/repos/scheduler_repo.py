@@ -34,9 +34,25 @@ async def load_scheduler_candidates_on_db(
 ) -> list[SchedulerCandidate]:
     # Every run once, grouped by user: asking per user re-reads that user's runs
     # four times over.
-    counted_failure = and_(
-        BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
-        counts_toward_limits_condition(),
+    # A run whose publish failed keeps `status` success: counted by that alone it
+    # would never back off, and its user, still the most overdue, would be run
+    # again before anyone else.
+    calculated = BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value
+    counted_failure = or_(
+        and_(
+            BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+            counts_toward_limits_condition(),
+        ),
+        and_(
+            calculated,
+            BrainstormRequest.status_ta_publication
+            == BrainstormRequestStatus.FAILURE.value,
+        ),
+    )
+    published = and_(
+        calculated,
+        BrainstormRequest.status_ta_publication
+        == BrainstormRequestStatus.SUCCESS.value,
     )
     runs = (
         select(
@@ -45,7 +61,7 @@ async def load_scheduler_candidates_on_db(
             .filter(counted_failure)
             .label("last_failed_at"),
             func.max(BrainstormRequest.updated_at)
-            .filter(BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value)
+            .filter(published)
             .label("last_success_at"),
             func.array_agg(BrainstormRequest.updated_at)
             .filter(counted_failure)
