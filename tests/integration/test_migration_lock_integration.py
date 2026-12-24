@@ -56,7 +56,7 @@ def test_both_servers_finish_and_every_index_is_valid():
                 url,
                 "SELECT count(*), bool_and(indisvalid) FROM pg_index"
                 " WHERE indrelid = 'brainstorm_request'::regclass",
-            ) == [(3, True)]
+            ) == [(5, True)]
         finally:
             await _execute(server, f"DROP DATABASE {name} WITH (FORCE)")
 
