@@ -178,13 +178,13 @@ async def _read(
     relay = settings.dictionary_relay
     ds = sorted({d for _, _, d in named})
     authors = sorted({author for _, author, _ in named if author != assistant})
+    # No authors, no read: an empty list asks the relay for nothing.
+    community_authors = [] if withdraw else authors
     try:
-        community = (
-            await fetch_newest_headers(relay, authors, ds)
-            if authors and not withdraw
-            else {}
+        community, held = await asyncio.gather(
+            fetch_newest_headers(relay, community_authors, ds),
+            fetch_newest_headers(relay, [assistant], ds),
         )
-        held = await fetch_newest_headers(relay, [assistant], ds)
     except RelayDidNotAnswer as e:
         logger.warning(f"dictionary read on {relay} failed for {assistant}: {e!r}")
         raise HTTPException(

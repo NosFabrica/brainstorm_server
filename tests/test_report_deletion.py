@@ -261,3 +261,16 @@ def test_dispatcher_routes_kind_5_to_the_handler(monkeypatch):
     asyncio.run(mod.process_strfry_event(session, ev))
 
     handler.assert_awaited_once_with(session, ev)
+
+
+def test_a_retraction_makes_the_next_read_load_the_reports_again(monkeypatch):
+    told: list = []
+    monkeypatch.setattr(
+        mod.graph_members.report_edges, "changed", lambda: told.append("changed")
+    )
+    monkeypatch.setattr(mod, "forget_subjects", lambda pks: told.append(sorted(pks)))
+    _patch_fetch(monkeypatch, [])
+
+    asyncio.run(process_event_kind_5(_mock_session(["a" * 64]), _deletion()))
+
+    assert told == ["changed", ["a" * 64, AUTHOR]]

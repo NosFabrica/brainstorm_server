@@ -14,12 +14,13 @@ from app.api import app as fastapi_app
 from app.core.config import settings
 from app.core.database import get_db
 from app.utils.rate_limiting import rate_limiting
+from tests.limiter_script import RunsLimiterScript
 
 _IP = "203.0.113.7"
 _OTHER_IP = "198.51.100.20"
 
 
-class _ClockRedis:
+class _ClockRedis(RunsLimiterScript):
     """The redis surface login + the limiter use, with TTLs on a fake clock."""
 
     def __init__(self) -> None:
@@ -82,7 +83,7 @@ class _ClockRedis:
 @pytest.fixture
 def redis(monkeypatch) -> _ClockRedis:
     fake = _ClockRedis()
-    monkeypatch.setattr(rate_limiting, "get_redis_client", lambda: fake)
+    monkeypatch.setattr(rate_limiting, "redis_client", fake)
     monkeypatch.setattr("app.services.auth_service.redis_client", fake)
     return fake
 

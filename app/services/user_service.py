@@ -58,6 +58,7 @@ from app.services.brainstorm_request_service import (
     brainstorm_request_db_obj_to_schema_converter,
 )
 from app.services.compromised_authors import compromised_authors
+from app.services.house_answers import answer_for
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.datetimes import utc_now
 from app.utils.neo4j_values import safe_float
@@ -104,6 +105,7 @@ async def _subject_overview(
     *,
     verified_line: float,
     reporter_cutoff: float,
+    with_flagged_count: bool,
 ) -> SubjectOverview:
     async with neo4j_driver.session() as session:
         overview = await get_subject_overview(
@@ -112,6 +114,7 @@ async def _subject_overview(
             observer,
             verified_line=verified_line,
             reporter_cutoff=reporter_cutoff,
+            with_flagged_count=with_flagged_count,
         )
     return overview._replace(influence=safe_float(overview.influence))
 
@@ -204,16 +207,25 @@ async def get_user_overview(
     verified_line: float,
     reporter_cutoff: float,
     observer: str | None = None,
+    with_flagged_count: bool = True,
 ) -> UserOverviewData:
-    """The preset cutoffs decide the flagged fields and the subject's `tier`."""
+    """The preset cutoffs decide the flagged fields and the subject's `tier`.
+    `flagged_count` reads the subject's whole neighbourhood: a caller that won't
+    show it leaves it out, and it comes back None."""
     observer = observer or pubkey
 
     subject, compromised = await asyncio.gather(
-        _subject_overview(
-            pubkey,
+        answer_for(
             observer,
-            verified_line=verified_line,
-            reporter_cutoff=reporter_cutoff,
+            pubkey,
+            ("overview", verified_line, reporter_cutoff, with_flagged_count),
+            lambda: _subject_overview(
+                pubkey,
+                observer,
+                verified_line=verified_line,
+                reporter_cutoff=reporter_cutoff,
+                with_flagged_count=with_flagged_count,
+            ),
         ),
         compromised_authors(),
     )
@@ -275,8 +287,8 @@ async def get_user_rank_and_counts(
     """`/overview` minus everything the observer's verified line decides.
 
     Just a rank and the six raw counts — currently ORE-02. No line means no
-    preset read and no line to get wrong, and it skips /overview's flagged
-    DISTINCT scan. Need verified / tier / flagged? Use `get_user_overview`.
+    preset read and no line to get wrong, and it reads no
+    reporters. Need verified / tier / flagged? Use `get_user_overview`.
     """
     observer = observer or pubkey
 
@@ -301,7 +313,14 @@ async def get_user_stats(
     observer: str | None = None,
 ) -> UserSectionsStats:
     observer = observer or pubkey
+    return await answer_for(
+        observer, pubkey, ("stats", cutoffs), lambda: _stats(pubkey, cutoffs, observer)
+    )
 
+
+async def _stats(
+    pubkey: str, cutoffs: VerifiedCutoffs, observer: str
+) -> UserSectionsStats:
     async with neo4j_driver.session() as session:
         stats_by_kind = await get_all_section_stats(
             session,
@@ -342,6 +361,43 @@ async def get_user_connections(
                 detail="invalid cursor",
             )
 
+    return await answer_for(
+        observer,
+        pubkey,
+        (
+            *("connections", cutoffs, kind, limit, cursor_inf, cursor_pk),
+            *(order, tier, verified_only, with_total),
+        ),
+        lambda: _connections(
+            pubkey,
+            cutoffs,
+            observer,
+            kind,
+            limit,
+            cursor_inf,
+            cursor_pk,
+            order=order,
+            tier=tier,
+            verified_only=verified_only,
+            with_total=with_total,
+        ),
+    )
+
+
+async def _connections(
+    pubkey: str,
+    cutoffs: VerifiedCutoffs,
+    observer: str,
+    kind: ConnectionKind,
+    limit: int,
+    cursor_inf: float | None,
+    cursor_pk: str | None,
+    *,
+    order: str,
+    tier: str | None,
+    verified_only: bool,
+    with_total: bool,
+) -> PaginatedUserConnections:
     if kind == "flagged":
         # Virtual kind: DISTINCT flagged users across any relationship type.
         # Ignores `tier` and `verified_only` — the flagged predicate is fixed,

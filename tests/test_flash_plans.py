@@ -47,6 +47,10 @@ class FakeRedis:
         self.store[key] = value
         self.sets.append((key, value, ex))
 
+    async def delete(self, *keys):
+        for key in keys:
+            self.store.pop(key, None)
+
 
 @pytest.fixture
 def redis(monkeypatch):
@@ -216,3 +220,71 @@ def test_the_last_good_copy_is_kept_without_an_expiry(redis, monkeypatch):
     assert written[cache.fresh_key(SERVICE)] is not None
     assert written[cache.last_good_key(SERVICE)] is None
     assert json.loads(redis.store[cache.last_good_key(SERVICE)])[0]["id"] == "4f2a"
+
+
+async def _settle():
+    await asyncio.gather(*cache._refreshes.values())
+
+
+RENAMED = {**FLASH_PLAN, "name": "Monthly, renamed"}
+
+
+def test_an_expired_copy_is_served_while_one_read_replaces_it(redis, monkeypatch):
+    async def body():
+        _flash(monkeypatch)
+        await cache.read_service_plans(SERVICE)
+        del redis.store[cache.fresh_key(SERVICE)]
+        reader = _flash(monkeypatch, plans=[RENAMED])
+
+        burst = await asyncio.gather(
+            *(cache.read_service_plans(SERVICE) for _ in range(4))
+        )
+        assert {plans[0].name for plans in burst} == {"Monthly"}
+        await _settle()
+        assert reader.await_count == 1
+        assert (await cache.read_service_plans(SERVICE))[0].name == RENAMED["name"]
+
+    asyncio.run(body())
+
+
+def test_a_copy_too_old_to_serve_unasked_waits_for_flash(redis, monkeypatch):
+    async def body():
+        _flash(monkeypatch)
+        await cache.read_service_plans(SERVICE)
+        expiries = {key: ex for key, _, ex in redis.sets}
+        assert expiries[cache.recent_key(SERVICE)] == 300 + cache.STALE_SECONDS
+        for key in (cache.fresh_key(SERVICE), cache.recent_key(SERVICE)):
+            del redis.store[key]
+        _flash(monkeypatch, plans=[RENAMED])
+        assert (await cache.read_service_plans(SERVICE))[0].name == RENAMED["name"]
+
+    asyncio.run(body())
+
+
+def test_a_service_gone_from_flash_is_served_once_more_at_most(redis, monkeypatch):
+    async def body():
+        _flash(monkeypatch)
+        await cache.read_service_plans(SERVICE)
+        del redis.store[cache.fresh_key(SERVICE)]
+        _flash(monkeypatch, side_effect=FlashServiceMissing(SERVICE))
+        await cache.read_service_plans(SERVICE)
+        await _settle()
+        with pytest.raises(FlashServiceMissing):
+            await cache.read_service_plans(SERVICE)
+
+    asyncio.run(body())
+
+
+def test_services_are_read_together(redis, monkeypatch):
+    async def body():
+        both = asyncio.Barrier(2)
+
+        async def read(service_id):
+            await asyncio.wait_for(both.wait(), 1)
+            return {"plans": [{**FLASH_PLAN, "serviceId": service_id}]}
+
+        monkeypatch.setattr(cache, "fetch_service_plans_raw", read)
+        plans = await cache.read_plans_for_services({"b", "a"})
+        assert list(plans) == [("a", "4f2a"), ("b", "4f2a")]
+
+    asyncio.run(body())

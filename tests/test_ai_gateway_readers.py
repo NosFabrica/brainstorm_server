@@ -98,7 +98,7 @@ def rd(monkeypatch):
     monkeypatch.setattr(ai_quota, "admit", metering.admit)
     monkeypatch.setattr(ai_quota, "settle", metering.settle)
     redis = FakeRedis()
-    monkeypatch.setattr(rate_limiting, "get_redis_client", lambda: redis)
+    monkeypatch.setattr(rate_limiting, "redis_client", redis)
     return Harness(upstream, metering, redis)
 
 

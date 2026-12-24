@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from nostr_sdk import Client, EventBuilder, Keys, Kind, NostrSigner, Tag  # type: ignore
@@ -68,24 +69,82 @@ async def _fetch_owner_name(user_pubkey: str) -> str:
     return metadata.get("name") or metadata.get("display_name") or ""
 
 
+async def _owner_name_or_prefix(user_pubkey: str) -> str:
+    """A relay hiccup on the owner-name lookup must not abort the whole kind-0 —
+    the pubkey-prefix fallback is good enough, and a later manual publish
+    (POST /user/assistantProfile) can improve the name."""
+    try:
+        return await _fetch_owner_name(user_pubkey) or user_pubkey[:6]
+    except Exception as e:
+        logger.warning(f"owner kind-0 lookup failed for {user_pubkey}: {e}")
+        return user_pubkey[:6]
+
+
+async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
+    """NIP-65 relay list so outbox-model clients find the Assistant's TAs on the
+    scores relay. Best-effort: the kind 10040 relay hint still points clients at
+    the TAs without it."""
+    try:
+        relay_list = EventBuilder(kind=Kind(10002), content="").tags(
+            [Tag.parse(["r", relay]) for relay in assistant_relay_list()]
+            + [client_tag()]
+        )
+        event = await client.sign_event_builder(relay_list)
+        output = await client.send_event(event)
+        if not output.success:
+            logger.warning(
+                f"assistant kind-10002 publish failed for {assistant_pubkey}: "
+                f"{output.failed}"
+            )
+    except Exception as e:
+        logger.warning(
+            f"assistant kind-10002 publish failed for {assistant_pubkey}: {e}"
+        )
+
+
 async def publish_assistant_kind0_for_user(
     db: AsyncDBSession, user_pubkey: str
 ) -> tuple[str, str]:
     nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, user_pubkey)
 
-    # A relay hiccup on the owner-name lookup must not abort the whole kind-0 —
-    # the pubkey-prefix fallback is good enough, and a later manual publish
-    # (POST /user/assistantProfile) can improve the name.
-    try:
-        owner_name = await _fetch_owner_name(user_pubkey) or user_pubkey[:6]
-    except Exception as e:
-        logger.warning(f"owner kind-0 lookup failed for {user_pubkey}: {e}")
-        owner_name = user_pubkey[:6]
-    assistant_name = f"{owner_name}'s Brainstorm Assistant"
-
     keys = Keys.parse(secret_key=nsec_row.nsec)
     assistant_pubkey = keys.public_key().to_hex()
+    client = Client(signer=NostrSigner.keys(keys=keys))
 
+    added = 0
+    for relay in KIND_0_PUBLISH_RELAYS:
+        try:
+            await client.add_relay(relay)
+            added += 1
+        except Exception as e:
+            logger.error(f"Failed to add relay {relay}: {e}")
+
+    if added == 0:
+        raise Exception("Failed to add any kind 0 publish relay")
+
+    owner_name, _ = await asyncio.gather(
+        _owner_name_or_prefix(user_pubkey), client.connect()
+    )
+
+    try:
+        content = json.dumps(_kind0_metadata(owner_name, assistant_pubkey))
+        builder = EventBuilder(kind=Kind(0), content=content).tags([client_tag()])
+        event = await client.sign_event_builder(builder)
+        output, _ = await asyncio.gather(
+            client.send_event(event), _publish_relay_list(client, assistant_pubkey)
+        )
+        if not output.success:
+            raise Exception(
+                f"Failed to publish kind 0 event to any relay: {output.failed}"
+            )
+    finally:
+        await client.disconnect()
+
+    return event.id().to_hex(), assistant_pubkey
+
+
+def _kind0_metadata(owner_name: str, assistant_pubkey: str) -> dict[str, str]:
+    assistant_name = f"{owner_name}'s Brainstorm Assistant"
     metadata = {
         "name": assistant_name,
         "display_name": assistant_name,
@@ -105,53 +164,4 @@ async def publish_assistant_kind0_for_user(
         url = _assistant_image_url(path)
         if url:
             metadata[field] = url
-
-    content = json.dumps(metadata)
-
-    client = Client(signer=NostrSigner.keys(keys=keys))
-
-    added = 0
-    for relay in KIND_0_PUBLISH_RELAYS:
-        try:
-            await client.add_relay(relay)
-            added += 1
-        except Exception as e:
-            logger.error(f"Failed to add relay {relay}: {e}")
-
-    if added == 0:
-        raise Exception("Failed to add any kind 0 publish relay")
-
-    await client.connect()
-
-    try:
-        builder = EventBuilder(kind=Kind(0), content=content).tags([client_tag()])
-        event = await client.sign_event_builder(builder)
-        output = await client.send_event(event)
-        if not output.success:
-            raise Exception(
-                f"Failed to publish kind 0 event to any relay: {output.failed}"
-            )
-
-        # NIP-65 relay list so outbox-model clients find the Assistant's TAs on
-        # the scores relay. Best-effort: the kind 0 already went out, and the
-        # kind 10040 relay hint still points clients at the TAs without it.
-        try:
-            relay_list = EventBuilder(kind=Kind(10002), content="").tags(
-                [Tag.parse(["r", relay]) for relay in assistant_relay_list()]
-                + [client_tag()]
-            )
-            relay_list_event = await client.sign_event_builder(relay_list)
-            relay_output = await client.send_event(relay_list_event)
-            if not relay_output.success:
-                logger.warning(
-                    f"assistant kind-10002 publish failed for {assistant_pubkey}: "
-                    f"{relay_output.failed}"
-                )
-        except Exception as e:
-            logger.warning(
-                f"assistant kind-10002 publish failed for {assistant_pubkey}: {e}"
-            )
-    finally:
-        await client.disconnect()
-
-    return event.id().to_hex(), assistant_pubkey
+    return metadata

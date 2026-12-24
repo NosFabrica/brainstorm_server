@@ -6,6 +6,7 @@ builder with the Assistant's keys, so `send_event` receives a real event whose
 content JSON is the one clients will see.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -210,3 +211,33 @@ def test_relay_list_failure_does_not_fail_the_profile_publish(
 
     _publish(client)
     assert len(_of_kind(sent_events, 0)) == 1
+
+
+def test_both_events_go_out_together_and_a_kind_0_no_relay_took_still_fails(
+    client, sent_events, monkeypatch, caller
+):
+    from app.services import assistant_profile_service as service
+
+    async def body(kind0_success: list[str]):
+        both = asyncio.Barrier(2)
+
+        class _Together(service.Client):
+            async def send_event(self, event):
+                await asyncio.wait_for(both.wait(), 1)
+                await super().send_event(event)
+                kind0 = event.kind().as_u16() == 0
+                return SimpleNamespace(
+                    success=kind0_success if kind0 else ["ok"], failed={}
+                )
+
+        monkeypatch.setattr(service, "Client", _Together)
+        return await service.publish_assistant_kind0_for_user(
+            AsyncMock(), caller.pubkey
+        )
+
+    real = service.Client
+    asyncio.run(body(["ok"]))
+    assert sorted(e.kind().as_u16() for e in sent_events) == [0, 10002]
+    monkeypatch.setattr(service, "Client", real)
+    with pytest.raises(Exception, match="Failed to publish kind 0"):
+        asyncio.run(body([]))

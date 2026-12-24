@@ -375,3 +375,33 @@ def test_a_forward_the_relay_refuses_still_answers_200(
     response = client.post("/user/followList", json=_follow_body(caller))
 
     assert response.status_code == 200
+
+
+def test_the_answer_does_not_wait_for_the_search_relay_and_shutdown_does(
+    caller, mock_kind3_write, snapshot_redis
+):
+    async def body():
+        from app.services import onboarding_service
+
+        arrived, let_it_land = [], asyncio.Event()
+
+        async def slow_relay(event):
+            assert WANTED_KEY in snapshot_redis.values  # asked for first
+            await let_it_land.wait()
+            arrived.append(event["id"])
+            return True
+
+        mock_kind3_write.forwarded.side_effect = slow_relay
+        event = _follow_body(caller)["signed_event"]
+        assert await onboarding_service.ingest_follow_list(caller.pubkey, event) == 1
+        assert arrived == []
+
+        draining = asyncio.create_task(onboarding_service.drain_forwards())
+        await asyncio.sleep(0.01)
+        assert not draining.done()
+        let_it_land.set()
+        await draining
+        assert arrived == [event["id"]]
+        assert not onboarding_service._FORWARDS
+
+    asyncio.run(body())

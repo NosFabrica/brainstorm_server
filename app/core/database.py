@@ -31,7 +31,9 @@ engine = create_async_engine(
     json_serializer=_json_serializer,
     pool_size=20,
     max_overflow=80,
-    pool_timeout=240,
+    # A request that finds every connection taken fails soon, instead of joining
+    # a queue that outlives its caller.
+    pool_timeout=10,
     pool_pre_ping=True,
     connect_args={"command_timeout": 180.0},
 )
@@ -74,6 +76,14 @@ async def get_db() -> AsyncGenerator:
             raise http_ex
         finally:
             await session.close()
+
+
+async def release_connection(db: AsyncDBSession) -> None:
+    """End the session's transaction, which gives its connection back to the
+    pool; the session can be used again. For a handler that has read what it
+    needs here and now waits on something slower: `get_db`'s session is
+    otherwise held until the response is sent."""
+    await db.commit()
 
 
 async def execute_db_statement(db: AsyncDBSession, statement, current_function: str):
