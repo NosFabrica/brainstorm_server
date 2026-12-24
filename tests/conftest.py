@@ -138,6 +138,7 @@ from app.api import app
 from app.utils.api_validators import verify_token
 from app.utils.auth.auth_models import JWTData
 from app.utils.rate_limiting.rate_limiting import rate_limit_graperank_calls_per_ip
+from tests.limiter_script import RunsLimiterScript
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +262,7 @@ def observer_ready(monkeypatch) -> None:
     )
 
 
-class _LimiterRedis:
+class _LimiterRedis(RunsLimiterScript):
     """In-memory counters, so per-IP limiters never reach a real Redis."""
 
     def __init__(self) -> None:
@@ -281,10 +282,18 @@ class _LimiterRedis:
 @pytest.fixture(autouse=True)
 def limiter_redis(monkeypatch) -> _LimiterRedis:
     fake = _LimiterRedis()
-    monkeypatch.setattr(
-        "app.utils.rate_limiting.rate_limiting.get_redis_client", lambda: fake
-    )
+    monkeypatch.setattr("app.utils.rate_limiting.rate_limiting.redis_client", fake)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def _no_held_presets():
+    """The built-in presets' rows are held for a minute: not across tests."""
+    from app.services.graperank_preset_service import forget_cached_builtin_presets
+
+    forget_cached_builtin_presets()
+    yield
+    forget_cached_builtin_presets()
 
 
 class _SnapshotRedis:

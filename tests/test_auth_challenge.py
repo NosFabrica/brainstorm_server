@@ -203,7 +203,7 @@ from app.utils.rate_limiting import rate_limiting
 
 assert False, "asserts must be stripped"
 auth_service.redis_client = _FakeRedis()
-rate_limiting.get_redis_client = lambda: tests.conftest._LimiterRedis()
+rate_limiting.redis_client = tests.conftest._LimiterRedis()
 auth_service.get_or_create_brainstorm_observer_nsec_by_pubkey_on_db = AsyncMock()
 async def _no_db():
     yield AsyncMock()
