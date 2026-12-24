@@ -23,6 +23,10 @@ KIND_FOLLOW_LIST = 3
 _MAX_WRITE_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = 0.05
 
+# asyncio keeps only a weak reference to a task; an unreferenced one can vanish.
+_FORWARDS: set[asyncio.Task] = set()
+_FORWARD_DRAIN_SECONDS = 12
+
 
 _REJECTIONS = {
     Rejection.MALFORMED: (status.HTTP_400_BAD_REQUEST, "Malformed Nostr event"),
@@ -76,15 +80,25 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
         )
 
     await _write_follows_with_retry(signed_event)
-    # graph-streamer's audit rebuilds a list the search relay lacks from what the
-    # relay holds, and the UI doesn't publish there: a miss leaves that to it.
-    await publish_event(signed_event)
     try:
         await request_graph_snapshot()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"snapshot request after follow list failed: {e!r}")
+    # graph-streamer's audit rebuilds a list the search relay lacks from what the
+    # relay holds, and the UI doesn't publish there: a miss leaves that to it.
+    # Nothing the caller does next reads it from the relay, so they don't wait.
+    task = asyncio.create_task(publish_event(signed_event))
+    _FORWARDS.add(task)
+    task.add_done_callback(_FORWARDS.discard)
 
     return follow_count
+
+
+async def drain_forwards() -> None:
+    """On shutdown: let the lists on their way to the search relay arrive.
+    `publish_event` never raises, and its own time limit bounds the wait."""
+    if _FORWARDS:
+        await asyncio.wait(_FORWARDS, timeout=_FORWARD_DRAIN_SECONDS)
 
 
 async def _write_follows_with_retry(signed_event: dict) -> None:

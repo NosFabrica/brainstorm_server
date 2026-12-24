@@ -678,3 +678,21 @@ def test_every_definition_tag_survives_signing_verbatim(dict_client, relays, cur
     relays.sent.clear()
     assert results(post(dict_client, ADD, coordinate))[0]["status"] == "unchanged"
     assert relays.sent == []
+
+
+def test_the_two_header_reads_run_together(monkeypatch):
+    from app.services import assistant_dictionary_service as service
+
+    async def body():
+        both = asyncio.Barrier(2)
+
+        async def read(_relay, authors, _ds):
+            await asyncio.wait_for(both.wait(), 1)
+            return {(authors[0], "d"): {}}
+
+        monkeypatch.setattr(service, "fetch_newest_headers", read)
+        named = [("39998:c:d", "c", "d")]
+        community, held = await service._read("assistant", named, False)
+        assert list(community) == [("c", "d")] and list(held) == [("assistant", "d")]
+
+    asyncio.run(body())
