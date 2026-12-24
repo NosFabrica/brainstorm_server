@@ -12,6 +12,7 @@ finished would wait for the next server start.
 Assumes one consumer per queue: recovery requeues everything in `:processing`.
 """
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 
@@ -24,6 +25,7 @@ from app.message_queue_tasks.result_names import name_by_pubkey
 logger = loggr.get_logger(__name__)
 
 MAX_ATTEMPTS = 3
+ON_LOST_RETRY_SECONDS = (1, 5, 25)
 ATTEMPTS_TTL_SECONDS = 7 * 24 * 60 * 60
 # One GET would make Redis buffer the whole payload. Chunks keep each reply small.
 READ_CHUNK_BYTES = 8 * 1024 * 1024
@@ -128,18 +130,30 @@ async def handle_one(
         # No retry: a handler exception would fail the same way again. Close the
         # stage instead, or the run stays in-pipeline and holds scheduler admission.
         logger.error(e)
-        try:
-            await on_lost(message, f"handler failed: {e}")
-        except Exception as lost_error:
-            logger.error(
-                f"{queue}: run={message.get('private_id')} on_lost failed: {lost_error}"
-            )
+        await _close_stage(queue, message, on_lost, f"handler failed: {e}")
 
     # Ack before delete: once acked the message is never redelivered.
     await redis_client.lrem(processing_list(queue), 1, raw)
     await redis_client.delete(attempts_key)
     if key is not None:
         await redis_client.delete(key)
+
+
+async def _close_stage(queue: str, message: dict, on_lost: OnLost, reason: str) -> None:
+    """`on_lost`, tried again: what broke the handler, Postgres restarting say,
+    may break it too, and a stage left open holds the run in the pipeline until
+    the stale sweep. Then acked all the same: handled again at some later start,
+    an old result would overwrite a newer one."""
+    for delay in (*ON_LOST_RETRY_SECONDS, None):
+        try:
+            await on_lost(message, reason)
+            return
+        except Exception as e:
+            logger.error(
+                f"{queue}: run={message.get('private_id')} on_lost failed: {e}"
+            )
+        if delay is not None:
+            await asyncio.sleep(delay)
 
 
 async def consume_result_queue(

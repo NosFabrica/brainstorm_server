@@ -1,11 +1,13 @@
 import json
 from asyncio import current_task
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi import HTTPException, status
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from sqlalchemy.ext.asyncio import (
     async_scoped_session,
@@ -24,23 +26,38 @@ def _json_serializer(value: Any) -> str:
     return json.dumps(jsonable_encoder(value))
 
 
-engine = create_async_engine(
-    settings.db_url,
-    future=True,
-    echo=False,
-    json_serializer=_json_serializer,
-    pool_size=20,
-    max_overflow=80,
-    # A request that finds every connection taken fails soon, instead of joining
-    # a queue that outlives its caller.
-    pool_timeout=10,
-    pool_pre_ping=True,
-    connect_args={"command_timeout": 180.0},
-)
+def _engine(pool_size: int, max_overflow: int, pool_timeout: float) -> AsyncEngine:
+    return create_async_engine(
+        settings.db_url,
+        future=True,
+        echo=False,
+        json_serializer=_json_serializer,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_pre_ping=True,
+        connect_args={"command_timeout": 180.0},
+    )
+
+
+# Requests and background tasks each have a pool, together at most 100
+# connections: Postgres's default `max_connections`.
+#
+# A request that finds every connection taken fails soon, instead of joining a
+# queue that outlives its caller.
+engine = _engine(pool_size=20, max_overflow=65, pool_timeout=10)
+# A consumer or cronjob waits: nobody is there to try again, and a run whose TAs
+# are out but whose row can't be written is recorded as failed.
+background_engine = _engine(pool_size=5, max_overflow=10, pool_timeout=240)
 
 async_session_factory = async_sessionmaker(
     bind=engine, expire_on_commit=False, future=True
 )
+_background_session_factory = async_sessionmaker(
+    bind=background_engine, expire_on_commit=False, future=True
+)
+# Set by `background_tasks` in the tasks it starts; what they start inherits it.
+in_background: ContextVar[bool] = ContextVar("in_background", default=False)
 AsyncScopedSession = async_scoped_session(async_session_factory, scopefunc=current_task)
 
 
@@ -49,7 +66,11 @@ logger = loggr.get_logger(__name__)
 
 @asynccontextmanager
 async def db_session() -> AsyncGenerator:
-    async with async_session_factory() as session:
+    """A session, on the background pool in a background task."""
+    factory = (
+        _background_session_factory if in_background.get() else async_session_factory
+    )
+    async with factory() as session:
         try:
             yield session
             await session.commit()
