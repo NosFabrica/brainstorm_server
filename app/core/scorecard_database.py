@@ -46,7 +46,7 @@ def scorecard_engine() -> AsyncEngine:
         _engine = create_async_engine(
             settings.scorecard_db_url,
             pool_size=10,
-            max_overflow=20,
+            max_overflow=15,  # counted in app/core/database.py
             pool_timeout=60,
             pool_pre_ping=True,
             connect_args=_connect_args(),

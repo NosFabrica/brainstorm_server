@@ -4,6 +4,7 @@ still be recorded."""
 
 import asyncio
 
+from app.core import scorecard_database
 from app.core.background_tasks import BackgroundTasks
 from app.core.database import background_engine, db_session, engine
 
@@ -44,12 +45,14 @@ def test_a_background_task_outwaits_a_request():
     assert background_engine.pool._timeout == 240
 
 
-def test_together_the_pools_stay_within_postgres_default_limit():
-    """100 connections, which one pool could take alone before."""
-    most = sum(
-        e.pool.size() + e.pool._max_overflow for e in (engine, background_engine)
+def test_together_the_pools_stay_within_postgres_default_limit(monkeypatch):
+    """100 connections, 3 of them kept for superusers."""
+    monkeypatch.setattr(scorecard_database, "_engine", None)
+    monkeypatch.setattr(
+        scorecard_database.settings, "scorecard_db_url", "postgresql+asyncpg://u@h/d"
     )
-    assert most <= 100
+    engines = (engine, background_engine, scorecard_database.scorecard_engine())
+    assert sum(e.pool.size() + e.pool._max_overflow for e in engines) <= 97
 
 
 def test_starting_a_task_does_not_make_its_starter_background():

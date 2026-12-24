@@ -40,12 +40,14 @@ def _engine(pool_size: int, max_overflow: int, pool_timeout: float) -> AsyncEngi
     )
 
 
-# Requests and background tasks each have a pool, together at most 100
-# connections: Postgres's default `max_connections`.
+# Requests and background tasks each have a pool. With the Scorecard one they open
+# at most 90 connections: Postgres's default `max_connections` is 100, of which an
+# ordinary role gets 97, and one refused there is an error, not a wait. Each server
+# has its own pools, so more replicas need a higher `max_connections`.
 #
 # A request that finds every connection taken fails soon, instead of joining a
 # queue that outlives its caller.
-engine = _engine(pool_size=20, max_overflow=65, pool_timeout=10)
+engine = _engine(pool_size=20, max_overflow=30, pool_timeout=10)
 # A consumer or cronjob waits: nobody is there to try again, and a run whose TAs
 # are out but whose row can't be written is recorded as failed.
 background_engine = _engine(pool_size=5, max_overflow=10, pool_timeout=240)
