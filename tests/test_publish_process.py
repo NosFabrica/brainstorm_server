@@ -18,7 +18,8 @@ from app.message_queue_tasks.publish_process import (
     PublishProcessDied,
     publish_in_child,
 )
-from app.message_queue_tasks.ta_signing import TaInput
+from app.message_queue_tasks.relay_publisher import PublishConfig
+from app.message_queue_tasks.ta_signing import DELETION_COORDS_PER_EVENT, TaInput
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = 30
@@ -56,6 +57,14 @@ def spawned(monkeypatch):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
     return started
+
+
+async def _all_in_flight(relay):
+    """The child has sent all it may without an answer, and read what it will."""
+    most = PublishConfig.connections * PublishConfig.max_in_flight
+    while len(relay.events) < most:
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.5)
 
 
 def _with_relay(relay_answers: bool, body):
@@ -174,13 +183,77 @@ def test_a_child_whose_server_is_gone_exits(fed):
         child.stdin.write(publish_process._line({"url": url, "nsec": "11" * 32}))
         child.stdin.write(publish_process._line(_inputs(1)))
         if fed == "all":
-            child.stdin.write(publish_process._line({"deletes": []}))
+            child.stdin.write(publish_process._line({"end": True}))
         await child.stdin.drain()
         await relay.got_one.wait()
         child.stdin.close()
         await asyncio.wait_for(child.wait(), 10)
 
     _with_relay(False, body)
+
+
+def test_a_child_whose_server_was_killed_does_not_go_on():
+    """With input left to sign: it must not publish beside the server that takes
+    the run up again, where its late TAs would replace newer ones."""
+    server = (
+        "import asyncio, sys\n"
+        "from app.message_queue_tasks import publish_process as p\n"
+        "real = asyncio.create_subprocess_exec\n"
+        "async def spy(*a, **k):\n"
+        "    child = await real(*a, **k); print(child.pid, flush=True); return child\n"
+        "asyncio.create_subprocess_exec = spy\n"
+        "inputs = [p.TaInput(f'{i:064x}', 1, 1, 0, 0, 1) for i in range(20_000)]\n"
+        "asyncio.run(p.publish_in_child(sys.argv[1], inputs, [], '11' * 32))\n"
+    )
+
+    async def body(relay, url):
+        parent = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", server, url, stdout=subprocess.PIPE, cwd=ROOT
+        )
+        child = Path(f"/proc/{int(await parent.stdout.readline())}/stat")
+        await _all_in_flight(relay)
+        parent.kill()
+        await parent.wait()
+        async with asyncio.timeout(5):
+            # Gone, or a zombie where nothing reaps orphans.
+            while child.exists() and child.read_text().rsplit(") ")[1][0] != "Z":
+                await asyncio.sleep(0.05)
+
+    _with_relay(False, body)
+
+
+def test_the_server_is_held_back_by_a_slow_relay():
+    """The child reads no further ahead than it signs."""
+
+    async def body(relay, url):
+        n = 100 * FEED_BATCH
+        publish = asyncio.create_task(
+            publish_in_child(url, _inputs(n), [], "11" * 32)
+        )
+        await _all_in_flight(relay)
+        feeding = [t for t in asyncio.all_tasks() if "_feed" in repr(t.get_coro())]
+        publish.cancel()
+        await asyncio.gather(publish, return_exceptions=True)
+        return feeding
+
+    feeding = _with_relay(False, body)
+    assert len(feeding) == 1
+
+
+def test_many_deletions_are_each_sent_once(spawned):
+    n = 2 * FEED_BATCH + 7
+    gone = [f"{i:064x}" for i in range(n)]
+
+    async def body(relay, url):
+        child = await publish_in_child(url, _inputs(1), gone, "11" * 32)
+        return relay.events, child
+
+    events, child = _with_relay(True, body)
+    coordinates = [
+        tag[1] for e in events if e["kind"] == 5 for tag in e["tags"] if tag[0] == "a"
+    ]
+    assert sorted(c.rsplit(":", 1)[1] for c in coordinates) == gone
+    assert child.stats.n_acked == 1 + -(-n // DELETION_COORDS_PER_EVENT)
 
 
 def test_the_child_loads_no_settings_and_no_database():

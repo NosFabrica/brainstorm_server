@@ -103,14 +103,15 @@ Below ~1000 TAs starting the child (0.25 s of CPU) costs more than it saves.
 - **The child gets everything on stdin**: relay URL, nsec, `TaInput` batches, deletions. The nsec is never in its
   arguments, environment or logs. It must not import `app.core.config` or anything that does
   (`tests/test_publish_process.py`): it needs no secret file and opens no database.
-- **Nothing is held.** It signs a batch as it reads it, and the pipe holds the server's writes back while the relay
-  is slow. It peaks at about 60 MB; the server grows by nothing.
+- **Little is held.** It signs a batch as it reads it and reads at most 2 MB (~20k TAs) ahead, so a slow relay holds
+  the server's writes back. It peaks at about 50 MB; the server grows by nothing.
 - **It returns `PublishStats` and nothing else.** The plan, the baseline and the run's status stay in the server.
 - **It dies without a result** (killed, out of memory) or can't start: logged as an error, `child_died=1` in the
   timing line, and the publish is done over in the server's process. Sending a TA twice is safe. An error it reports,
   or events the relay didn't take, fail the run as they do in process.
 - **It never outlives the publish.** Cancelled (the drain ran out), the server kills it; the result is still in
-  `:processing`, its lease given up, and the next server handles it. If the server itself is killed, the child sees its stdin close.
+  `:processing`, its lease given up, and the next server handles it. If the server itself is killed, the kernel kills the child with it (`PR_SET_PDEATHSIG`; elsewhere
+  than on Linux it exits when it reaches the end of its stdin).
 - SIGTERM reaches only the server (it has its own session), so a publish in hand finishes within `RESULT_DRAIN_SECONDS`.
 
 ### Relay publishing (`relay_publisher.py`)
