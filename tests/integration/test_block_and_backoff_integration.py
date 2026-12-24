@@ -131,6 +131,7 @@ def _candidate(*rows):
                 default_priority=1,
                 default_interval_seconds=86400,
                 default_enabled=True,
+                failures_since=utc_now() - timedelta(days=7),
             )
         return next(c for c in candidates if c.pubkey == observer)
 

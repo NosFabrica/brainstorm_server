@@ -33,6 +33,7 @@ from app.services.leader_lock import (
     release_leader,
 )
 from app.services.scheduler import (
+    MAX_RETRY_BACKOFF_SECONDS,
     SchedulerCandidate,
     admission_budget,
     choose_admission_lane,
@@ -121,14 +122,16 @@ async def _run_cycle(db) -> None:
         logger.warning("No default scheduling policy; skipping cycle.")
         return
 
+    now = utc_now()
     candidates = await load_scheduler_candidates_on_db(
         db,
         platform_pubkey=settings.periodic_graperank_pubkey,
         default_priority=default.priority,
         default_interval_seconds=default.schedule_interval_seconds,
         default_enabled=default.enabled,
+        failures_since=now - timedelta(seconds=MAX_RETRY_BACKOFF_SECONDS),
     )
-    ranked = rank_overdue_candidates(candidates, utc_now())
+    ranked = rank_overdue_candidates(candidates, now)
 
     # Bucket into priority lanes (most-overdue first within each, from `ranked`).
     lanes: dict[int, list[SchedulerCandidate]] = {}

@@ -1,5 +1,5 @@
-"""The brainstorm_request index migration can be run again after a build that was
-cut off, which leaves its index behind INVALID and unused."""
+"""The brainstorm_request index migrations can be run again after a build that was
+cut off, which leaves the index behind INVALID and unused."""
 
 import importlib.util
 from contextlib import nullcontext
@@ -10,16 +10,23 @@ import pytest
 
 from app.db_models import BrainstormRequest
 
-FILE = "d9b3f1a6c8e4_index_brainstorm_request_reads.py"
+FILES = (
+    "d9b3f1a6c8e4_index_brainstorm_request_reads.py",
+    "e2c7a4d9f1b6_index_brainstorm_request_scheduler.py",
+)
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 
 
-@pytest.fixture
-def migration():
-    spec = importlib.util.spec_from_file_location("index_migration", VERSIONS / FILE)
+def _load(file: str):
+    spec = importlib.util.spec_from_file_location("index_migration", VERSIONS / file)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(params=FILES)
+def migration(request):
+    return _load(request.param)
 
 
 def _upgrade(migration, valid: bool | None) -> list[str]:
@@ -45,6 +52,6 @@ def test_a_finished_index_is_left_alone(migration):
     assert _upgrade(migration, True) == []
 
 
-def test_the_model_declares_the_same_indexes(migration):
+def test_the_model_declares_the_same_indexes():
     declared = {index.name for index in BrainstormRequest.__table__.indexes}
-    assert declared == set(migration.INDEXES)
+    assert declared == {name for file in FILES for name in _load(file).INDEXES}

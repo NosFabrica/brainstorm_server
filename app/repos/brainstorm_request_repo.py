@@ -331,6 +331,19 @@ def in_pipeline_condition():
     )
 
 
+def failed_run_condition():
+    """A run that ended without its TAs out: its calc failed, or its publish did
+    (`status` stays success then)."""
+    return or_(
+        BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+        and_(
+            BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
+            BrainstormRequest.status_ta_publication
+            == BrainstormRequestStatus.FAILURE.value,
+        ),
+    )
+
+
 async def any_request_in_pipeline_for_pubkey_on_db(
     db: AsyncDBSession, pubkey: str
 ) -> bool:
