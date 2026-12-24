@@ -5,6 +5,7 @@ from nostr_sdk import Client, EventBuilder, Keys, Kind, NostrSigner, Tag  # type
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
+from app.core.database import release_connection
 from app.core.loggr import loggr
 from app.core.search_relay import fetch_profiles
 from app.repos.brainstorm_nsec import select_brainstorm_nsec_by_pubkey_on_db
@@ -106,6 +107,8 @@ async def publish_assistant_kind0_for_user(
     db: AsyncDBSession, user_pubkey: str
 ) -> tuple[str, str]:
     nsec_row = await select_brainstorm_nsec_by_pubkey_on_db(db, user_pubkey)
+    # The relays can take many seconds.
+    await release_connection(db)
 
     keys = Keys.parse(secret_key=nsec_row.nsec)
     assistant_pubkey = keys.public_key().to_hex()

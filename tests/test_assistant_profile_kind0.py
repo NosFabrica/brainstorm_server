@@ -241,3 +241,21 @@ def test_both_events_go_out_together_and_a_kind_0_no_relay_took_still_fails(
     monkeypatch.setattr(service, "Client", real)
     with pytest.raises(Exception, match="Failed to publish kind 0"):
         asyncio.run(body([]))
+
+
+def test_the_database_connection_is_given_back_before_the_relays(
+    client, sent_events, monkeypatch, caller
+):
+    """They can take many seconds, and an open transaction holds up an index
+    built while the server runs."""
+    from app.services import assistant_profile_service as service
+
+    db = AsyncMock()
+
+    class _Watching(service.Client):
+        async def connect(self):
+            db.commit.assert_awaited_once()
+
+    monkeypatch.setattr(service, "Client", _Watching)
+    asyncio.run(service.publish_assistant_kind0_for_user(db, caller.pubkey))
+    assert sent_events
