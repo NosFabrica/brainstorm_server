@@ -9,7 +9,11 @@ tasks. External data sources (Neo4j, Redis, the search relay) are stubbed per-te
 Settings env and the NWT helpers (`make_nwt`) are bootstrapped in the parent
 `tests/conftest.py`.
 """
+
 from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -45,9 +49,10 @@ def _build_app() -> FastAPI:
     # Postgres is not part of this suite. The availability gate's repo reads
     # are patched per-test; the session dependency yields a sentinel so any
     # unpatched code path that actually touches the session fails loudly
-    # instead of dialing a real database.
+    # instead of dialing a real database. Giving its connection back is the one
+    # thing the gate itself does with it.
     async def _no_db():
-        yield None
+        yield SimpleNamespace(commit=AsyncMock())
 
     app.dependency_overrides[get_db] = _no_db
     return app
