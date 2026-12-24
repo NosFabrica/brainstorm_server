@@ -198,7 +198,9 @@ def test_has_grapevine_is_whether_the_user_follows_someone(monkeypatch):
     assert asyncio.run(loop.has_grapevine("b")) is False
 
 
-def _admitted_by_a_cycle(monkeypatch, candidates, following, target=5):
+def _admitted_by_a_cycle(
+    monkeypatch, candidates, following, target=5, alone_until=None
+):
     """The pubkeys one `_run_cycle` admits, in order, and the batches it asked
     the graph about."""
     from contextlib import asynccontextmanager
@@ -236,6 +238,9 @@ def _admitted_by_a_cycle(monkeypatch, candidates, following, target=5):
     monkeypatch.setattr(loop.neo4j_driver, "session", session)
     monkeypatch.setattr(loop, "pubkeys_following_someone", ask)
     monkeypatch.setattr(loop, "_admitted_counts", {})
+    if alone_until is None:
+        alone_until = {}
+    monkeypatch.setattr(loop, "_alone_until", alone_until)
     enqueue = AsyncMock()
     monkeypatch.setattr(loop, "create_brainstorm_request", enqueue)
 
@@ -267,6 +272,31 @@ def test_a_cycle_asks_about_many_candidates_at_once(monkeypatch):
 
     assert admitted == ["high", "a"]  # highest lane first, then the next eligible
     assert [len(b) for b in batches] == [1, loop.FOLLOWS_CHECK_BATCH, 3]
+
+
+def test_who_follows_no_one_is_not_asked_about_every_cycle(monkeypatch):
+    from app.cronjobs import scheduler as loop
+
+    people = ["alone", "a"]
+    alone: dict[str, float] = {}
+
+    def cycle(following):
+        return _admitted_by_a_cycle(
+            monkeypatch,
+            [_cand(pubkey=p) for p in people],
+            following,
+            alone_until=alone,
+        )
+
+    assert cycle({"a"}) == (["a"], [["alone", "a"]])
+    # Only the ones it doesn't know: a follow list can be emptied.
+    assert cycle({"a"}) == (["a"], [["a"]])
+
+    # Later they follow someone, and are asked about again.
+    now = loop.time.monotonic()
+    monkeypatch.setattr(loop.time, "monotonic", lambda: now + loop.ALONE_SECONDS + 1)
+    assert cycle({"alone", "a"}) == (["alone", "a"], [["alone", "a"]])
+    assert alone == {}
 
 
 def _cycles(monkeypatch, body):

@@ -38,7 +38,8 @@ Admits overdue Observers as scheduled runs, most overdue first within a priority
 - **A lost scheduled run** (its worker died with it) stops taking a slot after 2 hours without moving. Its own user
   waits for the stale sweep.
 - **Follows are checked 200 candidates at a time** (`pubkeys_following_someone`): users who follow no one are never
-  scored, so they stay overdue and rank first in every cycle. Same rule as `has_grapevine`.
+  scored, so they stay overdue and rank first in every cycle. Same rule as `has_grapevine`. The answer "no one" is
+  kept for 10 minutes, so a new follower's first scheduled run can start that much later.
 - **Leader-locked** (`SCHEDULER_LOCK_KEY`, 120 s). Released when the server stops, so the next one needn't wait it out.
 
 ### `expire_support_diagnostics.py`
