@@ -37,8 +37,10 @@ The GrapeRank job ledger. One row per requested run.
 
 Status transitions are owned by `brainstorm_request_repo` setters.
 
-Indexes: `(pubkey, created_at DESC)` for one person's runs, `(created_at DESC)` for the admin lists.
-The Scheduler's candidate query reads the whole table once, grouped by pubkey, and uses neither.
+Indexes: `(pubkey, created_at DESC)` for one person's runs, `(created_at DESC)` for the admin lists, and two partial
+ones on `updated_at` for the Scheduler's cycle: runs in the pipeline and failed runs. Their conditions repeat
+`in_pipeline_condition` and `failed_run_condition` (`repos/brainstorm_request_repo.py`): change them together, or the
+Scheduler reads the whole table again.
 
 ### `BrainstormNostrRelayTransfer` — `brainstorm_nostr_relay_transfer`
 

@@ -7,6 +7,7 @@ baseline, and a forced full relay run resets the every-Nth backstop.
 
 import asyncio
 import json
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,7 +22,8 @@ from app.message_queue_tasks.publish_process import (
     ChildPublish,
     PublishProcessDied,
 )
-from app.message_queue_tasks.relay_publisher import PublishStats
+from app.message_queue_tasks.relay_publisher import PublishStats, combined
+from app.message_queue_tasks.ta_signing import TaInput
 
 OBSERVER = "a" * 64
 
@@ -127,9 +129,9 @@ def run(monkeypatch):
         AsyncMock(side_effect=lambda db: compromised),
     )
 
-    def _go(changed: list[str], force_full_relay: bool = False) -> None:
+    def _go(changed: list[str], force_full_relay: bool = False) -> bool:
         request_row.force_full_relay = force_full_relay
-        asyncio.run(upload.process_nostr_upload_message(_message(changed)))
+        return asyncio.run(upload.process_nostr_upload_message(_message(changed)))
 
     return SimpleNamespace(go=_go, relay=relay, repo=repo, compromised=compromised)
 
@@ -143,8 +145,9 @@ def _persisted(repo) -> list[str]:
 
 
 def test_clean_run_succeeds_and_prunes_the_baseline(run):
-    run.go(changed=["hi"])
+    published = run.go(changed=["hi"])
 
+    assert published is True
     assert _final_status(run.repo) == BrainstormRequestStatus.SUCCESS
     # One TA for "hi", one kind-5 for "gone".
     assert len(run.relay.sent) == 2
@@ -155,8 +158,9 @@ def test_clean_run_succeeds_and_prunes_the_baseline(run):
 def test_unacked_publish_fails_the_run_and_keeps_the_baseline(run):
     run.relay.fail = True
 
-    run.go(changed=["hi"])
+    published = run.go(changed=["hi"])
 
+    assert published is False
     assert _final_status(run.repo) == BrainstormRequestStatus.FAILURE
     run.repo.persist.assert_not_awaited()
 
@@ -358,3 +362,145 @@ def test_a_run_cancelled_mid_publish_records_nothing(run, child):
 
     assert _final_status(run.repo) == BrainstormRequestStatus.ONGOING
     run.repo.persist.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "n_inputs, setting, cpus, expected",
+    [
+        (1_999, 2, 8, 0),  # below the threshold: no child
+        (2_000, 2, 8, 1),
+        (19_999, 2, 8, 1),  # the second would have too little to do
+        (20_000, 2, 8, 2),
+        (150_000, 2, 8, 2),
+        (150_000, 9, 4, 3),  # one CPU is the server's
+        (150_000, 2, 1, 1),
+        (150_000, 0, 8, 1),
+    ],
+)
+def test_how_many_children_a_run_gets(monkeypatch, n_inputs, setting, cpus, expected):
+    monkeypatch.setattr(upload.settings, "ta_publish_process_threshold", 2_000)
+    monkeypatch.setattr(upload.settings, "ta_publish_max_processes", setting)
+    monkeypatch.setattr(upload, "_usable_cpus", lambda: cpus)
+    assert upload._process_count(n_inputs) == expected
+
+
+SHARDS = 3
+
+
+@pytest.fixture
+def split(monkeypatch):
+    """`go(child)` publishes 7 TAs and a deletion over 3 children, each faked by
+    `child(shard)`; the server's own publishes go to `relay`."""
+    relay = _Relay()
+    monkeypatch.setattr(upload, "publish_events", relay.publish)
+    monkeypatch.setattr(upload, "_process_count", lambda n: SHARDS)
+    inputs = [TaInput(f"o{i}", 90 - i, 0, 0, 0, 1) for i in range(7)]
+    keys = Keys.generate()
+    counts: dict = {}
+
+    async def go(child) -> PublishStats:
+        async def fake(url, shard, deletes, nsec, connections):
+            assert deletes == []
+            return await child(shard)
+
+        monkeypatch.setattr(upload, "publish_in_child", fake)
+        return await upload._publish(inputs, ["gone"], keys, "nsec", {}, counts)
+
+    return SimpleNamespace(
+        go=lambda child: asyncio.run(go(child)),
+        relay=relay,
+        inputs=inputs,
+        counts=counts,
+    )
+
+
+def test_children_share_the_tas_and_the_deletions_follow_once(split):
+    shards = []
+
+    async def child(shard):
+        await asyncio.sleep(0.01)
+        assert split.relay.calls == []  # no deletion while a TA is on its way
+        shards.append(shard)
+        return _child_result(len(shard), len(shard))
+
+    stats = split.go(child)
+
+    assert sorted(i for shard in shards for i in shard) == sorted(split.inputs)
+    assert len(split.relay.calls) == 1 and _deleted(split.relay.sent) == ["gone"]
+    assert stats.n_events == stats.n_acked == 8 and not stats.aborted
+
+
+def test_only_a_dead_childs_share_is_done_over(split):
+    dead = []
+
+    async def child(shard):
+        if not dead:
+            dead.extend(shard)
+            raise PublishProcessDied("exit -9")
+        return _child_result(len(shard), len(shard))
+
+    stats = split.go(child)
+
+    again, deletions = split.relay.calls
+    assert sorted(_ranks(again)) == sorted(i.observee for i in dead)
+    assert _deleted(deletions) == ["gone"]
+    assert stats.n_events == stats.n_acked == 8
+    assert split.counts["child_died"] == 1
+
+
+@pytest.mark.parametrize("short", ["unacked", "aborted"])
+def test_a_share_that_did_not_land_leaves_the_whole_publish_incomplete(split, short):
+    async def child(shard):
+        if split.inputs[0] not in shard:
+            return _child_result(len(shard), len(shard))
+        if short == "unacked":
+            return _child_result(len(shard), len(shard) - 1)
+        stats = PublishStats(n_events=1, n_acked=1, aborted=True)
+        return ChildPublish(stats, 0.1, 50.0)
+
+    stats = split.go(child)
+
+    assert stats.aborted or stats.n_unacked
+    assert split.relay.calls == []
+
+
+def test_a_child_that_sent_less_than_it_was_given_fails_the_run(split):
+    async def child(shard):
+        return _child_result(len(shard) - 1, len(shard) - 1)
+
+    with pytest.raises(RuntimeError, match="of 3 events"):
+        split.go(child)
+    assert split.relay.calls == []
+
+
+def test_one_child_failing_ends_the_others(split):
+    ended = []
+
+    async def child(shard):
+        if split.inputs[0] in shard:
+            await asyncio.sleep(0.01)
+            raise RuntimeError("publish process: boom")
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            ended.append(shard)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        split.go(child)
+    assert len(ended) == SHARDS - 1
+    assert split.relay.calls == []
+
+
+def test_the_parts_stats_add_up():
+    a = PublishStats(5, 4, 1, 2, 1, False, Counter({"invalid": 3}), ["x"] * 3, 2.0, 9.0)
+    b = PublishStats(3, 3, 0, 1, 0, True, Counter({"invalid": 1}), ["y"] * 3, 1.0, 4.0)
+    idle = PublishStats()
+
+    total = combined([a, b, idle])
+
+    assert (total.n_events, total.n_acked, total.n_failed) == (8, 7, 1)
+    assert (total.n_retried, total.n_reconnects, total.aborted) == (3, 1, True)
+    assert total.rejected == {"invalid": 4}
+    assert total.failure_samples == ["x", "x", "x", "y", "y"]
+    assert total.t_acked == 8.0
+    assert len(a.failure_samples) == 3

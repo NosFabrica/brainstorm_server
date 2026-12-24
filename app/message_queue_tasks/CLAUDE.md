@@ -18,16 +18,22 @@ result consumers stop first (see below).
 `run:summary`, `run:assertions` and `run:scorecards` carry an
 envelope `{private_id, result_key}`; the worker stores each queue's part of the run under its own
 `result_key`. Each consumer `BLMOVE`s into `<queue>:processing`, acks after the handler, then
-deletes its payload (7d TTL only catches leaks). On start, `:processing` is requeued at the head, so a
-consumer killed mid-handler retries; after `MAX_ATTEMPTS` the stage is marked `FAILURE`, as is a
-missing payload. Handler exceptions are not retried. Inline `result` messages (failure results)
-still work. **Assumes one consumer per queue** — recovery would steal a live replica's message.
+deletes its payload (7d TTL only catches leaks). After `MAX_ATTEMPTS` interrupted attempts the stage is
+marked `FAILURE`, as is a missing payload. Handler exceptions are not retried. Inline `result` messages
+(failure results) still work.
+
+**Leases.** While it handles a message the consumer holds `<queue>:lease:<result_key>` (60 s, renewed every 15 s).
+Between messages every consumer requeues, at the head, what lies in `:processing` without a lease: a killed server's
+message is taken up again at most a minute later, a cancelled one's at once. What another server holds is left alone,
+and the consumer takes nothing until it is done, so runs stay in order. A rolling deploy needs this: the new server is
+up while the old one is still publishing. A server from before leases holds none, so the deploy that brings them in can
+still handle a message twice.
 
 **Stopping.** On SIGTERM (`stop_taking`) the result consumers take nothing more; a message
 taken as the signal lands goes back to the head of its queue. The lifespan then waits up to
-`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand, because the replacing
-server has already run its start-up recovery and would not find it. That wait must stay below
-the deployment's `terminationGracePeriodSeconds`.
+`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand; the replacing server waits
+for it too, and would have to start a cut-off one over. That wait must stay below the deployment's
+`terminationGracePeriodSeconds`.
 
 ## process_strfry_event.py
 
@@ -97,14 +103,15 @@ Below ~1000 TAs starting the child (0.25 s of CPU) costs more than it saves.
 - **The child gets everything on stdin**: relay URL, nsec, `TaInput` batches, deletions. The nsec is never in its
   arguments, environment or logs. It must not import `app.core.config` or anything that does
   (`tests/test_publish_process.py`): it needs no secret file and opens no database.
-- **Nothing is held.** It signs a batch as it reads it, and the pipe holds the server's writes back while the relay
-  is slow. It peaks at about 60 MB; the server grows by nothing.
+- **Little is held.** It signs a batch as it reads it and reads at most 2 MB (~20k TAs) ahead, so a slow relay holds
+  the server's writes back. It peaks at about 50 MB; the server grows by nothing.
 - **It returns `PublishStats` and nothing else.** The plan, the baseline and the run's status stay in the server.
 - **It dies without a result** (killed, out of memory) or can't start: logged as an error, `child_died=1` in the
   timing line, and the publish is done over in the server's process. Sending a TA twice is safe. An error it reports,
   or events the relay didn't take, fail the run as they do in process.
 - **It never outlives the publish.** Cancelled (the drain ran out), the server kills it; the result is still in
-  `:processing` and is handled at the next start. If the server itself is killed, the child sees its stdin close.
+  `:processing`, its lease given up, and the next server handles it. If the server itself is killed, the kernel kills the child with it (`PR_SET_PDEATHSIG`; elsewhere
+  than on Linux it exits when it reaches the end of its stdin).
 - SIGTERM reaches only the server (it has its own session), so a publish in hand finishes within `RESULT_DRAIN_SECONDS`.
 
 ### Relay publishing (`relay_publisher.py`)
@@ -119,6 +126,14 @@ retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 `t_sign_cpu`, `n_acked`/`n_failed`/`n_retried`/`n_reconnects`/`n_rejected_*`,
 `loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`, of the server's process), and
 `child_rss_peak_mb` when a child published.
+
+**Several children** (`TA_PUBLISH_MAX_PROCESSES`, default 2). A run of 20,000 TAs or more is dealt out over up to that
+many, one per 10,000 TAs and never more than the CPUs less one (a container's CPU limit isn't seen). They open 2
+connections each instead of 4: more made it no faster. 150k TAs to a local relay, on 4 shared CPUs: 17-25 s with
+one, 10-13 s with two, 8-12 s with three, ~50 MB each. The deletions go out from the server once every TA is
+acknowledged, and not at all if one isn't. A child that dies has only its own share done over in the server; one that
+reports an error ends the others and fails the run, and so does one that sent fewer events than it was given. A
+cancellation kills them all.
 
 ## write_scorecards.py
 

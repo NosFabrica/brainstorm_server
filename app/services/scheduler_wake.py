@@ -1,4 +1,4 @@
-"""Tells this process's Scheduler that a run ended, so it can admit the next one
+"""Tells this process's Scheduler that a run succeeded, so it can admit the next one
 now rather than at its next minute."""
 
 import asyncio

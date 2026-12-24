@@ -6,16 +6,20 @@ imports no settings and opens no database, and gets everything it needs on
 stdin, the nsec included. The nsec is never in its arguments, its environment
 or a log line.
 
-stdin, one JSON value a line: `{"url", "nsec"}`, then batches of `TaInput`s as
-arrays, then `{"deletes": [...]}`. The child signs each batch as it reads it, so
-a slow relay holds the parent's writes back and neither side holds the signed
-events. stdin then stays open: EOF tells the child its parent is gone, and it
-exits. stdout: one JSON object, the result.
+stdin, one JSON value a line: `{"url", "nsec", "connections"}`, then batches of `TaInput`s as
+arrays, then batches of `{"deletes": [...]}`, then `{"end": true}`. The child signs
+each batch as it reads it and reads at most `_READ_AHEAD` bytes further, so a slow
+relay holds the parent's writes back and neither side holds the signed events.
+stdin then stays open: EOF tells the child its parent is gone, and it exits. On
+Linux the kernel ends it with its parent too, whatever it has read by then.
+stdout: one JSON object, the result.
 """
 
 import asyncio
+import ctypes
 import json
 import os
+import signal
 import sys
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -25,15 +29,25 @@ from typing import Any, NamedTuple
 
 from nostr_sdk import Keys  # type: ignore
 
+try:
+    from uvloop import run as _run  # what uvicorn runs the server on
+except ImportError:  # no uvloop for this platform
+    from asyncio import run as _run
+
 from app.message_queue_tasks.loop_probe import LoopProbe
-from app.message_queue_tasks.relay_publisher import PublishStats, publish_events
+from app.message_queue_tasks.relay_publisher import (
+    PublishConfig,
+    PublishStats,
+    publish_events,
+)
 from app.message_queue_tasks.ta_signing import SignedEvent, TaInput, sign_publish_events
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MODULE = "app.message_queue_tasks.publish_process"
-# TaInputs per line: ~1ms to encode, ~100KB.
+# TaInputs per line: ~1ms to encode, ~100KB. Also deletions per line, a whole
+# number of deletion events (`DELETION_COORDS_PER_EVENT`).
 FEED_BATCH = 1000
-_LINE_LIMIT = 64 * 1024 * 1024  # `deletes` is one line, ~70 bytes an Observee
+_READ_AHEAD = 2 * 1024 * 1024
 
 
 class PublishProcessDied(Exception):
@@ -59,13 +73,19 @@ async def _feed(
     inputs: list[TaInput],
     deletion_observees: list[str],
     nsec: str,
+    connections: int,
 ) -> None:
     try:
-        stdin.write(_line({"url": url, "nsec": nsec}))
+        header = {"url": url, "nsec": nsec, "connections": connections}
+        stdin.write(_line(header))
         for start in range(0, len(inputs), FEED_BATCH):
             stdin.write(_line(inputs[start : start + FEED_BATCH]))
             await stdin.drain()
-        stdin.write(_line({"deletes": deletion_observees}))
+        for start in range(0, len(deletion_observees), FEED_BATCH):
+            batch = deletion_observees[start : start + FEED_BATCH]
+            stdin.write(_line({"deletes": batch}))
+            await stdin.drain()
+        stdin.write(_line({"end": True}))
         await stdin.drain()
     except Exception:
         # The child must not wait for lines that will not come.
@@ -74,7 +94,11 @@ async def _feed(
 
 
 async def publish_in_child(
-    url: str, inputs: list[TaInput], deletion_observees: list[str], nsec: str
+    url: str,
+    inputs: list[TaInput],
+    deletion_observees: list[str],
+    nsec: str,
+    connections: int = PublishConfig.connections,
 ) -> ChildPublish:
     """`publish_events(url, sign_publish_events(...))` in a child process. Raises
     `PublishProcessDied` if the child ends without a result, and `RuntimeError`
@@ -92,7 +116,7 @@ async def publish_in_child(
     )
     assert process.stdin and process.stdout
     feed = asyncio.create_task(
-        _feed(process.stdin, url, inputs, deletion_observees, nsec)
+        _feed(process.stdin, url, inputs, deletion_observees, nsec, connections)
     )
     try:
         raw = await process.stdout.read()
@@ -129,14 +153,25 @@ async def _signed_events(
         if not line.endswith(b"\n"):
             raise EOFError("the server is gone")
         message = json.loads(line)
-        if isinstance(message, dict):
-            inputs, deletes = [], message["deletes"]
+        inputs: list[TaInput] = []
+        deletes: list[str] = []
+        if isinstance(message, list):
+            inputs = [TaInput(*row) for row in message]
+        elif "deletes" in message:
+            deletes = message["deletes"]
         else:
-            inputs, deletes = [TaInput(*row) for row in message], []
+            return
         async for event in sign_publish_events(inputs, deletes, keys, sign_timing):
             yield event
-        if isinstance(message, dict):
-            return
+
+
+def _die_with_parent() -> None:
+    """The kernel kills this process when the thread that started it ends, for a
+    server that is killed and can't do it. Before it has read anything, so a server
+    gone by now left it at most a pipe's worth, then EOF."""
+    if sys.platform == "linux":
+        PR_SET_PDEATHSIG = 1
+        ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
 
 
 async def _exit_with_parent(stdin: asyncio.StreamReader) -> None:
@@ -145,7 +180,7 @@ async def _exit_with_parent(stdin: asyncio.StreamReader) -> None:
 
 
 async def _run_child() -> dict[str, Any]:
-    stdin = asyncio.StreamReader(limit=_LINE_LIMIT)
+    stdin = asyncio.StreamReader(limit=_READ_AHEAD // 2)  # it pauses at twice this
     await asyncio.get_running_loop().connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(stdin), sys.stdin
     )
@@ -165,7 +200,9 @@ async def _run_child() -> dict[str, Any]:
         watch.append(asyncio.create_task(_exit_with_parent(stdin)))
 
     async with LoopProbe(interval_s=0.05, rss_every=1) as probe:
-        stats = await publish_events(header["url"], events())
+        stats = await publish_events(
+            header["url"], events(), PublishConfig(connections=header["connections"])
+        )
     return {
         "stats": asdict(stats),
         "sign_cpu": sign_timing.get("sign_cpu", 0.0),
@@ -174,12 +211,13 @@ async def _run_child() -> dict[str, Any]:
 
 
 def main() -> None:
+    _die_with_parent()
     # stdout is the result's alone: log lines, which the loggers send there, go
     # to stderr, the server's own.
     result_fd = os.dup(1)
     os.dup2(2, 1)
     try:
-        result = asyncio.run(_run_child())
+        result = _run(_run_child())
     except Exception as e:
         result = {"error": f"{type(e).__name__}: {e}"}
     with os.fdopen(result_fd, "wb") as out:

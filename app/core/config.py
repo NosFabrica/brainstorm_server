@@ -209,6 +209,10 @@ class Settings(BaseSettings):
     # so signing doesn't slow the API; smaller ones cost less than starting it.
     # 0 = never, always in the server's own process.
     ta_publish_process_threshold: int = Field(default=2000)
+    # How many child processes a large run is split over: one per 10,000 TAs, up to
+    # this many, and never more than the CPUs less one, which is the server's own.
+    # ~50 MB each. A container's CPU limit isn't seen: set 1 where it is below 2.
+    ta_publish_max_processes: int = Field(default=2)
     # Scorecard write mode (named when scores were Neo4j properties). True (default) =
     # every scorecard each run; False = only the ones that changed.
     neo4j_full_write: bool = Field(default=True)

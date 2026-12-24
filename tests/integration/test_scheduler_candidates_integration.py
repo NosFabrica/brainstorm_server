@@ -7,7 +7,8 @@ import random
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.dialects import postgresql
 
 from app.core.database import async_session_factory, engine
 from app.db_models import (
@@ -15,6 +16,10 @@ from app.db_models import (
     BrainstormRequest,
     CompromisedPubkey,
     Scheduling,
+)
+from app.repos.brainstorm_request_repo import (
+    failed_run_condition,
+    in_pipeline_condition,
 )
 from app.repos.scheduler_repo import load_scheduler_candidates_on_db
 from app.services.scheduler import SchedulerCandidate, request_in_pipeline
@@ -44,15 +49,32 @@ def _run(pubkey: str | None, rng: random.Random, statuses: list[str]):
     )
 
 
-def _expected(nsec, runs, policy) -> SchedulerCandidate | None:
+def _expected(nsec, runs, policy, failures_since) -> SchedulerCandidate | None:
     if any(request_in_pipeline(r.status, r.status_ta_publication) for r in runs):
         return None
-    successes = [r.updated_at for r in runs if r.status == "success"]
+    # A run whose publish failed is a failed run: its calculation succeeded, but
+    # the user's Scores are as old as before.
+    successes = [
+        r.updated_at
+        for r in runs
+        if r.status == "success" and r.status_ta_publication == "success"
+    ]
     failures = [
         r.updated_at
         for r in runs
-        if r.status == "failure" and (r.error or {}).get("code") != "NO_ELIGIBLE_USERS"
+        if (r.status == "success" and r.status_ta_publication == "failure")
+        or (
+            r.status == "failure"
+            and (r.error or {}).get("code") != "NO_ELIGIBLE_USERS"
+        )
     ]
+    # Whose last failure is older than any backoff is reported as having none.
+    if not any(
+        r.updated_at >= failures_since
+        for r in runs
+        if "failure" in (r.status, r.status_ta_publication)
+    ):
+        failures = []
     since = max(successes, default=None)
     return SchedulerCandidate(
         pubkey=nsec.pubkey,
@@ -67,8 +89,10 @@ def _expected(nsec, runs, policy) -> SchedulerCandidate | None:
 
 @pytest.mark.parametrize("aware_columns", [False, True])
 @pytest.mark.parametrize("seed", range(3))
-def test_the_query_agrees_with_the_rule(seed, aware_columns):
+@pytest.mark.parametrize("since_hour", [0, 8])
+def test_the_query_agrees_with_the_rule(seed, aware_columns, since_hour):
     rng = random.Random(seed)
+    failures_since = START + timedelta(hours=since_hour)
 
     async def body():
         await engine.dispose()
@@ -108,7 +132,8 @@ def test_the_query_agrees_with_the_rule(seed, aware_columns):
                     runs = [_run(pubkey, rng, statuses) for _ in range(i % 6)]
                     if i % 5:
                         for run in runs:
-                            run.status_ta_publication = "success"
+                            if run.status_ta_publication == "waiting":
+                                run.status_ta_publication = "success"
                     db.add(nsec)
                     db.add_all(runs)
                     compromised = i % 11 == 10
@@ -121,7 +146,9 @@ def test_the_query_agrees_with_the_rule(seed, aware_columns):
                                 added_by="x",
                             )
                         )
-                    candidate = _expected(nsec, runs, policy if i % 4 == 0 else None)
+                    candidate = _expected(
+                        nsec, runs, policy if i % 4 == 0 else None, failures_since
+                    )
                     if candidate and not compromised and pubkey != PLATFORM:
                         expected[pubkey] = candidate
                 # Runs of nobody in particular belong to no candidate.
@@ -134,6 +161,7 @@ def test_the_query_agrees_with_the_rule(seed, aware_columns):
                     default_priority=1,
                     default_interval_seconds=86400,
                     default_enabled=True,
+                    failures_since=failures_since,
                 )
                 return expected, [c for c in found if c.pubkey in set(pubkeys)]
             finally:
@@ -147,3 +175,32 @@ def test_the_query_agrees_with_the_rule(seed, aware_columns):
     assert any(c.consecutive_failures > 1 for c in found)
     assert any(c.last_failed_at and c.consecutive_failures == 0 for c in found)
     assert 0 < len(expected) < 150
+
+
+@pytest.mark.parametrize(
+    "condition, index",
+    [
+        (in_pipeline_condition, "ix_brainstorm_request_in_pipeline"),
+        (failed_run_condition, "ix_brainstorm_request_failed"),
+    ],
+)
+def test_a_partial_index_covers_the_condition(condition, index):
+    """Their SQL is written twice. Were they to differ, the query would still be
+    right, but read the whole table every cycle."""
+    statement = select(BrainstormRequest.pubkey).where(condition())
+    sql = statement.compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    )
+
+    async def body():
+        await engine.dispose()
+        async with async_session_factory() as db:
+            try:
+                await db.execute(text("SET LOCAL enable_seqscan = off"))
+                plan = await db.execute(text(f"EXPLAIN {sql}"))
+                return "\n".join(plan.scalars())
+            finally:
+                await db.rollback()
+                await engine.dispose()
+
+    assert index in asyncio.run(body())

@@ -198,7 +198,9 @@ def test_has_grapevine_is_whether_the_user_follows_someone(monkeypatch):
     assert asyncio.run(loop.has_grapevine("b")) is False
 
 
-def _admitted_by_a_cycle(monkeypatch, candidates, following, target=5):
+def _admitted_by_a_cycle(
+    monkeypatch, candidates, following, target=5, alone_until=None
+):
     """The pubkeys one `_run_cycle` admits, in order, and the batches it asked
     the graph about."""
     from contextlib import asynccontextmanager
@@ -236,6 +238,9 @@ def _admitted_by_a_cycle(monkeypatch, candidates, following, target=5):
     monkeypatch.setattr(loop.neo4j_driver, "session", session)
     monkeypatch.setattr(loop, "pubkeys_following_someone", ask)
     monkeypatch.setattr(loop, "_admitted_counts", {})
+    if alone_until is None:
+        alone_until = {}
+    monkeypatch.setattr(loop, "_alone_until", alone_until)
     enqueue = AsyncMock()
     monkeypatch.setattr(loop, "create_brainstorm_request", enqueue)
 
@@ -267,6 +272,31 @@ def test_a_cycle_asks_about_many_candidates_at_once(monkeypatch):
 
     assert admitted == ["high", "a"]  # highest lane first, then the next eligible
     assert [len(b) for b in batches] == [1, loop.FOLLOWS_CHECK_BATCH, 3]
+
+
+def test_who_follows_no_one_is_not_asked_about_every_cycle(monkeypatch):
+    from app.cronjobs import scheduler as loop
+
+    people = ["alone", "a"]
+    alone: dict[str, float] = {}
+
+    def cycle(following):
+        return _admitted_by_a_cycle(
+            monkeypatch,
+            [_cand(pubkey=p) for p in people],
+            following,
+            alone_until=alone,
+        )
+
+    assert cycle({"a"}) == (["a"], [["alone", "a"]])
+    # Only the ones it doesn't know: a follow list can be emptied.
+    assert cycle({"a"}) == (["a"], [["a"]])
+
+    # Later they follow someone, and are asked about again.
+    now = loop.time.monotonic()
+    monkeypatch.setattr(loop.time, "monotonic", lambda: now + loop.ALONE_SECONDS + 1)
+    assert cycle({"alone", "a"}) == (["alone", "a"], [["alone", "a"]])
+    assert alone == {}
 
 
 def _cycles(monkeypatch, body):
@@ -328,21 +358,45 @@ def test_a_lock_another_instance_took_is_not_released():
     assert redis.store == {SCHEDULER_LOCK_KEY: "instance-B"}
 
 
-def test_every_way_a_run_ends_wakes_the_scheduler(monkeypatch):
+def test_only_a_run_that_succeeded_wakes_the_scheduler(monkeypatch):
+    """A failure waits for the minute's cycle: with a relay or a worker down,
+    each failed run would otherwise start the next one at once."""
     from app.message_queue_tasks import message_queue_consumer as consumer
 
     woken = []
     monkeypatch.setattr(consumer, "wake_scheduler", lambda: woken.append(1))
 
-    async def works(*_args):
-        pass
+    async def failed(_message):
+        return False
 
-    async def breaks(*_args):
+    async def breaks(_message):
         raise RuntimeError("boom")
 
-    asyncio.run(consumer.ends_a_run(works)({}))
+    async def works(_message):
+        return True
+
+    asyncio.run(consumer.wakes_scheduler(failed)({}))
     try:
-        asyncio.run(consumer.ends_a_run(breaks)({}, "reason"))
+        asyncio.run(consumer.wakes_scheduler(breaks)({}))
     except RuntimeError:
         pass
-    assert len(woken) == 2
+    assert woken == []
+    asyncio.run(consumer.wakes_scheduler(works)({}))
+    assert len(woken) == 1
+
+
+def test_a_dropped_result_does_not_wake_the_scheduler(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.message_queue_tasks import message_queue_consumer as consumer
+
+    woken = []
+    monkeypatch.setattr(consumer, "wake_scheduler", lambda: woken.append(1))
+    monkeypatch.setattr(consumer, "_superseded_by", AsyncMock(return_value="left"))
+    handler, fail = AsyncMock(return_value=True), AsyncMock()
+
+    step = consumer.wakes_scheduler(consumer.unless_superseded(handler, fail))
+    asyncio.run(step({"private_id": 7}))
+
+    fail.assert_awaited_once()
+    assert woken == []

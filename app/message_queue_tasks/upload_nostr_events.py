@@ -1,9 +1,10 @@
 import asyncio
+import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from nostr_sdk import Client, Event, Keys, NostrSigner  # type: ignore
 
@@ -12,8 +13,17 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.db_models import BrainstormRequestStatus
 from app.message_queue_tasks.loop_probe import LoopProbe
-from app.message_queue_tasks.publish_process import PublishProcessDied, publish_in_child
-from app.message_queue_tasks.relay_publisher import PublishStats, publish_events
+from app.message_queue_tasks.publish_process import (
+    ChildPublish,
+    PublishProcessDied,
+    publish_in_child,
+)
+from app.message_queue_tasks.relay_publisher import (
+    PublishConfig,
+    PublishStats,
+    combined,
+    publish_events,
+)
 from app.message_queue_tasks.ta_signing import (
     DELETION_COORDS_PER_EVENT,
     SignedEvent,
@@ -301,6 +311,36 @@ def get_ta_inputs(
     )
 
 
+# TAs a child process must have to itself to be worth starting.
+TAS_PER_PROCESS = 10_000
+
+
+def _process_count(n_inputs: int) -> int:
+    """How many child processes to publish this many TAs with; 0 = none."""
+    threshold = settings.ta_publish_process_threshold
+    if threshold <= 0 or n_inputs < threshold:
+        return 0
+    most = min(settings.ta_publish_max_processes, _usable_cpus() - 1)
+    return max(1, min(most, n_inputs // TAS_PER_PROCESS))
+
+
+def _usable_cpus() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+async def _publish_here(
+    inputs: list[TaInput], deletion_observees: list[str], keys: Keys
+) -> ChildPublish:
+    sign_timing: dict[str, float] = {}
+    stats = await publish_events(
+        settings.nostr_upload_ta_events_relay,
+        sign_publish_events(inputs, deletion_observees, keys, sign_timing),
+    )
+    return ChildPublish(stats, sign_timing.get("sign_cpu", 0.0), None)
+
+
 async def _publish(
     inputs: list[TaInput],
     deletion_observees: list[str],
@@ -309,28 +349,69 @@ async def _publish(
     timings: dict[str, float],
     counts: dict[str, int | float],
 ) -> PublishStats:
-    """Sign and send the run's TAs, then its deletions. A large run does it in a
-    child process, so the requests this one serves don't wait on the signing."""
-    url = settings.nostr_upload_ta_events_relay
-    threshold = settings.ta_publish_process_threshold
-    if 0 < threshold <= len(inputs):
+    """Sign and send the run's TAs, then its deletions. A large run does it in
+    child processes, so the requests this one serves don't wait on the signing."""
+    n_children = _process_count(len(inputs))
+    counts["n_children"] = n_children
+
+    async def in_child(shard: list[TaInput], deletes: list[str]) -> ChildPublish:
         try:
-            child = await publish_in_child(url, inputs, deletion_observees, nsec)
+            part = await publish_in_child(
+                settings.nostr_upload_ta_events_relay,
+                shard,
+                deletes,
+                nsec,
+                # Together about what one opens: more made it no faster.
+                connections=max(2, PublishConfig.connections // n_children),
+            )
         except (PublishProcessDied, OSError) as e:
             # Sending it all again is safe: a TA replaces the one before it.
             logger.error(f"TA publish: {e!r}; publishing in the server's process")
-            counts["child_died"] = 1
-        else:
-            timings["sign_cpu"] = round(child.sign_cpu, 3)
-            if child.rss_peak_mb is not None:
-                counts["child_rss_peak_mb"] = round(child.rss_peak_mb)
-            return child.stats
-    sign_timing: dict[str, float] = {}
-    stats = await publish_events(
-        url, sign_publish_events(inputs, deletion_observees, keys, sign_timing)
-    )
-    timings["sign_cpu"] = round(sign_timing.get("sign_cpu", 0.0), 3)
-    return stats
+            counts["child_died"] = counts.get("child_died", 0) + 1
+            return await _publish_here(shard, deletes, keys)
+        fed = len(shard) - (-len(deletes) // DELETION_COORDS_PER_EVENT)
+        if not part.stats.aborted and part.stats.n_events != fed:
+            raise RuntimeError(
+                f"publish process sent {part.stats.n_events} of {fed} events"
+            )
+        return part
+
+    if n_children == 0:
+        parts = [await _publish_here(inputs, deletion_observees, keys)]
+    elif n_children == 1:
+        parts = [await in_child(inputs, deletion_observees)]
+    else:
+        # Dealt out in turn, so the highest Influence still goes first.
+        parts = await _all_or_none(
+            [in_child(inputs[i::n_children], []) for i in range(n_children)]
+        )
+        # After every TA, as in one stream, and only if they all landed: few events,
+        # each with one signature.
+        landed = not any(p.stats.aborted or p.stats.n_unacked for p in parts)
+        if deletion_observees and landed:
+            parts.append(await _publish_here([], deletion_observees, keys))
+
+    timings["sign_cpu"] = round(sum(part.sign_cpu for part in parts), 3)
+    peaks = [part.rss_peak_mb for part in parts if part.rss_peak_mb is not None]
+    if peaks:
+        counts["child_rss_peak_mb"] = round(max(peaks))
+    return combined([part.stats for part in parts])
+
+
+async def _all_or_none(
+    parts: list[Coroutine[Any, Any, ChildPublish]],
+) -> list[ChildPublish]:
+    """Run them together. One that raises, or a cancellation, ends the others,
+    their processes included, before this returns."""
+    tasks = [asyncio.create_task(part) for part in parts]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            # Not twice: a second would cut its wait for the process to end short.
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _publish_counts(stats: PublishStats) -> dict[str, int]:
@@ -436,7 +517,8 @@ async def ensure_assistant_kind0_published(
         await _kind0_task(observer)
 
 
-async def process_nostr_upload_message(message: dict):
+async def process_nostr_upload_message(message: dict) -> bool:
+    """Publish a run's TAs; whether every one of them landed."""
     # is_success = message["result"]["success"]
 
     # if not is_success:
@@ -460,7 +542,7 @@ async def process_nostr_upload_message(message: dict):
                     status=BrainstormRequestStatus.SUCCESS,
                 )
                 await db.commit()
-        return
+        return bool(assertions.get("success"))
     observer = assertions["observer"]
     timings: dict[str, float] = {}
     counts: dict[str, int | float] = {"n_scorecards": len(scorecards)}
@@ -614,6 +696,7 @@ async def process_nostr_upload_message(message: dict):
                 await db.commit()
 
         _log_publish_timing(run_id, observer, timings, counts, run_start)
+        return True
     except Exception as e:
         logger.error(f"Error on request {run_id} , {e}")
         _log_publish_timing(run_id, observer, timings, counts, run_start, error=str(e))
@@ -625,3 +708,4 @@ async def process_nostr_upload_message(message: dict):
             )
 
             await db.commit()
+        return False

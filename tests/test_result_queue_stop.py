@@ -22,8 +22,19 @@ class FakeRedis:
         self.lists = {queue: list(messages), processing_list(queue): []}
         self.on_take = None
 
-    async def lmove(self, src, dst, where_from, where_to):
-        return None
+    async def lrange(self, name, start, end):
+        return list(self.lists[name])
+
+    async def llen(self, name):
+        return len(self.lists[name])
+
+    async def eval(self, script, _numkeys, *args):
+        """The queue's scripts, for the only consumer there is."""
+        if script is result_queue._REQUEUE:
+            processing, queue, _lease, raw, _holder = args
+            self.lists[processing].remove(raw)
+            self.lists[queue].insert(0, raw)
+        return 1
 
     async def blmove(self, src, dst, timeout):
         if not self.lists[src]:
@@ -46,31 +57,6 @@ class FakeRedis:
 
     async def delete(self, *keys):
         return 0
-
-    def pipeline(self, transaction=True):
-        return _Pipeline(self)
-
-
-class _Pipeline:
-    def __init__(self, redis: FakeRedis):
-        self.redis = redis
-        self.ops: list = []
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    def lpush(self, name, value):
-        self.ops.append(lambda: self.redis.lists[name].insert(0, value))
-
-    def lrem(self, name, count, value):
-        self.ops.append(lambda: self.redis.lists[name].remove(value))
-
-    async def execute(self):
-        for op in self.ops:
-            op()
 
 
 @pytest.fixture(autouse=True)

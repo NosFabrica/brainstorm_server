@@ -11,6 +11,7 @@ import os
 import signal
 from collections.abc import Callable, Coroutine
 
+from app.core.database import in_background
 from app.core.loggr import loggr
 
 logger = loggr.get_logger(__name__)
@@ -56,6 +57,8 @@ class BackgroundTasks:
         return task
 
     async def _watched(self, name: str, coro: Coroutine) -> None:
+        # In this task's own context, so its starter's sessions are unaffected.
+        in_background.set(True)
         try:
             await coro
         except BaseException:
