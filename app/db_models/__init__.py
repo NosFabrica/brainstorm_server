@@ -144,6 +144,13 @@ class BrainstormRequest(TimestampMixin, Base):
         Boolean, nullable=True, server_default="false"
     )
 
+    __table_args__ = (
+        Index(
+            "ix_brainstorm_request_pubkey_created_at", "pubkey", text("created_at DESC")
+        ),
+        Index("ix_brainstorm_request_created_at", text("created_at DESC")),
+    )
+
 
 class BrainstormNostrRelayTransfer(TimestampMixin, Base):
     __tablename__ = "brainstorm_nostr_relay_transfer"

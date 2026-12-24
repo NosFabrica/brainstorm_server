@@ -37,6 +37,9 @@ The GrapeRank job ledger. One row per requested run.
 
 Status transitions are owned by `brainstorm_request_repo` setters.
 
+Indexes: `(pubkey, created_at DESC)` for one person's runs, `(created_at DESC)` for the admin lists.
+The Scheduler's candidate query reads the whole table once, grouped by pubkey, and uses neither.
+
 ### `BrainstormNostrRelayTransfer` — `brainstorm_nostr_relay_transfer`
 
 Per-kind cursor for the relay-sync workflow (see
