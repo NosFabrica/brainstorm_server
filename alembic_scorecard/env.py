@@ -14,7 +14,8 @@ from app.core.scorecard_database import MIGRATION_SERVER_SETTINGS
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # The app's own loggers too: the wait for the migration lock is one of them.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 VERSION_TABLE = "alembic_version_scorecard"
 
