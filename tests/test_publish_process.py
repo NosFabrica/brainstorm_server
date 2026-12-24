@@ -103,6 +103,42 @@ def test_everything_is_signed_sent_and_counted(spawned):
         assert event["pubkey"] == keys.public_key().to_hex()
 
 
+def test_a_relay_that_rejects_some_is_counted_by_reason():
+    """The reasons cross from the child as JSON: one that couldn't lost the whole
+    result, and the server sent everything again."""
+
+    async def run():
+        refused: set[str] = set()
+
+        async def relay(ws):
+            async for raw in ws:
+                event = json.loads(raw)[1]
+                observee = event["tags"][0][1]
+                ok = observee not in {i.observee for i in _inputs(3)}
+                if not ok:
+                    refused.add(observee)
+                reason = "" if ok else "blocked: not here"
+                await ws.send(json.dumps(["OK", event["id"], ok, reason]))
+
+        async with websockets.serve(relay, "localhost", 0, compression=None) as server:
+            port = server.sockets[0].getsockname()[1]
+            child = await asyncio.wait_for(
+                publish_in_child(
+                    f"ws://localhost:{port}",
+                    _inputs(10),
+                    [],
+                    Keys.generate().secret_key().to_hex(),
+                ),
+                TIMEOUT,
+            )
+        return refused, child.stats
+
+    refused, stats = asyncio.run(run())
+    assert len(refused) == 3
+    assert (stats.n_events, stats.n_acked, stats.n_failed) == (10, 7, 3)
+    assert set(stats.rejected) == {"blocked"} and stats.rejected["blocked"] >= 3
+
+
 def test_the_nsec_is_in_neither_the_arguments_nor_the_environment(spawned):
     keys = Keys.generate()
     secrets = (keys.secret_key().to_hex(), keys.secret_key().to_bech32())
@@ -180,9 +216,9 @@ def test_a_child_whose_server_is_gone_exits(fed):
             stdout=subprocess.PIPE,
             cwd=ROOT,
         )
-        child.stdin.write(publish_process._line(
-                {"url": url, "nsec": "11" * 32, "connections": 4}
-            ))
+        child.stdin.write(
+            publish_process._line({"url": url, "nsec": "11" * 32, "connections": 4})
+        )
         child.stdin.write(publish_process._line(_inputs(1)))
         if fed == "all":
             child.stdin.write(publish_process._line({"end": True}))
@@ -229,9 +265,7 @@ def test_the_server_is_held_back_by_a_slow_relay():
 
     async def body(relay, url):
         n = 100 * FEED_BATCH
-        publish = asyncio.create_task(
-            publish_in_child(url, _inputs(n), [], "11" * 32)
-        )
+        publish = asyncio.create_task(publish_in_child(url, _inputs(n), [], "11" * 32))
         await _all_in_flight(relay)
         feeding = [t for t in asyncio.all_tasks() if "_feed" in repr(t.get_coro())]
         publish.cancel()

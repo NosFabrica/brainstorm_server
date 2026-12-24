@@ -204,7 +204,8 @@ async def _run_child() -> dict[str, Any]:
             header["url"], events(), PublishConfig(connections=header["connections"])
         )
     return {
-        "stats": asdict(stats),
+        # A plain dict: `asdict` rebuilds a Counter from its pairs, counting those.
+        "stats": {**asdict(stats), "rejected": dict(stats.rejected)},
         "sign_cpu": sign_timing.get("sign_cpu", 0.0),
         "rss_peak_mb": probe.rss_peak_mb,
     }
@@ -217,11 +218,11 @@ def main() -> None:
     result_fd = os.dup(1)
     os.dup2(2, 1)
     try:
-        result = _run(_run_child())
+        result = _line(_run(_run_child()))
     except Exception as e:
-        result = {"error": f"{type(e).__name__}: {e}"}
+        result = _line({"error": f"{type(e).__name__}: {e}"})
     with os.fdopen(result_fd, "wb") as out:
-        out.write(_line(result))
+        out.write(result)
 
 
 if __name__ == "__main__":
