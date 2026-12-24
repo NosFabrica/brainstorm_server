@@ -18,16 +18,22 @@ result consumers stop first (see below).
 `run:summary`, `run:assertions` and `run:scorecards` carry an
 envelope `{private_id, result_key}`; the worker stores each queue's part of the run under its own
 `result_key`. Each consumer `BLMOVE`s into `<queue>:processing`, acks after the handler, then
-deletes its payload (7d TTL only catches leaks). On start, `:processing` is requeued at the head, so a
-consumer killed mid-handler retries; after `MAX_ATTEMPTS` the stage is marked `FAILURE`, as is a
-missing payload. Handler exceptions are not retried. Inline `result` messages (failure results)
-still work. **Assumes one consumer per queue** — recovery would steal a live replica's message.
+deletes its payload (7d TTL only catches leaks). After `MAX_ATTEMPTS` interrupted attempts the stage is
+marked `FAILURE`, as is a missing payload. Handler exceptions are not retried. Inline `result` messages
+(failure results) still work.
+
+**Leases.** While it handles a message the consumer holds `<queue>:lease:<result_key>` (60 s, renewed every 15 s).
+Between messages every consumer requeues, at the head, what lies in `:processing` without a lease: a killed server's
+message is taken up again at most a minute later, a cancelled one's at once. What another server holds is left alone,
+and the consumer takes nothing until it is done, so runs stay in order. A rolling deploy needs this: the new server is
+up while the old one is still publishing. A server from before leases holds none, so the deploy that brings them in can
+still handle a message twice.
 
 **Stopping.** On SIGTERM (`stop_taking`) the result consumers take nothing more; a message
 taken as the signal lands goes back to the head of its queue. The lifespan then waits up to
-`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand, because the replacing
-server has already run its start-up recovery and would not find it. That wait must stay below
-the deployment's `terminationGracePeriodSeconds`.
+`RESULT_DRAIN_SECONDS` (`app/api.py`) for a message already in hand; the replacing server waits
+for it too, and would have to start a cut-off one over. That wait must stay below the deployment's
+`terminationGracePeriodSeconds`.
 
 ## process_strfry_event.py
 
@@ -104,7 +110,7 @@ Below ~1000 TAs starting the child (0.25 s of CPU) costs more than it saves.
   timing line, and the publish is done over in the server's process. Sending a TA twice is safe. An error it reports,
   or events the relay didn't take, fail the run as they do in process.
 - **It never outlives the publish.** Cancelled (the drain ran out), the server kills it; the result is still in
-  `:processing` and is handled at the next start. If the server itself is killed, the child sees its stdin close.
+  `:processing`, its lease given up, and the next server handles it. If the server itself is killed, the child sees its stdin close.
 - SIGTERM reaches only the server (it has its own session), so a publish in hand finishes within `RESULT_DRAIN_SECONDS`.
 
 ### Relay publishing (`relay_publisher.py`)

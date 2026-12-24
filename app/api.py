@@ -65,6 +65,8 @@ install_access_log_redaction()
 # How long a stopping server waits for a result it has already taken. Keep it
 # below the deployment's termination grace period.
 RESULT_DRAIN_SECONDS = 150
+# And, once cut off, for its child processes to be ended and its lease given up.
+RESULT_CANCEL_SECONDS = 5
 
 openapi_url = None
 docs_url = None
@@ -161,11 +163,13 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         # Graceful shutdown
-        # A result already taken is finished first: the next server has done
-        # its recovery and would not find it.
+        # A result already taken is finished first: the next server waits for it,
+        # and would only start it over.
         stop_taking()
         await asyncio.wait(result_consumers, timeout=RESULT_DRAIN_SECONDS)
         background.cancel_all()
+        # One cut off here gives its lease up, so the next server takes it at once.
+        await asyncio.wait(result_consumers, timeout=RESULT_CANCEL_SECONDS)
         await asyncio.gather(
             support_diagnostics_task, user_id_check_task, return_exceptions=True
         )
