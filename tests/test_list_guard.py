@@ -155,3 +155,14 @@ def test_a_newer_list_landing_while_this_one_creates_the_author_rolls_it_back(id
 
     assert not any("follows_event" in cypher for cypher, _ in graph.writes)
     assert "SET pub._lock" in graph.reads[-1]
+
+
+def test_only_an_applied_list_forgets_its_authors_held_sections(ids, monkeypatch):
+    told: list = []
+    monkeypatch.setattr(mod.graph_members, "forget_author", told.append)
+    monkeypatch.setattr(mod, "forget_subjects", told.extend)
+    graph = _Graph((ID_HIGH, 10))
+    asyncio.run(mod.process_event_kind_3(graph, _kind3(9)))
+    assert told == []
+    asyncio.run(mod.process_event_kind_3(graph, _kind3(11)))
+    assert told == [AUTHOR, AUTHOR]

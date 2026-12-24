@@ -262,7 +262,8 @@ class UserOverviewData(BaseModel):
     # tier, so there's no separate flag.
     tier: str | None = None
     flagged_by_observer: bool
-    flagged_count: int
+    # None when the caller asked for it to be left out.
+    flagged_count: int | None
     counts: UserConnectionCounts
     # The subject's key is marked compromised (`/compromised/{pubkey}` has the
     # proof and successor). From an in-process cache, at most 30 s behind.

@@ -95,9 +95,14 @@ property, and lengthens every sibling.
   Community cannot require the property, so every service that creates user
   nodes (the server, graph-streamer, the profile resolver) must follow the id
   rule, and a nightly check counts nodes without one.
-- The House Observer has no special case; its Scorecards are rows like any other.
+- The House Observer has no special case in storage; its Scorecards are rows like
+  any other. Its finished profile answers are held up to a minute in the server
+  (`services/house_answers.py`, 2026-12-24): everyone not signed in reads them.
 - Verified-reporter and Verified-muter counts stay live: Neo4j returns the
-  reporter ids, Postgres counts those above the Observer's current cutoff.
+  reporter ids, Postgres counts those above the Observer's current cutoff. Since
+  2026-12-24 the server holds every REPORTS edge and the ids of recently read
+  sections (`repos/graph_members.py`), checked on each request against the
+  graph's stored edge counts, so the graph is still what decides.
 - The table is filled to 85% so a changed Scorecard is rewritten in place. Fill
   cannot change without rewriting the table. An index that contains Influence
   would end in-place rewrites.

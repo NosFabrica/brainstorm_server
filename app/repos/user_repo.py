@@ -1,3 +1,6 @@
+import asyncio
+from array import array
+from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
 from neo4j import AsyncManagedTransaction
@@ -8,6 +11,17 @@ from neo4j.exceptions import ClientError
 from app.core.score_algorithms import GRAPERANK_ALERTS, GRAPERANK_FLAGGED
 from app.core.tier_thresholds import FLAGGED_TIER, classify_tier
 from app.neo4j_db.query_timeout import timed
+from app.repos.graph_members import (
+    SECTION_NAMES,
+    SECTIONS,
+    Degrees,
+    Subject,
+    forget_author,
+    read_degrees,
+    read_sections,
+    report_edges,
+    section_name,
+)
 from app.repos.scorecard_repo import (
     NO_SCORE,
     Members,
@@ -61,18 +75,10 @@ async def pubkeys_following_someone(
 # ----------------- overview / stats / paginated connections -----------------
 #
 # Notes on the Cypher patterns below:
-# - Match pattern direction "in" = (other)-[:REL]->(user); "out" = (user)-[:REL]->(other).
+# - Direction "in" = (other)-[:REL]->(user); "out" = (user)-[:REL]->(other).
 # - Scores are never read here: Cypher answers "who", by `user_id`.
 # - Never alias a value as `inf`, `infinity` or `nan`: Cypher reads those as the
 #   float literals, so `WITH x AS inf` yields Infinity on every row.
-
-
-def _scoped_match_pattern(rel_type: str, direction: str) -> str:
-    """MATCH pattern assuming `user` is already bound in the surrounding scope
-    (e.g. inside a `CALL (user)` subquery)."""
-    if direction == "in":
-        return f"(other:NostrUser)-[:{rel_type}]->(user)"
-    return f"(user)-[:{rel_type}]->(other:NostrUser)"
 
 
 class CountsAndInfluence(NamedTuple):
@@ -99,7 +105,8 @@ class SubjectOverview(NamedTuple):
     muted_by: int
     reported_by: int
     flagged_by_observer: bool
-    flagged_count: int
+    # None when it was not asked for.
+    flagged_count: int | None
     tier: str | None
 
 
@@ -125,13 +132,6 @@ _COUNT_NAMES = (
 )
 _COUNTS = ", ".join(_COUNT_NAMES)
 _INBOUND_RELATIONS = ("FOLLOWS", "MUTES", "REPORTS")
-_NO_SUBJECT = SubjectOverview(
-    influence=None,
-    **dict.fromkeys(_COUNT_NAMES, 0),
-    flagged_by_observer=False,
-    flagged_count=0,
-    tier=None,
-)
 
 
 def _counts(record) -> dict[str, int]:
@@ -146,9 +146,9 @@ async def get_counts_and_influence(
     """Influence + the six counts, and nothing the verified line touches.
 
     The lean half of `get_subject_overview`, for callers surfacing
-    neither the flagged fields nor verified/tier — currently ORE-02. Skips the
-    flagged DISTINCT scan over every inbound edge, and takes no line, so the
-    caller needs no preset read. Need a line-driven field? Use the full query.
+    neither the flagged fields nor verified/tier — currently ORE-02. Reads no
+    reporter, and takes no line, so the caller needs no preset read. Need a
+    line-driven field? Use the full query.
     """
     query = f"""
     MATCH (user:NostrUser {{pubkey: $pubkey}}){_COUNT_BLOCKS}
@@ -189,11 +189,6 @@ def _live_reporter_count(
     return count
 
 
-# Only a neighbour with this many reporters can be flagged (GrapeRank's declared
-# rule), so only those leave the graph.
-FLAGGED_CANDIDATE_FILTER = f"size(reporters) >= {GRAPERANK_FLAGGED.at_least}"
-
-
 def _ids(*lists: list[dict]) -> list[int]:
     return [r["id"] for raters in lists for r in raters if r["id"] is not None]
 
@@ -205,48 +200,54 @@ async def get_subject_overview(
     *,
     verified_line: float,
     reporter_cutoff: float,
+    with_flagged_count: bool = True,
 ) -> SubjectOverview:
     """What `/overview` needs about one subject: its own Influence and tier, the
-    six counts, `flagged_by_observer` and a DISTINCT `flagged_count` across all
-    its relationships.
+    six counts, `flagged_by_observer` and, unless `with_flagged_count` is off, a
+    DISTINCT `flagged_count` across all its relationships. The count is the only
+    part that reads the subject's whole neighbourhood.
 
     The tier is against the follower cutoff (`verified_line`): the general
     trusted bar, since the subject isn't rating anyone here. "Flagged" is not
     verified (no Scorecard, or `<= verified_line`) AND reported by 2+ accounts
-    above `reporter_cutoff`, counted live. Only a neighbour with 2+ reporters can
-    be flagged, so only those leave the graph."""
+    above `reporter_cutoff`, counted live."""
     query = f"""
     MATCH (user:NostrUser {{pubkey: $pubkey}}){_COUNT_BLOCKS}
-    CALL (user) {{
-        MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)
-        WITH DISTINCT other
-        WITH other, {_reporter_ids("other")} AS reporters
-        WHERE {FLAGGED_CANDIDATE_FILTER}
-        RETURN collect({{id: other.user_id, reporters: reporters}}) AS candidates
-    }}
-    RETURN {_COUNTS}, candidates,
-        {_reporter_ids("user")} AS own_reporters
+    CALL () {{ MATCH ()-[r:REPORTS]->() RETURN count(r) AS reports }}
+    RETURN {_COUNTS}, reports, {_reporter_ids("user")} AS own_reporters
     """
     result = await session.run(timed(query), pubkey=pubkey)
     record = await result.single()
     if not record:
-        return _NO_SUBJECT
-    candidates = record["candidates"]
+        return SubjectOverview(
+            influence=None,
+            **dict.fromkeys(_COUNT_NAMES, 0),
+            flagged_by_observer=False,
+            flagged_count=0 if with_flagged_count else None,
+            tier=None,
+        )
+    counts = _counts(record)
     own_reporters = record["own_reporters"]
-    scored = await scores_by_id(
-        observer,
-        _ids(candidates, own_reporters, *(c["reporters"] for c in candidates)),
-    )
-    own = await scores_by_pubkey(observer, [pubkey])
-    influence = own.get(pubkey, NO_SCORE).influence
 
-    flagged_count = 0
-    for candidate in candidates:
-        uid = candidate["id"]
-        other = scored[uid][1].influence if uid is not None else None
-        live = _live_reporter_count(candidate["reporters"], scored, reporter_cutoff)
-        if classify_tier(other, live, verified_line) == FLAGGED_TIER:
-            flagged_count += 1
+    async def flagged_count() -> int | None:
+        if not with_flagged_count:
+            return None
+        degrees = Degrees(counts, record["reports"])
+        members = _flaggable(
+            await _sections_of(pubkey, observer, degrees, reporter_cutoff)
+        )
+        scored = await scores_by_id(observer, members.ids)
+        influences = [scored[uid][1].influence for uid in members.ids]
+        influences += [None] * len(members.no_id)
+        return sum(1 for i in influences if i is None or i <= verified_line)
+
+    # Each opens a session of its own.
+    scored, own, flagged = await asyncio.gather(
+        scores_by_id(observer, _ids(own_reporters)),
+        scores_by_pubkey(observer, [pubkey]),
+        flagged_count(),
+    )
+    influence = own.get(pubkey, NO_SCORE).influence
     tier = classify_tier(
         influence,
         _live_reporter_count(own_reporters, scored, reporter_cutoff),
@@ -254,9 +255,9 @@ async def get_subject_overview(
     )
     return SubjectOverview(
         influence=influence,
-        **_counts(record),
+        **counts,
         flagged_by_observer=tier == FLAGGED_TIER,
-        flagged_count=flagged_count,
+        flagged_count=flagged,
         tier=tier,
     )
 
@@ -288,8 +289,10 @@ async def get_trust_signals_for_pubkeys(
         pubkeys=pubkeys,
     )
     reporters = {record["pubkey"]: record["reporters"] async for record in result}
-    own = await scores_by_pubkey(observer, pubkeys)
-    scored = await scores_by_id(observer, _ids(*reporters.values()))
+    own, scored = await asyncio.gather(
+        scores_by_pubkey(observer, pubkeys),
+        scores_by_id(observer, _ids(*reporters.values())),
+    )
     out = {}
     for pk in pubkeys:
         influence = own.get(pk, NO_SCORE).influence
@@ -304,61 +307,61 @@ async def get_trust_signals_for_pubkeys(
 
 # ----------------- graph first -----------------
 #
-# The graph says who is in a section: every member's User id in one collected
-# list, and, for the few members anyone reports, their reporters' ids. The
-# Scorecard database then tiers, filters, sorts and pages
-# (`scorecard_repo.page_of_members` / `count_members`).
-
-_NO_ID_PUBKEY = "CASE WHEN other.user_id IS NULL THEN other.pubkey END"
+# The graph says who is in a section, by User id, and who reports whom
+# (`graph_members`, held for a short while and checked against the graph's own
+# counts on every request). The Scorecard database then tiers, filters, sorts
+# and pages (`scorecard_repo.page_of_members` / `count_members`).
 
 
-def _members_blocks(scan: str, suffix: str = "") -> str:
-    """One pass over `scan`: every member's id (collect drops the nulls, so a
-    node without an id lands in `no_id` by pubkey), and the reported members
-    with their reporters' ids."""
-    return f"""
-    CALL (user) {{
-        {scan}
-        WITH other, EXISTS {{ (:NostrUser)-[:REPORTS]->(other) }} AS is_reported
-        RETURN collect(other.user_id) AS ids{suffix},
-            collect({_NO_ID_PUBKEY}) AS no_id{suffix},
-            collect(CASE WHEN is_reported THEN {{
-                id: other.user_id, pk: {_NO_ID_PUBKEY}, r: {_reporter_ids("other")}
-            }} END) AS reported{suffix}
-    }}"""
+async def _live_counts_among(
+    subjects: Iterable[Iterable[Subject]],
+    reporters: dict[Subject, array],
+    observer: str,
+    cutoff: float,
+) -> dict[Subject, int]:
+    """Of everyone in `subjects`, those with a reporter the Observer scores
+    strictly above `cutoff`, and how many."""
+    reported: set[Subject] = set().union(*(reporters.keys() & s for s in subjects))
+    raters: set[int] = set().union(*(reporters[subject] for subject in reported))
+    above = await ids_above(observer, raters, cutoff)
+    counts = {
+        subject: len(above.intersection(reporters[subject])) for subject in reported
+    }
+    return {subject: count for subject, count in counts.items() if count}
 
 
-async def _members_from(
-    observer: str, record, suffixes: list[str], reporter_cutoff: float
+async def _sections_of(
+    pubkey: str, observer: str, degrees: Degrees, reporter_cutoff: float
 ) -> list[Members]:
-    """`Members` per section from a `_members_blocks` record, with each reported
-    member's live reporter count worked out from its reporters' scores."""
-    if record is None:
-        return [Members([], [], {}) for _ in suffixes]
-    scored = await scores_by_id(
-        observer,
-        {
-            uid
-            for suffix in suffixes
-            for reported in record[f"reported{suffix}"]
-            for uid in _ids(reported["r"])
-        },
+    """`Members` for each section in `degrees`, in its order. They share one
+    `live`, which covers them all."""
+    sections, reporters = await asyncio.gather(
+        read_sections(pubkey, degrees.sections), report_edges.current(degrees.reports)
     )
-    sections = []
-    for suffix in suffixes:
-        live: dict[int | str, int] = {}
-        for reported in record[f"reported{suffix}"]:
-            count = _live_reporter_count(reported["r"], scored, reporter_cutoff)
-            if count:
-                key = reported["id"] if reported["id"] is not None else reported["pk"]
-                live[key] = count
-        sections.append(Members(record[f"ids{suffix}"], record[f"no_id{suffix}"], live))
-    return sections
+    live = await _live_counts_among(
+        [*(s.ids for s in sections), *(s.no_id for s in sections)],
+        reporters,
+        observer,
+        reporter_cutoff,
+    )
+    return [Members(section.ids, section.no_id, live) for section in sections]
 
 
-async def _page_of_section(
+def _flaggable(sections: list[Members]) -> Members:
+    """Everyone in `sections`, once, with enough live reporters to be flagged
+    (GrapeRank's declared rule), whatever their Influence."""
+    live = sections[0].live
+    enough = [s for s, count in live.items() if count >= GRAPERANK_FLAGGED.at_least]
+    return Members(
+        [s for s in enough if isinstance(s, int)],
+        [s for s in enough if isinstance(s, str)],
+        live,
+    )
+
+
+async def _page_of_sections(
     session: AsyncNeoSession,
-    scan: str,
+    names: Sequence[str],
     pubkey: str,
     observer: str,
     limit: int,
@@ -372,19 +375,14 @@ async def _page_of_section(
     tier: str | None,
     with_total: bool,
 ) -> tuple[list[UserConnectionItem], tuple[float, str] | None, int | None]:
-    result = await session.run(
-        timed(f"""
-        MATCH (user:NostrUser {{pubkey: $pubkey}}){_members_blocks(scan)}
-        RETURN ids, no_id, reported
-        """),
-        pubkey=pubkey,
-    )
-    (members,) = await _members_from(
-        observer, await result.single(), [""], reporter_cutoff
-    )
+    """A page of one section, or of the flagged members of several."""
+    degrees = await read_degrees(session, pubkey, names)
+    if degrees is None:
+        return [], None, 0 if with_total else None
+    members = await _sections_of(pubkey, observer, degrees, reporter_cutoff)
     rows, total = await page_of_members(
         observer,
-        members,
+        _flaggable(members) if tier == FLAGGED_TIER else members[0],
         verified_line=verified_line,
         order=order,
         limit=limit,
@@ -450,10 +448,9 @@ async def get_paginated_section_connections(
     the cursor.
     Returns (items, last_record_cursor_or_none, total_or_none).
     """
-    scoped_pattern = _scoped_match_pattern(rel_type, direction)
-    return await _page_of_section(
+    return await _page_of_sections(
         session,
-        f"MATCH {scoped_pattern}",
+        [section_name(rel_type, direction)],
         pubkey,
         observer,
         limit,
@@ -491,10 +488,9 @@ async def get_paginated_flagged_connections(
     One pass yields both the page and the DISTINCT flagged total; `with_total`
     only decides whether the total is returned.
     Returns (items, last_record_cursor_or_none, total_or_none)."""
-    return await _page_of_section(
+    return await _page_of_sections(
         session,
-        "MATCH (other:NostrUser)-[:FOLLOWS|MUTES|REPORTS]-(user)\n"
-        "            WITH DISTINCT other",
+        SECTION_NAMES,
         pubkey,
         observer,
         limit,
@@ -509,41 +505,18 @@ async def get_paginated_flagged_connections(
     )
 
 
-_STATS_KINDS: list[tuple[str, str, str]] = [
-    ("followed_by", "FOLLOWS", "in"),
-    ("following", "FOLLOWS", "out"),
-    ("muted_by", "MUTES", "in"),
-    ("muting", "MUTES", "out"),
-    ("reported_by", "REPORTS", "in"),
-    ("reporting", "REPORTS", "out"),
-]
+_STATS_KINDS = SECTIONS
 
 
 async def _members_of_every_section(
     session: AsyncNeoSession, pubkey: str, observer: str, reporter_cutoff: float
 ) -> list[Members] | None:
-    """The six sections' members, in `_STATS_KINDS` order, from one round trip;
-    None when the user has no node."""
-    names = [name for name, _, _ in _STATS_KINDS]
-    blocks = "".join(
-        _members_blocks(
-            f"MATCH {_scoped_match_pattern(rel_type, direction)}", f"_{name}"
-        )
-        for name, rel_type, direction in _STATS_KINDS
-    )
-    fields = ", ".join(
-        f"{field}_{name}" for name in names for field in ("ids", "no_id", "reported")
-    )
-    result = await session.run(
-        timed(f"MATCH (user:NostrUser {{pubkey: $pubkey}}){blocks}\nRETURN {fields}"),
-        pubkey=pubkey,
-    )
-    record = await result.single()
-    if record is None:
+    """The six sections' members, in `_STATS_KINDS` order; None when the user has
+    no node."""
+    degrees = await read_degrees(session, pubkey, SECTION_NAMES)
+    if degrees is None:
         return None
-    return await _members_from(
-        observer, record, [f"_{name}" for name in names], reporter_cutoff
-    )
+    return await _sections_of(pubkey, observer, degrees, reporter_cutoff)
 
 
 async def get_all_section_stats(
@@ -592,8 +565,10 @@ async def get_user_graph_data(
     )
     if sections is None:
         return UserGraphData(influence=None, **{name: [] for name in names})
-    scored = await scores_by_id(observer, {uid for m in sections for uid in m.ids})
-    own = await scores_by_pubkey(observer, [pubkey])
+    scored, own = await asyncio.gather(
+        scores_by_id(observer, {uid for m in sections for uid in m.ids}),
+        scores_by_pubkey(observer, [pubkey]),
+    )
 
     def rows(members: Members) -> list[UserConnection]:
         known = [
@@ -656,21 +631,13 @@ async def get_top_inbound_by_influence(
     if relation not in _INBOUND_RELATIONS:
         raise ValueError(f"Unsupported relation: {relation}")
 
-    result = await session.run(
-        timed(f"""
-        MATCH (other:NostrUser)-[:{relation}]->(user:NostrUser {{pubkey: $pubkey}})
-        RETURN collect(other.user_id) AS ids, collect({_NO_ID_PUBKEY}) AS no_id
-        """),
-        pubkey=pubkey,
-    )
-    record = await result.single()
+    degrees = await read_degrees(session, pubkey, [section_name(relation, "in")])
+    if degrees is None:
+        return []
+    (section,) = await read_sections(pubkey, degrees.sections)
     rows, _ = await page_of_members(
         observer_pubkey,
-        (
-            Members(record["ids"], record["no_id"], {})
-            if record
-            else Members([], [], {})
-        ),
+        Members(section.ids, section.no_id, {}),
         verified_line=0.0,
         order="desc",
         limit=int(limit),
@@ -773,16 +740,18 @@ async def get_shortest_follow_hops(
 #
 # Two things keep step (1) off a full label scan:
 #
-#   Anchoring. Candidates are reached *through* the REPORTS edge instead of by
-#   scanning :NostrUser. Only a reported pubkey can clear N >= 4, and the
+#   Anchoring. Candidates come from the REPORTS edges (`graph_members`), never
+#   from scanning :NostrUser. Only a reported pubkey can clear N >= 4, and the
 #   reported set is orders of magnitude smaller than the node count.
 #
 #   Prefiltering. The floor term is non-negative, so N >= 4 for everyone and
 #   `verified_reporter_count >= 5` is a superset of every possible alert. It
 #   applies before any arithmetic without dropping a qualifying row.
 #
-# Retraction is fully live: the reporter count is counted off live REPORTS
-# edges under the observer's reporter cutoff, not read from a stored count.
+# Retraction is live: the reporter count is counted off the REPORTS edges under
+# the observer's reporter cutoff, not read from a stored count. The process holds
+# those edges and reads them again when the graph's own count of them moves
+# (`graph_members.ReportEdges`), so a retraction shows within seconds.
 #
 # Section membership uses the live (observer)-[:FOLLOWS]->(bob) edge, NOT the
 # Scorecard's `hops = 1`. The edge is maintained by kind-3 ingest (seconds
@@ -830,53 +799,49 @@ async def get_network_alert_candidates(
 
     The reporter count is live, over REPORTS edges from raters above
     `reporter_cutoff`. It can't exceed the number of reporters, so only users
-    with enough reporters leave the graph."""
+    with enough reporters are counted."""
     max_candidates = int(max_candidates)
-    result = await session.run(
-        timed(f"""
-        MATCH (observer:NostrUser {{pubkey: $observer_pubkey}})
-        CALL (observer) {{
-            MATCH (:NostrUser)-[:REPORTS]->(bob:NostrUser)
-            WITH DISTINCT observer, bob
-            WHERE bob <> observer
-            WITH observer, bob, {_reporter_ids("bob")} AS reporters
-            WHERE size(reporters) >= $min_reporters
-            RETURN collect({{
-                id: bob.user_id,
-                pk: CASE WHEN bob.user_id IS NULL THEN bob.pubkey END,
-                reporters: reporters,
-                is_direct: EXISTS {{ (observer)-[:FOLLOWS]->(bob) }}
-            }}) AS candidates
-        }}
-        RETURN candidates
-        """),
-        observer_pubkey=observer,
-        min_reporters=MIN_ALERT_REPORTERS,
+    degrees = await read_degrees(session, observer, ["following"])
+    if degrees is None:
+        return []
+    (following,), reporters = await asyncio.gather(
+        read_sections(observer, degrees.sections), report_edges.current(degrees.reports)
     )
-    record = await result.single()
-    candidates = record["candidates"] if record else []
+    live = await _live_counts_among(
+        [[s for s, raters in reporters.items() if len(raters) >= MIN_ALERT_REPORTERS]],
+        reporters,
+        observer,
+        reporter_cutoff,
+    )
+    candidates = {
+        subject: count
+        for subject, count in live.items()
+        if count >= MIN_ALERT_REPORTERS
+    }
     scored = await scores_by_id(
-        observer, _ids(candidates, *(c["reporters"] for c in candidates))
+        observer, [subject for subject in candidates if isinstance(subject, int)]
     )
+    followed = {*following.ids, *following.no_id}
     rows = []
-    for candidate in candidates:
-        live = _live_reporter_count(candidate["reporters"], scored, reporter_cutoff)
-        if live < MIN_ALERT_REPORTERS:
+    for subject, count in candidates.items():
+        pubkey, score = (
+            (subject, NO_SCORE) if isinstance(subject, str) else scored[subject]
+        )
+        if pubkey == observer:
             continue
-        uid = candidate["id"]
-        pubkey, score = (candidate["pk"], NO_SCORE) if uid is None else scored[uid]
-        if not candidate["is_direct"] and not (
+        is_direct = subject in followed
+        if not is_direct and not (
             score.influence is not None and score.influence > cutoff
         ):
             continue
         rows.append(
             {
                 "pubkey": pubkey,
-                "verified_reporters": live,
+                "verified_reporters": count,
                 "stored_followers": score.verified_followers,
                 "influence": score.influence,
                 "hops": score.hops,
-                "is_direct": candidate["is_direct"],
+                "is_direct": is_direct,
             }
         )
     return rows[:max_candidates]
@@ -983,7 +948,10 @@ async def delete_outgoing_ratings(
         )
         return {record["kind"]: list(record["targets"]) async for record in result}
 
-    return await session.execute_write(work)
+    cut = await session.execute_write(work)
+    forget_author(pubkey)
+    report_edges.changed()
+    return cut
 
 
 async def count_nodes_without_user_id(session: AsyncNeoSession) -> tuple[int, int]:

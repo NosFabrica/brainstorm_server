@@ -70,3 +70,13 @@ async def scorecard_session() -> AsyncGenerator[AsyncDBSession, None]:
         except BaseException:
             await session.rollback()
             raise
+
+
+@asynccontextmanager
+async def scorecard_read_session() -> AsyncGenerator[AsyncDBSession, None]:
+    """A session for single-statement reads: no transaction, so none of the
+    round trips that open and end one. It shares the engine's pool. Never write
+    through it: each statement commits by itself."""
+    engine = scorecard_engine().execution_options(isolation_level="AUTOCOMMIT")
+    async with AsyncDBSession(engine, expire_on_commit=False) as session:
+        yield session
