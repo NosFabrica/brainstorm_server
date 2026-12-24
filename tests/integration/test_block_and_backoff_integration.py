@@ -1,6 +1,7 @@
 """Only manual runs that count hold back the next manual trigger, and a
 NO_ELIGIBLE_USERS failure counts toward nothing: block, quota, scheduler backoff.
-Real Postgres; rows scoped to a fresh observer."""
+A run that calculated but failed to publish backs the scheduler off like a
+failed calculation. Real Postgres; rows scoped to a fresh observer."""
 
 import asyncio
 from datetime import timedelta
@@ -55,7 +56,7 @@ def _run(body):
     return asyncio.run(wrapped())
 
 
-def _req(observer, trigger, status, minutes_ago, error=None):
+def _req(observer, trigger, status, minutes_ago, error=None, ta=None):
     at = utc_now() - timedelta(minutes=minutes_ago)
     return BrainstormRequest(
         algorithm="graperank",
@@ -63,7 +64,7 @@ def _req(observer, trigger, status, minutes_ago, error=None):
         pubkey=observer,
         trigger_source=trigger,
         status=status,
-        status_ta_publication=S if status == S else F,
+        status_ta_publication=ta or (S if status == S else F),
         status_internal_brainstorm_publication=S if status == S else F,
         error=error,
         created_at=at,
@@ -173,3 +174,20 @@ def test_other_failures_still_back_off_past_no_eligible_ones():
     assert c.last_failed_at is not None
     assert c.last_failed_at < utc_now() - timedelta(minutes=19)
     assert c.consecutive_failures == 1
+
+
+def test_a_publish_failure_does_not_reset_the_count():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, F, 30, OTHER_ERROR),
+        lambda o: _req(o, SCHEDULED, S, 10, ta=F),
+    )
+    assert c.consecutive_failures == 2
+
+
+def test_a_published_run_resets_the_count():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, F, 30, OTHER_ERROR),
+        lambda o: _req(o, SCHEDULED, S, 20, ta=F),
+        lambda o: _req(o, SCHEDULED, S, 10),
+    )
+    assert c.consecutive_failures == 0
