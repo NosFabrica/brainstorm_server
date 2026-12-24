@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Iterable
 from datetime import datetime, timedelta
@@ -96,6 +97,19 @@ async def full_scores_wanted(db: AsyncDBSession, observer: str, forced: bool) ->
     )
 
 
+def score_rows(columns: dict, held: set[int]) -> tuple[list[ScoreRow], set[int]]:
+    """The columns as rows to store, without the accounts `held` back, and the
+    ids they are for."""
+    # The one extra the Scorecard database stores; 0 for an algorithm without it.
+    followers = columns.get(STORED_EXTRA) or repeat(0)
+    rows = [
+        row
+        for row in zip(columns["ids"], columns["influence"], columns["hops"], followers)
+        if row[0] not in held
+    ]
+    return rows, {row[0] for row in rows}
+
+
 async def process_scorecards_message(message: dict):
     run_id = message["private_id"]
     is_success = message["result"]["success"]
@@ -148,13 +162,8 @@ async def process_scorecards_message(message: dict):
     # A compromised account keeps no score (app/services/compromised_service.py):
     # never written, and cleared every run, as a run can have put one back.
     held = set((await ids_for(compromised, create=False)).values())
-    # The one extra the Scorecard database stores; 0 for an algorithm without it.
-    followers = columns.get(STORED_EXTRA) or repeat(0)
-    rows = [
-        row
-        for row in zip(columns["ids"], columns["influence"], columns["hops"], followers)
-        if row[0] not in held
-    ]
+    # In a thread: ~100ms on a full run, which the event loop need not wait out.
+    rows, reached = await asyncio.to_thread(score_rows, columns, held)
     clear_ids = sorted(held | set(result["clearIds"]))
     # A compromised account is cleared above whatever the graph's age.
     unreached_ids = [
@@ -164,7 +173,7 @@ async def process_scorecards_message(message: dict):
         observer,
         rows,
         clear_ids,
-        {row[0] for row in rows} if clear_unreached else None,
+        reached if clear_unreached else None,
         unreached_ids,
         result.get("graphAsOf"),
     )

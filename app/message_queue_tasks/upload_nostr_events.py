@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import contextmanager
@@ -490,7 +491,11 @@ async def process_nostr_upload_message(message: dict):
         )
 
         with _timed(timings, "prepare"):
-            ta_inputs = get_ta_inputs(assertions, relay_full_sync=relay_full_sync)
+            # In a thread, like the plan below: 0.6s of pure Python on a full
+            # run, which the event loop would otherwise wait out.
+            ta_inputs = await asyncio.to_thread(
+                get_ta_inputs, assertions, relay_full_sync
+            )
 
         with _timed(timings, "last_published"):
             async with db_session() as db:
@@ -504,12 +509,15 @@ async def process_nostr_upload_message(message: dict):
         with _timed(timings, "compute_deletes"):
             # Fetch-free local-diff delete set; catches drops the algo never
             # reported. Independent of full-sync: that re-asserts, it does not delete.
-            plan = plan_publish(
+            plan = await asyncio.to_thread(
+                plan_publish,
                 assertions,
                 previously_published=previously_published_pubkeys,
                 cutoff=settings.cutoff_of_valid_graperank_scores,
             )
-            ta_inputs, plan = pin_compromised(ta_inputs, plan, compromised)
+            ta_inputs, plan = await asyncio.to_thread(
+                pin_compromised, ta_inputs, plan, compromised
+            )
             currently_published_pubkeys = plan.currently_published
         counts["n_signed"] = len(ta_inputs)
         counts["n_compromised_zeroed"] = sum(

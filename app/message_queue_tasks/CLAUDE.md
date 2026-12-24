@@ -74,6 +74,11 @@ The longest module here. The main entry point is `process_nostr_upload_message(m
 4. Sign and publish as one stream (`sign_publish_events` → `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
 5. Mark the brainstorm request as `SUCCESS` and persist the published-pubkey list — reached only when every event was OK'd. A full relay run resets the every-Nth backstop counter.
 
+Naming a result's users, planning the publish and building the score rows are pure Python over 150-360k entries,
+so each runs in a thread (`asyncio.to_thread`): the event loop gets its turn between bytecodes instead of
+waiting 0.2-0.6 s. The functions stay plain and synchronous. Parsing the payload (orjson, ~0.2 s) can't be
+broken up this way: it holds the GIL throughout.
+
 ### Publish mode and deletes
 
 - `relay_full_sync` (default `False` = delta) or the request row's `force_full_relay`: `False` publishes only _changed_ scores (`changedScorePubkeys`), `True` re-asserts every above-cutoff scorecard. Drift is repaired by the `full_sync_every_n_runs` backstop + admin `resync`, not by leaving it `True`. **Re-assertion only — never deletes.**

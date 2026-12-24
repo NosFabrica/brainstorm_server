@@ -4,6 +4,7 @@ message is turned into the pubkey form as it is read. Each queue's message holds
 only the users its consumer acts on, so only those are looked up.
 """
 
+import asyncio
 from typing import Any
 
 from app.repos.user_id_repo import pubkeys_for
@@ -22,11 +23,9 @@ async def name_by_pubkey(raw: dict[str, Any]) -> None:
     if by_id is None:
         # No cards (`run:scorecards` holds columns, written by id as they are).
         return
-    observer = raw["observer"]
-    wanted = {int(user_id) for user_id in by_id}
-    for id_field in _ID_LISTS:
-        wanted.update(raw.get(id_field) or ())
-    ordered = sorted(wanted)
+    # In a thread: on a full run each half is 100-200ms, and pure Python lets the
+    # event loop in between bytecodes. Nothing else holds `raw` meanwhile.
+    ordered = await asyncio.to_thread(_named_ids, raw, by_id)
     pubkeys: dict[int, str] = {}
     for start in range(0, len(ordered), LOOKUP_BATCH):
         pubkeys.update(await pubkeys_for(ordered[start : start + LOOKUP_BATCH]))
@@ -36,6 +35,20 @@ async def name_by_pubkey(raw: dict[str, Any]) -> None:
             f"{len(unknown)} user ids in the result have no pubkey: {unknown[:5]}"
         )
 
+    await asyncio.to_thread(_rename, raw, by_id, pubkeys)
+
+
+def _named_ids(raw: dict[str, Any], by_id: dict[str, dict]) -> list[int]:
+    wanted = {int(user_id) for user_id in by_id}
+    for id_field in _ID_LISTS:
+        wanted.update(raw.get(id_field) or ())
+    return sorted(wanted)
+
+
+def _rename(
+    raw: dict[str, Any], by_id: dict[str, dict], pubkeys: dict[int, str]
+) -> None:
+    observer = raw["observer"]
     scorecards = {}
     for user_id, card in by_id.items():
         observee = pubkeys[int(user_id)]
