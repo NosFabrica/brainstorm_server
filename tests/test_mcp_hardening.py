@@ -512,10 +512,10 @@ def test_an_opaque_app_callback_is_shown_whole(uri, shown):
 
 
 def test_the_request_logger_never_writes_a_consent_request_id(client, h, monkeypatch):
-    import app.api as api
+    from app.core import request_log
 
     logger = MagicMock()
-    monkeypatch.setattr(api, "logger", logger)
+    monkeypatch.setattr(request_log, "logger", logger)
     client_id = register(client)
     _, challenge = pkce()
     request_id = request_id_of(authorize(client, client_id, challenge))
