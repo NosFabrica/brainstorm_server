@@ -6,11 +6,11 @@ JSON, ready to send as-is: no relay client, and no nostr-sdk `Event` objects.
 
 import asyncio
 import hashlib
-import json
 import time
 from collections.abc import AsyncIterator
 from typing import NamedTuple
 
+import orjson
 from nostr_sdk import EventBuilder, Keys, Kind, Tag  # type: ignore
 
 from app.utils.client_tag import CLIENT_TAG
@@ -78,11 +78,11 @@ def build_ta_event_builder(ta_input: TaInput) -> EventBuilder:
     return EventBuilder(kind=Kind(TA_KIND), content="").tags(tags)
 
 
-def _compact_json(value: object) -> str:
-    # NIP-01 serialization: no whitespace, UTF-8 as-is, and json's escapes
+def _compact_json(value: object) -> bytes:
+    # NIP-01 serialization: no whitespace, UTF-8 as-is, and orjson's escapes
     # (\n \" \\ \r \t \b \f, other control chars as \u00XX) are the ones it
-    # specifies.
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    # specifies. Byte for byte what json.dumps gives (tests/test_ta_signing.py).
+    return orjson.dumps(value)
 
 
 class SignedEvent(NamedTuple):
@@ -104,7 +104,7 @@ def sign_event_json(
     if created_at is None:
         created_at = int(time.time())
     event_id = hashlib.sha256(
-        _compact_json([0, pubkey_hex, created_at, kind, tags, content]).encode()
+        _compact_json([0, pubkey_hex, created_at, kind, tags, content])
     ).hexdigest()
     signed = _compact_json(
         {
@@ -117,7 +117,7 @@ def sign_event_json(
             "sig": keys.sign_schnorr(bytes.fromhex(event_id)),
         }
     )
-    return SignedEvent(event_id, signed)
+    return SignedEvent(event_id, signed.decode())
 
 
 def sign_ta_json(

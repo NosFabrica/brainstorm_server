@@ -4,8 +4,10 @@ consumes. No relay, no DB.
 """
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from nostr_sdk import Event, Keys
 
 from app.message_queue_tasks.ta_signing import (
@@ -13,6 +15,7 @@ from app.message_queue_tasks.ta_signing import (
     TA_METRIC_TAGS,
     UNREACHABLE_HOPS,
     TaInput,
+    _compact_json,
     atag_deletion_tags,
     build_atag_deletion_builders,
     build_ta_event_builder,
@@ -118,6 +121,34 @@ def test_sign_ta_json_matches_the_sdk_builder_and_serializes_per_nip01():
             assert [t.as_vec() for t in ours.tags().to_vec()] == [
                 t.as_vec() for t in sdks.tags().to_vec()
             ]
+
+
+def _json_dumps(value) -> bytes:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def test_the_serializer_writes_what_json_dumps_does():
+    """An event id is a hash of these bytes: every character there is, each kind
+    of value an event has."""
+    characters = [chr(c) for c in range(0x110000) if not 0xD800 <= c < 0xE000]
+    for start in range(0, len(characters), 4096):
+        text = "".join(characters[start : start + 4096])
+        assert _compact_json(text) == _json_dumps(text)
+    for value in (
+        ["", 0, -1, 2**53 + 1, 2**63 - 1, [], [[]]],
+        [0, "a" * 64, 1_700_000_000, 30382, [["d", 'é "q" \\ / \x00\x7f\u2028 😀']], ""],
+        {"id": "x", "tags": [["r", "</script>&"]], "content": "\n\r\t\b\f"},
+    ):
+        assert _compact_json(value) == _json_dumps(value)
+
+
+def test_a_lone_surrogate_is_refused_as_before():
+    """It has no UTF-8 form, so no event id either."""
+    for text in ("\ud800", "a\udfffb"):
+        with pytest.raises(UnicodeEncodeError):
+            _json_dumps(text)
+        with pytest.raises(TypeError):
+            _compact_json(text)
 
 
 def test_zero_score_events_carry_zero_counts_and_no_hops():

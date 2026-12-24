@@ -29,6 +29,11 @@ from typing import Any, NamedTuple
 
 from nostr_sdk import Keys  # type: ignore
 
+try:
+    from uvloop import run as _run  # what uvicorn runs the server on
+except ImportError:  # no uvloop for this platform
+    from asyncio import run as _run
+
 from app.message_queue_tasks.loop_probe import LoopProbe
 from app.message_queue_tasks.relay_publisher import PublishStats, publish_events
 from app.message_queue_tasks.ta_signing import SignedEvent, TaInput, sign_publish_events
@@ -200,7 +205,7 @@ def main() -> None:
     result_fd = os.dup(1)
     os.dup2(2, 1)
     try:
-        result = asyncio.run(_run_child())
+        result = _run(_run_child())
     except Exception as e:
         result = {"error": f"{type(e).__name__}: {e}"}
     with os.fdopen(result_fd, "wb") as out:
