@@ -6,7 +6,7 @@ imports no settings and opens no database, and gets everything it needs on
 stdin, the nsec included. The nsec is never in its arguments, its environment
 or a log line.
 
-stdin, one JSON value a line: `{"url", "nsec"}`, then batches of `TaInput`s as
+stdin, one JSON value a line: `{"url", "nsec", "connections"}`, then batches of `TaInput`s as
 arrays, then batches of `{"deletes": [...]}`, then `{"end": true}`. The child signs
 each batch as it reads it and reads at most `_READ_AHEAD` bytes further, so a slow
 relay holds the parent's writes back and neither side holds the signed events.
@@ -35,7 +35,11 @@ except ImportError:  # no uvloop for this platform
     from asyncio import run as _run
 
 from app.message_queue_tasks.loop_probe import LoopProbe
-from app.message_queue_tasks.relay_publisher import PublishStats, publish_events
+from app.message_queue_tasks.relay_publisher import (
+    PublishConfig,
+    PublishStats,
+    publish_events,
+)
 from app.message_queue_tasks.ta_signing import SignedEvent, TaInput, sign_publish_events
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -69,9 +73,11 @@ async def _feed(
     inputs: list[TaInput],
     deletion_observees: list[str],
     nsec: str,
+    connections: int,
 ) -> None:
     try:
-        stdin.write(_line({"url": url, "nsec": nsec}))
+        header = {"url": url, "nsec": nsec, "connections": connections}
+        stdin.write(_line(header))
         for start in range(0, len(inputs), FEED_BATCH):
             stdin.write(_line(inputs[start : start + FEED_BATCH]))
             await stdin.drain()
@@ -88,7 +94,11 @@ async def _feed(
 
 
 async def publish_in_child(
-    url: str, inputs: list[TaInput], deletion_observees: list[str], nsec: str
+    url: str,
+    inputs: list[TaInput],
+    deletion_observees: list[str],
+    nsec: str,
+    connections: int = PublishConfig.connections,
 ) -> ChildPublish:
     """`publish_events(url, sign_publish_events(...))` in a child process. Raises
     `PublishProcessDied` if the child ends without a result, and `RuntimeError`
@@ -106,7 +116,7 @@ async def publish_in_child(
     )
     assert process.stdin and process.stdout
     feed = asyncio.create_task(
-        _feed(process.stdin, url, inputs, deletion_observees, nsec)
+        _feed(process.stdin, url, inputs, deletion_observees, nsec, connections)
     )
     try:
         raw = await process.stdout.read()
@@ -190,7 +200,9 @@ async def _run_child() -> dict[str, Any]:
         watch.append(asyncio.create_task(_exit_with_parent(stdin)))
 
     async with LoopProbe(interval_s=0.05, rss_every=1) as probe:
-        stats = await publish_events(header["url"], events())
+        stats = await publish_events(
+            header["url"], events(), PublishConfig(connections=header["connections"])
+        )
     return {
         "stats": asdict(stats),
         "sign_cpu": sign_timing.get("sign_cpu", 0.0),

@@ -11,6 +11,7 @@ import pytest
 from nostr_sdk import Event, Keys
 
 from app.message_queue_tasks.ta_signing import (
+    DELETION_COORDS_PER_EVENT,
     SIGN_CHUNK,
     TA_METRIC_TAGS,
     UNREACHABLE_HOPS,
@@ -282,3 +283,24 @@ def test_ta_tags_writes_the_metric_tags_in_ta_metric_tags():
 
     assert metrics(reachable) == list(TA_METRIC_TAGS)
     assert metrics(unreachable) == [m for m in TA_METRIC_TAGS if m != "hops"]
+
+
+def test_signing_deletions_lets_the_event_loop_in():
+    """The server signs a split run's deletions itself."""
+    gone = [f"{i:064x}" for i in range(5 * DELETION_COORDS_PER_EVENT)]
+    turns = []
+
+    async def run():
+        async def other():
+            while True:
+                turns.append(len(signed))
+                await asyncio.sleep(0)
+
+        signed: list = []
+        task = asyncio.create_task(other())
+        async for event in sign_publish_events([], gone, Keys.generate(), {}):
+            signed.append(event)
+        task.cancel()
+
+    asyncio.run(run())
+    assert turns == [1, 2, 3, 4, 5]

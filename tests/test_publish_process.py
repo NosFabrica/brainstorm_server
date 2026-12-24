@@ -180,7 +180,9 @@ def test_a_child_whose_server_is_gone_exits(fed):
             stdout=subprocess.PIPE,
             cwd=ROOT,
         )
-        child.stdin.write(publish_process._line({"url": url, "nsec": "11" * 32}))
+        child.stdin.write(publish_process._line(
+                {"url": url, "nsec": "11" * 32, "connections": 4}
+            ))
         child.stdin.write(publish_process._line(_inputs(1)))
         if fed == "all":
             child.stdin.write(publish_process._line({"end": True}))
@@ -254,6 +256,49 @@ def test_many_deletions_are_each_sent_once(spawned):
     ]
     assert sorted(c.rsplit(":", 1)[1] for c in coordinates) == gone
     assert child.stats.n_acked == 1 + -(-n // DELETION_COORDS_PER_EVENT)
+
+
+def _publish_split(url, monkeypatch, n):
+    from app.message_queue_tasks import upload_nostr_events as upload
+
+    monkeypatch.setattr(upload.settings, "nostr_upload_ta_events_relay", url)
+    monkeypatch.setattr(upload, "_process_count", lambda _n: 2)
+    keys = Keys.generate()
+    return upload._publish(
+        _inputs(n), ["gone"], keys, keys.secret_key().to_hex(), {}, {}
+    )
+
+
+def test_two_children_publish_everything_though_one_is_killed(spawned, monkeypatch):
+    n = 4 * FEED_BATCH
+
+    async def body(relay, url):
+        publish = asyncio.create_task(_publish_split(url, monkeypatch, n))
+        await relay.got_one.wait()
+        spawned[0][0].kill()
+        return relay.events, await publish
+
+    events, stats = _with_relay(True, body)
+
+    assert stats.n_events == stats.n_acked == n + 1
+    assert {e["tags"][0][1] for e in events if e["kind"] == 30382} == {
+        i.observee for i in _inputs(n)
+    }
+    assert [e["kind"] for e in events].count(5) == 1 and events[-1]["kind"] == 5
+    assert all(process.returncode is not None for process, *_ in spawned)
+
+
+def test_cancelling_a_split_publish_ends_every_child(spawned, monkeypatch):
+    async def body(relay, url):
+        publish = asyncio.create_task(_publish_split(url, monkeypatch, 40 * FEED_BATCH))
+        await relay.got_one.wait()
+        publish.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await publish
+        assert len(spawned) == 2
+        assert all(process.returncode is not None for process, *_ in spawned)
+
+    _with_relay(False, body)
 
 
 def test_the_child_loads_no_settings_and_no_database():

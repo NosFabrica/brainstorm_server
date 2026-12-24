@@ -127,6 +127,14 @@ retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 `loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`, of the server's process), and
 `child_rss_peak_mb` when a child published.
 
+**Several children** (`TA_PUBLISH_MAX_PROCESSES`, default 2). A run of 20,000 TAs or more is dealt out over up to that
+many, one per 10,000 TAs and never more than the CPUs less one (a container's CPU limit isn't seen). They open 2
+connections each instead of 4: more made it no faster. 150k TAs to a local relay, on 4 shared CPUs: 17-25 s with
+one, 10-13 s with two, 8-12 s with three, ~50 MB each. The deletions go out from the server once every TA is
+acknowledged, and not at all if one isn't. A child that dies has only its own share done over in the server; one that
+reports an error ends the others and fails the run, and so does one that sent fewer events than it was given. A
+cancellation kills them all.
+
 ## write_scorecards.py
 
 Writes a run's scores to the Scorecard database (`repos/scorecard_repo.py`), and

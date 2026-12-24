@@ -61,6 +61,29 @@ class PublishStats:
         return round(self.t_last_ack - self.t_first_send, 3)
 
 
+def combined(parts: list[PublishStats]) -> PublishStats:
+    """One publish's stats, sent in parts. The clock is the system's monotonic
+    one, so times of different processes compare."""
+    total = PublishStats()
+    for part in parts:
+        total.n_events += part.n_events
+        total.n_acked += part.n_acked
+        total.n_failed += part.n_failed
+        total.n_retried += part.n_retried
+        total.n_reconnects += part.n_reconnects
+        total.aborted = total.aborted or part.aborted
+        total.rejected.update(part.rejected)
+        total.failure_samples += part.failure_samples
+    del total.failure_samples[5:]
+    total.t_first_send = min(
+        (p.t_first_send for p in parts if p.t_first_send is not None), default=None
+    )
+    total.t_last_ack = max(
+        (p.t_last_ack for p in parts if p.t_last_ack is not None), default=None
+    )
+    return total
+
+
 @dataclass(slots=True)
 class _Item:
     id: str

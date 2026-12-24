@@ -175,8 +175,11 @@ async def sign_publish_events(
         for event in batch:
             yield event
         await asyncio.sleep(0)
-    for tags in atag_deletion_tags(deletion_observees, pubkey_hex):
-        yield sign_deletion_json(tags, keys, pubkey_hex)
+    for start in range(0, len(deletion_observees), DELETION_COORDS_PER_EVENT):
+        coordinates = deletion_observees[start : start + DELETION_COORDS_PER_EVENT]
+        for tags in atag_deletion_tags(coordinates, pubkey_hex):
+            yield sign_deletion_json(tags, keys, pubkey_hex)
+        await asyncio.sleep(0)
 
 
 def build_atag_deletion_builders(
