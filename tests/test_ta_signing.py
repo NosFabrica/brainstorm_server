@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from nostr_sdk import Event, Keys
 
 from app.message_queue_tasks.ta_signing import (
+    SIGN_CHUNK,
     TA_METRIC_TAGS,
     UNREACHABLE_HOPS,
     TaInput,
@@ -16,13 +17,12 @@ from app.message_queue_tasks.ta_signing import (
     build_atag_deletion_builders,
     build_ta_event_builder,
     sign_deletion_json,
+    sign_publish_events,
     sign_ta_json,
 )
 from app.message_queue_tasks.upload_nostr_events import (
-    SIGN_CHUNK,
     get_zero_score_events_for_pubkeys,
     prepare_ta_inputs,
-    sign_publish_events,
 )
 from app.models.runMessages import RunAssertions, ScoreCard
 

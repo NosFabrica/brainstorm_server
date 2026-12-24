@@ -203,6 +203,10 @@ class Settings(BaseSettings):
     # Publish mode. False (default) = only changed scores; True = re-assert
     # every above-cutoff kind-30382 each run. Re-assertion only, not deletes.
     relay_full_sync: bool = Field(default=False)
+    # A run with at least this many TAs signs and publishes them in a child process,
+    # so signing doesn't slow the API; smaller ones cost less than starting it.
+    # 0 = never, always in the server's own process.
+    ta_publish_process_threshold: int = Field(default=2000)
     # Scorecard write mode (named when scores were Neo4j properties). True (default) =
     # every scorecard each run; False = only the ones that changed.
     neo4j_full_write: bool = Field(default=True)

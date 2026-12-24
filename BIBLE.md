@@ -4,7 +4,7 @@
 >
 > This document is deliberately thin, because everything else has a home: **concepts** (the trust model, points of view, what a score means) live in [CONCEPTS.md](https://github.com/NosFabrica/protocols/blob/main/CONCEPTS.md); **wire formats** in the [Trusted Assertions](https://github.com/NosFabrica/protocols/blob/main/specs/trusted-assertions.md) and [GrapeRank](https://github.com/NosFabrica/protocols/blob/main/specs/graperank.md) specs; **vocabulary** in [CONTEXT.md](./CONTEXT.md) (use its terms, avoid its avoid-lists); **code navigation** in [CLAUDE.md](./CLAUDE.md) and the per-directory CLAUDE.md files; **operations** (run, migrate, rotate keys, tune presets) in [README.md](./README.md). If a fact belongs in one of those, it goes there, not here.
 
-**Last updated:** 2026-10-06 (internal Vespa removed). *Maintenance rule: touch this file when you change the request lifecycle, a store's role or source-of-truth ranking, or the key model — and update the dated sections (§7) when their snapshot drifts.*
+**Last updated:** 2026-12-24 (large TA publishes in a child process). *Maintenance rule: touch this file when you change the request lifecycle, a store's role or source-of-truth ranking, or the key model — and update the dated sections (§7) when their snapshot drifts.*
 
 1. [What this server is](#1-what-this-server-is)
 2. [The life of a Brainstorm request](#2-the-life-of-a-brainstorm-request)
@@ -35,7 +35,7 @@ The unit of work is a **Brainstorm request**: one full GrapeRank lifecycle for o
 **The publish run** ([`app/message_queue_tasks/upload_nostr_events.py`](app/message_queue_tasks/upload_nostr_events.py)) turns the result into relay state:
 
 1. Resolve (or create) the Observer's **assistant nsec** (§4) and connect a relay client.
-2. **Sign** one kind-30382 TA per above-cutoff scorecard — only changed scores in steady state; every above-cutoff score under full-sync. Small batches sign sequentially; large ones shard across a process pool so signing doesn't starve the event loop.
+2. **Sign** one kind-30382 TA per above-cutoff scorecard — only changed scores in steady state; every above-cutoff score under full-sync. They are signed a chunk at a time as the relay confirms the ones before, never all held in memory. A run of `TA_PUBLISH_PROCESS_THRESHOLD` (2000) or more does steps 2 and 4, deletions included, in one child process ([`publish_process.py`](app/message_queue_tasks/publish_process.py)), because signing holds the GIL and would slow every request; smaller ones stay in the server's own.
 3. **Plan deletions locally** (`plan_publish`): `fell_off = previously_published − currently_above_cutoff`, computed from the persisted baseline with no relay read. Dropped Observees get batched kind-5 `a`-tag deletions (≤ 200 coordinates per event).
 4. **Publish to the relay(s).** The search relay mirrors the published TAs on its own; the server writes no search index.
 5. **Persist the new published-state baseline.** On a clean run, exactly the above-cutoff set; if any relay write failed, the union of previous ∪ current, so an unconfirmed delete is re-issued idempotently next run instead of orphaning a score forever.
@@ -86,6 +86,7 @@ Route families, one line each — the OpenAPI page (`/docs`) is the contract, [`
 - **Verified counts are preset-relative with no validity floor** ([`docs/adr/0001`](docs/adr/0001-verified-counts-preset-relative.md)) — a verified rater need not itself be publish-worthy. The one rule behind all three counts lives in the Java worker; the spec carries the semantics.
 - **Deletions are computed from a local diff, never a relay read.** The persisted baseline (plus its dirty-run union rule) exists so the server never has to ask a relay what it previously published — and so a failed delete self-heals instead of orphaning.
 - **Full-sync and deletion are deliberately orthogonal.** Re-assertion repairs drift; the delete set comes from the diff regardless. Coupling them was rejected because a full-sync that also deleted would turn a drift-repair tool into a data-loss tool.
+- **A large publish runs in a child process, not a pool.** The signing pool removed in #104 sent every signed event back to the server, which held them all (~1.5 GB at 300k) and blocked for seconds turning them into `Event`s. The child signs and sends by itself and returns only the counts, so it stays near 60 MB and the server never sees an event. Everything around it (the plan, the baseline, the run's status) stays in the server, so a child that dies can't leave a run recorded as published.
 - **The engineering process is tapestry's harness, run by reference** — book-of-work artifacts land in [`engineering-team/`](engineering-team/), workflows followed from [tapestry's `engineering-team/`](https://github.com/TapestryProtocol/tapestry/tree/main/engineering-team). One book (`shortest-path`) has run through it end-to-end.
 
 ## 9. Working on this codebase

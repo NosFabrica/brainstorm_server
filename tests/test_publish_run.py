@@ -17,6 +17,10 @@ from nostr_sdk import Keys
 
 from app.db_models import BrainstormRequestStatus
 from app.message_queue_tasks import upload_nostr_events as upload
+from app.message_queue_tasks.publish_process import (
+    ChildPublish,
+    PublishProcessDied,
+)
 from app.message_queue_tasks.relay_publisher import PublishStats
 
 OBSERVER = "a" * 64
@@ -165,14 +169,20 @@ def test_full_relay_run_resets_the_backstop(run):
 
 
 def _empty(success: bool) -> dict:
-    return {"private_id": 7, "result": {"scorecards": {}, "duration_seconds": 1.0, "success": success}}
+    return {
+        "private_id": 7,
+        "result": {"scorecards": {}, "duration_seconds": 1.0, "success": success},
+    }
 
 
 def test_a_calc_with_no_scorecards_closes_the_publish_stage(run):
     # Left Waiting, the run held scheduler admission for everyone until the 7h reap.
     asyncio.run(upload.process_nostr_upload_message(_empty(success=True)))
 
-    assert run.repo.ta_status.await_args.kwargs["status"] == BrainstormRequestStatus.SUCCESS
+    assert (
+        run.repo.ta_status.await_args.kwargs["status"]
+        == BrainstormRequestStatus.SUCCESS
+    )
     assert run.relay.sent == []
 
 
@@ -228,7 +238,7 @@ def test_a_compromised_account_is_not_re_signed_on_a_run_that_did_not_change_it(
 
 
 def test_a_compromised_account_below_cutoff_is_zeroed_once_not_deleted(run):
-    """"gone" was published and is no longer scored: normally a kind-5; compromised,
+    """ "gone" was published and is no longer scored: normally a kind-5; compromised,
     a rank-0 TA instead. It leaves the baseline, so the next run sends nothing."""
     run.compromised.add("gone")
 
@@ -253,7 +263,9 @@ def test_an_account_marked_mid_run_is_zeroed_after_the_publish(run, monkeypatch)
     first, late = run.relay.calls
     assert _ranks(first) == {"hi": "90"}
     assert _ranks(late) == {"hi": "0"}
-    created = lambda batch: max(json.loads(e.json)["created_at"] for e in batch)  # noqa: E731
+    created = lambda batch: max(
+        json.loads(e.json)["created_at"] for e in batch
+    )  # noqa: E731
     assert created(late) > created(first)
     assert _final_status(run.repo) == BrainstormRequestStatus.SUCCESS
 
@@ -275,3 +287,74 @@ def test_a_worker_cutoff_above_the_servers_fails_the_run(run):
     # Cards between the two cutoffs are missing: they would read as dropped.
     assert _final_status(run.repo) == BrainstormRequestStatus.FAILURE
     assert run.relay.sent == []
+
+
+@pytest.fixture
+def child(run, monkeypatch):
+    """The run's publish goes to a child process, faked at its call."""
+    monkeypatch.setattr(upload.settings, "ta_publish_process_threshold", 1)
+    publish = AsyncMock()
+    monkeypatch.setattr(upload, "publish_in_child", publish)
+    return publish
+
+
+def _child_result(n_events: int, n_acked: int) -> ChildPublish:
+    return ChildPublish(PublishStats(n_events=n_events, n_acked=n_acked), 0.1, 50.0)
+
+
+def test_a_large_run_is_published_by_the_child(run, child):
+    child.return_value = _child_result(2, 2)
+
+    run.go(changed=["hi"])
+
+    assert run.relay.calls == []
+    _, inputs, deletes, _ = child.await_args.args
+    assert [i.observee for i in inputs] == ["hi"] and deletes == ["gone"]
+    assert _final_status(run.repo) == BrainstormRequestStatus.SUCCESS
+    assert _persisted(run.repo) == ["hi"]
+
+
+@pytest.mark.parametrize("threshold", [0, 2])
+def test_a_small_run_or_the_child_switched_off_stays_in_process(
+    run, child, monkeypatch, threshold
+):
+    monkeypatch.setattr(upload.settings, "ta_publish_process_threshold", threshold)
+
+    run.go(changed=["hi"])
+
+    child.assert_not_awaited()
+    assert len(run.relay.sent) == 2
+
+
+@pytest.mark.parametrize("error", [PublishProcessDied("exit -9"), OSError("no memory")])
+def test_a_child_that_dies_or_cannot_start_is_done_over_in_process(run, child, error):
+    child.side_effect = error
+
+    run.go(changed=["hi"])
+
+    assert len(run.relay.sent) == 2
+    assert _final_status(run.repo) == BrainstormRequestStatus.SUCCESS
+    assert _persisted(run.repo) == ["hi"]
+
+
+@pytest.mark.parametrize(
+    "outcome", [_child_result(2, 1), RuntimeError("publish process: boom")]
+)
+def test_a_child_that_reports_a_failure_fails_the_run(run, child, outcome):
+    child.side_effect = [outcome]
+
+    run.go(changed=["hi"])
+
+    assert run.relay.calls == []
+    assert _final_status(run.repo) == BrainstormRequestStatus.FAILURE
+    run.repo.persist.assert_not_awaited()
+
+
+def test_a_run_cancelled_mid_publish_records_nothing(run, child):
+    child.side_effect = asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        run.go(changed=["hi"])
+
+    assert _final_status(run.repo) == BrainstormRequestStatus.ONGOING
+    run.repo.persist.assert_not_awaited()

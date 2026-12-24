@@ -1,4 +1,3 @@
-import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import contextmanager
@@ -12,15 +11,15 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.db_models import BrainstormRequestStatus
 from app.message_queue_tasks.loop_probe import LoopProbe
+from app.message_queue_tasks.publish_process import PublishProcessDied, publish_in_child
 from app.message_queue_tasks.relay_publisher import PublishStats, publish_events
 from app.message_queue_tasks.ta_signing import (
     DELETION_COORDS_PER_EVENT,
     SignedEvent,
     TaInput,
-    atag_deletion_tags,
     build_atag_deletion_builders,
     build_ta_event_builder,
-    sign_deletion_json,
+    sign_publish_events,
     sign_ta_json,
     zero_ta_input,
 )
@@ -205,9 +204,6 @@ RELAYS: list[str] = [
     if x
 ]
 
-# TAs signed between event-loop yields (~1.6ms of signing per chunk).
-SIGN_CHUNK = 50
-
 
 @contextmanager
 def _timed(timings: dict[str, float], name: str):
@@ -303,28 +299,36 @@ def get_ta_inputs(
     )
 
 
-async def sign_publish_events(
+async def _publish(
     inputs: list[TaInput],
     deletion_observees: list[str],
     keys: Keys,
-    sign_timing: dict[str, float],
-) -> AsyncIterator[SignedEvent]:
-    """The run's TAs, then its kind-5 deletions, signed lazily in chunks so only
-    the events the publisher hasn't confirmed yet are ever held in memory."""
-    pubkey_hex = keys.public_key().to_hex()
-    sign_timing.setdefault("sign_cpu", 0.0)
-    for start in range(0, len(inputs), SIGN_CHUNK):
-        t = time.perf_counter()
-        batch = [
-            sign_ta_json(i, keys, pubkey_hex)
-            for i in inputs[start : start + SIGN_CHUNK]
-        ]
-        sign_timing["sign_cpu"] += time.perf_counter() - t
-        for event in batch:
-            yield event
-        await asyncio.sleep(0)
-    for tags in atag_deletion_tags(deletion_observees, pubkey_hex):
-        yield sign_deletion_json(tags, keys, pubkey_hex)
+    nsec: str,
+    timings: dict[str, float],
+    counts: dict[str, int | float],
+) -> PublishStats:
+    """Sign and send the run's TAs, then its deletions. A large run does it in a
+    child process, so the requests this one serves don't wait on the signing."""
+    url = settings.nostr_upload_ta_events_relay
+    threshold = settings.ta_publish_process_threshold
+    if 0 < threshold <= len(inputs):
+        try:
+            child = await publish_in_child(url, inputs, deletion_observees, nsec)
+        except (PublishProcessDied, OSError) as e:
+            # Sending it all again is safe: a TA replaces the one before it.
+            logger.error(f"TA publish: {e!r}; publishing in the server's process")
+            counts["child_died"] = 1
+        else:
+            timings["sign_cpu"] = round(child.sign_cpu, 3)
+            if child.rss_peak_mb is not None:
+                counts["child_rss_peak_mb"] = round(child.rss_peak_mb)
+            return child.stats
+    sign_timing: dict[str, float] = {}
+    stats = await publish_events(
+        url, sign_publish_events(inputs, deletion_observees, keys, sign_timing)
+    )
+    timings["sign_cpu"] = round(sign_timing.get("sign_cpu", 0.0), 3)
+    return stats
 
 
 def _publish_counts(stats: PublishStats) -> dict[str, int]:
@@ -517,15 +521,12 @@ async def process_nostr_upload_message(message: dict):
 
         # Signed and sent as one stream; the run fails unless the relay OKs every
         # event, so last_published_pubkeys never records an unconfirmed TA.
-        sign_timing: dict[str, float] = {}
         with _timed(timings, "publish"):
             async with LoopProbe() as probe:
-                publish_stats = await publish_events(
-                    settings.nostr_upload_ta_events_relay,
-                    sign_publish_events(ta_inputs, plan.deletes, keys, sign_timing),
+                publish_stats = await _publish(
+                    ta_inputs, plan.deletes, keys, nsec_db_obj.nsec, timings, counts
                 )
         timings["acked"] = publish_stats.t_acked
-        timings["sign_cpu"] = round(sign_timing.get("sign_cpu", 0.0), 3)
         counts.update(_publish_counts(publish_stats))
         counts.update(probe.summary())
         if publish_stats.aborted or publish_stats.n_unacked:

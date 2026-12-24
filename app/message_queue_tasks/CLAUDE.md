@@ -80,6 +80,26 @@ The longest module here. The main entry point is `process_nostr_upload_message(m
 - The delete set is computed by `plan_publish` from a local diff (no relay read): `fell_off = previously_published − currently_above_cutoff`.
 - **Compromised accounts** (`compromised_pubkey`, read once per run) are asserted at rank 0 by `pin_compromised`, after the plan, whenever the run would otherwise assert or delete them: a computed TA goes out at rank 0, and so does a delete (clients keep the zero, not an absence). The baseline is the plan's own, so an account the worker holds at 0 is zeroed the run it falls below cutoff and then left alone; nothing is re-signed every run. Marking it zeroed every Observer's existing TA. A run that was publishing when an account was marked re-reads the set once its publish is acked (`zero_newly_compromised`) and sends rank 0 for any account it just asserted at a real rank, dated a second later; the run fails if the relay doesn't take them. After an admin unmarks one, the zero stays until the Observer re-asserts it (a changed score or a full sync). See `services/compromised_service.py`.
 
+### The publish process (`publish_process.py`)
+
+A run of at least `ta_publish_process_threshold` TAs (default 2000, 0 = never) signs and sends them in a child
+process, `python -m app.message_queue_tasks.publish_process`. Signing holds the GIL, so in the server's own process
+a 150k publish blocked its loop for 32 s of 39, up to 57 ms at a time; with the child, 1.5-3 s in total, up to 14 ms.
+Below ~1000 TAs starting the child (0.25 s of CPU) costs more than it saves.
+
+- **The child gets everything on stdin**: relay URL, nsec, `TaInput` batches, deletions. The nsec is never in its
+  arguments, environment or logs. It must not import `app.core.config` or anything that does
+  (`tests/test_publish_process.py`): it needs no secret file and opens no database.
+- **Nothing is held.** It signs a batch as it reads it, and the pipe holds the server's writes back while the relay
+  is slow. It peaks at about 60 MB; the server grows by nothing.
+- **It returns `PublishStats` and nothing else.** The plan, the baseline and the run's status stay in the server.
+- **It dies without a result** (killed, out of memory) or can't start: logged as an error, `child_died=1` in the
+  timing line, and the publish is done over in the server's process. Sending a TA twice is safe. An error it reports,
+  or events the relay didn't take, fail the run as they do in process.
+- **It never outlives the publish.** Cancelled (the drain ran out), the server kills it; the result is still in
+  `:processing` and is handled at the next start. If the server itself is killed, the child sees its stdin close.
+- SIGTERM reaches only the server (it has its own session), so a publish in hand finishes within `RESULT_DRAIN_SECONDS`.
+
 ### Relay publishing (`relay_publisher.py`)
 
 Raw websockets, not nostr-sdk. nostr-sdk's `send_event` does wait for the OK,
@@ -90,7 +110,8 @@ there is no turning signed JSON back into `Event`s (costs more than signing). `P
 in flight per connection, ≤10k unresolved events in memory, 30s ack timeout,
 retry/backoff caps). The per-run `TA publish timing` log carries `t_acked`,
 `t_sign_cpu`, `n_acked`/`n_failed`/`n_retried`/`n_reconnects`/`n_rejected_*`,
-`loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`).
+`loop_lag_max_ms`/`loop_lag_p99_ms` and `rss_peak_mb` (`loop_probe.py`, of the server's process), and
+`child_rss_peak_mb` when a child published.
 
 ## write_scorecards.py
 
