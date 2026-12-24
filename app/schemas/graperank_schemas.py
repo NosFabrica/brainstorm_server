@@ -57,7 +57,7 @@ class GrapeRankPresetParams(BaseModel):
     )
     muteConfidence: float = _weight(
         "Mute: weight",
-        "How much one mute counts against the rating it gives.",
+        "How confident you are that any given mute means what you think it means.",
         0.0,
     )
     reportRating: float = _weight(
@@ -68,7 +68,7 @@ class GrapeRankPresetParams(BaseModel):
     )
     reportConfidence: float = _weight(
         "Report: weight",
-        "How much one report counts against the rating it gives.",
+        "How confident you are that any given report means what you think it means.",
         0.0,
     )
     followConfidenceOfObserver: float = _weight(
@@ -78,19 +78,19 @@ class GrapeRankPresetParams(BaseModel):
         0.0,
     )
     verifiedFollowersInfluenceCutoff: float = _weight(
-        "Verified line",
+        "Verified follower: cutoff",
         "The Influence an account must be above to count as verified, and for its "
         "follow to count as a verified follower.",
         0.0,
     )
     verifiedReportersInfluenceCutoff: float = _weight(
-        "Verified reporter line",
+        "Verified reporter: cutoff",
         "The Influence an account must be above for its report to count as a "
         "verified report.",
         0.0,
     )
     verifiedMutersInfluenceCutoff: float = _weight(
-        "Verified muter line",
+        "Verified muter: cutoff",
         "The Influence an account must be above for its mute to count as a "
         "verified mute.",
         0.0,
