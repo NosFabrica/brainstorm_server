@@ -9,9 +9,12 @@ import asyncio
 from datetime import datetime, timedelta
 
 from app.services.scheduler import (
+    PublishOutcome,
     SchedulerCandidate,
     admission_budget,
+    budget_while_publishing_fails,
     is_overdue,
+    last_publish_recovery,
     rank_overdue_candidates,
     request_in_pipeline,
     retry_backoff,
@@ -131,6 +134,54 @@ def test_admission_yields_entirely_while_interactive_in_flight():
     assert admission_budget(target=5, inflight=0, interactive_in_flight=True) == 0
 
 
+def _outcomes(spec, newest_minutes_ago=1):
+    """'FFS' -> outcomes newest first, one minute apart: F failed, S published."""
+    return [
+        PublishOutcome(
+            published=ch == "S",
+            at=NOW - timedelta(minutes=newest_minutes_ago + i),
+        )
+        for i, ch in enumerate(spec)
+    ]
+
+
+def test_two_failed_publishes_do_not_pause_admission():
+    assert budget_while_publishing_fails(5, 0, _outcomes("FFS"), NOW) == 5
+
+
+def test_three_failed_publishes_in_a_row_pause_admission():
+    assert budget_while_publishing_fails(5, 0, _outcomes("FFFS"), NOW) == 0
+
+
+def test_a_published_run_reopens_admission():
+    assert budget_while_publishing_fails(5, 0, _outcomes("SFFF"), NOW) == 5
+
+
+def test_a_paused_scheduler_probes_with_one_run_after_ten_minutes():
+    waited = _outcomes("FFF", newest_minutes_ago=10)
+    assert budget_while_publishing_fails(5, 0, waited, NOW) == 1
+
+
+def test_no_second_probe_while_one_is_in_flight():
+    waited = _outcomes("FFF", newest_minutes_ago=10)
+    assert budget_while_publishing_fails(4, 1, waited, NOW) == 0
+
+
+def test_too_few_publishes_to_judge_do_not_pause():
+    assert budget_while_publishing_fails(5, 0, _outcomes("FF"), NOW) == 5
+    assert budget_while_publishing_fails(5, 0, [], NOW) == 5
+
+
+def test_recovery_is_the_publish_that_ended_a_pause():
+    outcomes = _outcomes("SSFFFS")
+    assert last_publish_recovery(outcomes) == outcomes[1].at
+
+
+def test_a_publish_after_fewer_failures_is_not_a_recovery():
+    assert last_publish_recovery(_outcomes("SFFSFS")) is None
+    assert last_publish_recovery(_outcomes("FFF")) is None
+
+
 def test_request_in_pipeline_excludes_terminal_runs():
     # Still working -> in pipeline.
     assert request_in_pipeline("waiting", "waiting") is True
@@ -199,7 +250,13 @@ def test_has_grapevine_is_whether_the_user_follows_someone(monkeypatch):
 
 
 def _admitted_by_a_cycle(
-    monkeypatch, candidates, following, target=5, alone_until=None
+    monkeypatch,
+    candidates,
+    following,
+    target=5,
+    alone_until=None,
+    outcomes=None,
+    now=None,
 ):
     """The pubkeys one `_run_cycle` admits, in order, and the batches it asked
     the graph about."""
@@ -230,6 +287,13 @@ def _admitted_by_a_cycle(
     monkeypatch.setattr(
         loop, "get_default_scheduling_on_db", AsyncMock(return_value=default)
     )
+    monkeypatch.setattr(
+        loop,
+        "select_publish_outcomes_since_on_db",
+        AsyncMock(return_value=outcomes or []),
+    )
+    if now is not None:
+        monkeypatch.setattr(loop, "utc_now", lambda: now)
     monkeypatch.setattr(
         loop,
         "load_scheduler_candidates_on_db",
@@ -400,3 +464,33 @@ def test_a_dropped_result_does_not_wake_the_scheduler(monkeypatch):
 
     fail.assert_awaited_once()
     assert woken == []
+
+
+def test_a_cycle_admits_nobody_while_publishing_is_paused(monkeypatch):
+    candidates = [_cand(pubkey="a"), _cand(pubkey="b")]
+    admitted, _ = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b"}, outcomes=_outcomes("FFF"), now=NOW
+    )
+    assert admitted == []
+
+
+def test_a_paused_cycle_admits_one_probe(monkeypatch):
+    candidates = [_cand(pubkey="a"), _cand(pubkey="b")]
+    waited = _outcomes("FFF", newest_minutes_ago=10)
+    admitted, _ = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b"}, outcomes=waited, now=NOW
+    )
+    assert len(admitted) == 1
+
+
+def test_a_cycle_clears_publish_failures_from_before_the_recovery(monkeypatch):
+    from app.cronjobs import scheduler as loop
+
+    candidates = [_cand(pubkey="a"), _cand(pubkey="b")]
+    outcomes = _outcomes("SFFF")
+    admitted, _ = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b"}, outcomes=outcomes, now=NOW
+    )
+    assert len(admitted) == 2
+    asked = loop.load_scheduler_candidates_on_db.call_args.kwargs
+    assert asked["publish_failures_cleared_before"] == outcomes[0].at

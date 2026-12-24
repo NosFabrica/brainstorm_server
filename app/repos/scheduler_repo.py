@@ -36,11 +36,22 @@ async def load_scheduler_candidates_on_db(
     default_interval_seconds: int,
     default_enabled: bool,
     failures_since: datetime,
+    publish_failures_cleared_before: datetime | None = None,
 ) -> list[SchedulerCandidate]:
     # A publish that failed counts too. By `status` alone, still success then, it
     # would never back off, and its user, still the most overdue, would be run
     # again before anyone else.
     counted_failure = and_(failed_run_condition(), counts_toward_limits_condition())
+    if publish_failures_cleared_before is not None:
+        # The relay came back then: a publish that failed before it holds nobody
+        # back. A failed calculation still does.
+        counted_failure = and_(
+            counted_failure,
+            or_(
+                BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+                BrainstormRequest.updated_at > publish_failures_cleared_before,
+            ),
+        )
     published = and_(
         BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
         BrainstormRequest.status_ta_publication

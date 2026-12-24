@@ -20,9 +20,22 @@ class SchedulerCandidate:
     enabled: bool = True
 
 
+@dataclass(frozen=True)
+class PublishOutcome:
+    """How a run's TA publish ended, and when."""
+
+    published: bool
+    at: datetime
+
+
 # Retry delay after a failed run doubles per consecutive failure, up to the cap.
 RETRY_BACKOFF_SECONDS = 3600  # 1 hour
 MAX_RETRY_BACKOFF_SECONDS = 7 * 86400
+
+# This many failed publishes in a row, by anyone, pause scheduled admission.
+PUBLISH_PAUSE_FAILURES = 3
+# While paused, one probe run is admitted this long after the last failure.
+PUBLISH_PROBE_SECONDS = 600
 
 
 _NON_TERMINAL_STATUSES = ("waiting", "ongoing")
@@ -60,6 +73,42 @@ def admission_budget(target: int, inflight: int, interactive_in_flight: bool) ->
     if interactive_in_flight:
         return 0
     return max(0, target - inflight)
+
+
+def publishing_paused(outcomes: list[PublishOutcome]) -> bool:
+    """`outcomes` newest first. Paused while the latest publishes all failed:
+    the relay is down for everyone, so another run would only fail too."""
+    latest = outcomes[:PUBLISH_PAUSE_FAILURES]
+    return len(latest) == PUBLISH_PAUSE_FAILURES and not any(
+        o.published for o in latest
+    )
+
+
+def seconds_until_probe(outcomes: list[PublishOutcome], now: datetime) -> float:
+    waited = (now - outcomes[0].at).total_seconds()
+    return max(0.0, PUBLISH_PROBE_SECONDS - waited)
+
+
+def budget_while_publishing_fails(
+    budget: int, inflight: int, outcomes: list[PublishOutcome], now: datetime
+) -> int:
+    """The cycle's budget, cut to one probe run at a time while publishing is
+    paused. The probe's own publish is what reopens admission."""
+    if not publishing_paused(outcomes):
+        return budget
+    if inflight > 0 or seconds_until_probe(outcomes, now) > 0:
+        return 0
+    return min(budget, 1)
+
+
+def last_publish_recovery(outcomes: list[PublishOutcome]) -> datetime | None:
+    """When a publish last ended a pause: the newest success that came right
+    after PUBLISH_PAUSE_FAILURES failures. `outcomes` newest first."""
+    for i, outcome in enumerate(outcomes):
+        before = outcomes[i + 1 : i + 1 + PUBLISH_PAUSE_FAILURES]
+        if outcome.published and publishing_paused(before):
+            return outcome.at
+    return None
 
 
 def is_overdue(candidate: SchedulerCandidate, now: datetime) -> bool:

@@ -3,7 +3,8 @@
 A cycle runs every minute, and soon after a run
 succeeds. Each cycle, under a Redis leader-lock so exactly one instance schedules, admits
 the most-overdue eligible users (highest tier first) up to the publish-stage
-in-flight target, skipping any with no follows or a run in flight.
+in-flight target, skipping any with no follows or a run in flight. While the
+last publishes all failed, admission is paused but for one probe run at a time.
 """
 
 import asyncio
@@ -22,6 +23,7 @@ from app.neo4j_db.driver import driver as neo4j_driver
 from app.repos.brainstorm_request_repo import (
     any_interactive_in_pipeline_on_db,
     count_scheduled_publishing_inflight_on_db,
+    select_publish_outcomes_since_on_db,
 )
 from app.repos.scheduler_repo import load_scheduler_candidates_on_db
 from app.repos.scheduling_repo import get_default_scheduling_on_db
@@ -34,10 +36,14 @@ from app.services.leader_lock import (
 )
 from app.services.scheduler import (
     MAX_RETRY_BACKOFF_SECONDS,
+    PUBLISH_PAUSE_FAILURES,
     SchedulerCandidate,
     admission_budget,
+    budget_while_publishing_fails,
     choose_admission_lane,
+    last_publish_recovery,
     rank_overdue_candidates,
+    seconds_until_probe,
 )
 from app.services.scheduler_wake import run_ended
 from app.utils.datetimes import utc_now
@@ -117,19 +123,36 @@ async def _run_cycle(db) -> None:
         )
         return
 
+    now = utc_now()
+    # No failure older than the longest backoff still holds anyone back.
+    failures_since = now - timedelta(seconds=MAX_RETRY_BACKOFF_SECONDS)
+    outcomes = await select_publish_outcomes_since_on_db(db, failures_since)
+    budget = budget_while_publishing_fails(budget, inflight, outcomes, now)
+    if budget <= 0:
+        probe = (
+            "probe in flight"
+            if inflight
+            else f"probe in {seconds_until_probe(outcomes, now):.0f}s"
+        )
+        logger.warning(
+            f"Scheduler: publishing paused (last {PUBLISH_PAUSE_FAILURES} publishes "
+            f"failed), {probe}."
+        )
+        return
+
     default = await get_default_scheduling_on_db(db)
     if default is None:
         logger.warning("No default scheduling policy; skipping cycle.")
         return
 
-    now = utc_now()
     candidates = await load_scheduler_candidates_on_db(
         db,
         platform_pubkey=settings.periodic_graperank_pubkey,
         default_priority=default.priority,
         default_interval_seconds=default.schedule_interval_seconds,
         default_enabled=default.enabled,
-        failures_since=now - timedelta(seconds=MAX_RETRY_BACKOFF_SECONDS),
+        failures_since=failures_since,
+        publish_failures_cleared_before=last_publish_recovery(outcomes),
     )
     ranked = rank_overdue_candidates(candidates, now)
 

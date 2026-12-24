@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.redis_db import redis_client
 from app.neo4j_db.driver import driver as neo4j_driver
+from app.repos.brainstorm_request_repo import select_publish_outcomes_since_on_db
 from app.repos.scheduler_metrics_repo import (
     count_published_successes_since_on_db,
     publish_durations_since_on_db,
@@ -15,6 +16,7 @@ from app.repos.scheduler_metrics_repo import (
 )
 from app.repos.user_repo import pubkeys_following_someone
 from app.schemas.schemas import SchedulerStats
+from app.services.scheduler import publishing_paused
 from app.services.scheduler_lanes import (
     DEFAULT_LANE,
     LANE_ADMIN,
@@ -84,4 +86,7 @@ async def get_scheduler_stats(db: AsyncDBSession) -> SchedulerStats:
         median_publish_seconds=median_publish,
         lane_depths=lane_depths,
         tier_slip_seconds=tier_slip_seconds,
+        publishing_paused=publishing_paused(
+            await select_publish_outcomes_since_on_db(db, since)
+        ),
     )

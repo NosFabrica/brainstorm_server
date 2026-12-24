@@ -1,13 +1,14 @@
 """Only manual runs that count hold back the next manual trigger, and a
 NO_ELIGIBLE_USERS failure counts toward nothing: block, quota, scheduler backoff.
-Real Postgres; rows scoped to a fresh observer."""
+A run that calculated but failed to publish backs the scheduler off like a
+failed calculation. Real Postgres; rows scoped to a fresh observer."""
 
 import asyncio
 from datetime import timedelta
 
 import pytest
 from nostr_sdk import Keys
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app.core.database import db_session, engine
 from app.db_models import (
@@ -19,6 +20,7 @@ from app.db_models import (
 from app.repos.brainstorm_request_repo import (
     count_successful_manual_runs_in_window_on_db,
     select_latest_blocking_manual_request_at_on_db,
+    select_publish_outcomes_since_on_db,
 )
 from app.repos.scheduler_repo import load_scheduler_candidates_on_db
 from app.utils.datetimes import utc_now
@@ -27,6 +29,7 @@ pytestmark = pytest.mark.integration
 
 S = BrainstormRequestStatus.SUCCESS.value
 F = BrainstormRequestStatus.FAILURE.value
+ONGOING = BrainstormRequestStatus.ONGOING.value
 MANUAL = TriggerSource.MANUAL.value
 SCHEDULED = TriggerSource.SCHEDULED.value
 NO_ELIGIBLE = {"code": "NO_ELIGIBLE_USERS", "message": "not connected"}
@@ -55,7 +58,7 @@ def _run(body):
     return asyncio.run(wrapped())
 
 
-def _req(observer, trigger, status, minutes_ago, error=None):
+def _req(observer, trigger, status, minutes_ago, error=None, ta=None):
     at = utc_now() - timedelta(minutes=minutes_ago)
     return BrainstormRequest(
         algorithm="graperank",
@@ -63,7 +66,7 @@ def _req(observer, trigger, status, minutes_ago, error=None):
         pubkey=observer,
         trigger_source=trigger,
         status=status,
-        status_ta_publication=S if status == S else F,
+        status_ta_publication=ta or (S if status == S else F),
         status_internal_brainstorm_publication=S if status == S else F,
         error=error,
         created_at=at,
@@ -118,12 +121,17 @@ def test_no_eligible_failure_does_not_count_toward_quota():
     assert count == 1
 
 
-def _candidate(*rows):
+def _candidate(*rows, cleared_minutes_ago=None):
     async def body(observer):
         async with db_session() as db:
             db.add(BrainstormNsec(pubkey=observer, nsec="x"))
             db.add_all([r(observer) for r in rows])
             await db.commit()
+        cleared_before = (
+            None
+            if cleared_minutes_ago is None
+            else utc_now() - timedelta(minutes=cleared_minutes_ago)
+        )
         async with db_session() as db:
             candidates = await load_scheduler_candidates_on_db(
                 db,
@@ -132,6 +140,7 @@ def _candidate(*rows):
                 default_interval_seconds=86400,
                 default_enabled=True,
                 failures_since=utc_now() - timedelta(days=7),
+                publish_failures_cleared_before=cleared_before,
             )
         return next(c for c in candidates if c.pubkey == observer)
 
@@ -173,3 +182,98 @@ def test_other_failures_still_back_off_past_no_eligible_ones():
     assert c.last_failed_at is not None
     assert c.last_failed_at < utc_now() - timedelta(minutes=19)
     assert c.consecutive_failures == 1
+
+
+def test_a_publish_failure_does_not_reset_the_count():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, F, 30, OTHER_ERROR),
+        lambda o: _req(o, SCHEDULED, S, 10, ta=F),
+    )
+    assert c.consecutive_failures == 2
+
+
+def test_a_published_run_resets_the_count():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, F, 30, OTHER_ERROR),
+        lambda o: _req(o, SCHEDULED, S, 20, ta=F),
+        lambda o: _req(o, SCHEDULED, S, 10),
+    )
+    assert c.consecutive_failures == 0
+
+
+def test_publish_failures_before_the_recovery_are_cleared():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, S, 40, ta=F),
+        lambda o: _req(o, SCHEDULED, S, 30, ta=F),
+        cleared_minutes_ago=20,
+    )
+    assert c.last_failed_at is None
+    assert c.consecutive_failures == 0
+
+
+def test_publish_failures_after_the_recovery_still_count():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, S, 40, ta=F),
+        lambda o: _req(o, SCHEDULED, S, 10, ta=F),
+        cleared_minutes_ago=20,
+    )
+    assert c.last_failed_at is not None
+    assert c.last_failed_at > utc_now() - timedelta(minutes=11)
+    assert c.consecutive_failures == 1
+
+
+def test_a_recovery_does_not_clear_calculation_failures():
+    c = _candidate(
+        lambda o: _req(o, SCHEDULED, F, 40, OTHER_ERROR),
+        cleared_minutes_ago=20,
+    )
+    assert c.last_failed_at is not None
+    assert c.consecutive_failures == 1
+
+
+def _outcomes(*rows):
+    """This observer's publish outcomes, newest first, as (published, age in min).
+    The query is not per observer, so its answer is cut down to this one's rows."""
+
+    async def body(observer):
+        async with db_session() as db:
+            db.add_all([r(observer) for r in rows])
+            await db.commit()
+        async with db_session() as db:
+            mine = set(
+                (
+                    await db.execute(
+                        select(BrainstormRequest.updated_at).where(
+                            BrainstormRequest.pubkey == observer
+                        )
+                    )
+                ).scalars()
+            )
+            found = await select_publish_outcomes_since_on_db(
+                db, utc_now() - timedelta(hours=1)
+            )
+        now = utc_now()
+        return [
+            (o.published, round((now - o.at).total_seconds() / 60))
+            for o in found
+            if o.at in mine
+        ]
+
+    return _run(body)
+
+
+def test_publish_outcomes_are_newest_first():
+    assert _outcomes(
+        lambda o: _req(o, SCHEDULED, S, 30),
+        lambda o: _req(o, MANUAL, S, 10, ta=F),
+        lambda o: _req(o, SCHEDULED, S, 20, ta=F),
+    ) == [(False, 10), (False, 20), (True, 30)]
+
+
+def test_publish_outcomes_skip_unfinished_failed_and_old_runs():
+    assert _outcomes(
+        lambda o: _req(o, SCHEDULED, S, 5, ta=ONGOING),
+        lambda o: _req(o, SCHEDULED, F, 10, OTHER_ERROR),
+        lambda o: _req(o, SCHEDULED, S, 90),
+        lambda o: _req(o, SCHEDULED, S, 15),
+    ) == [(True, 15)]
