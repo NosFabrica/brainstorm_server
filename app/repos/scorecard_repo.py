@@ -419,6 +419,8 @@ class Members(NamedTuple):
     ids: Sequence[int]
     no_id: Sequence[str]
     live: dict[int | str, int]
+    # `ids`, comma-separated, from a caller that holds them so.
+    ids_text: str | None = None
 
 
 class MemberRow(NamedTuple):
@@ -473,23 +475,27 @@ _MEMBERS_SQL = f"""
 
 def _member_params(observer: str, sections: list[Members]) -> dict:
     # A member's count is the same in every section it is in: listed once.
+    # Sections often share one `live`: each is walked once.
     seen = {
         key: count
-        for members in sections
-        for key, count in members.live.items()
+        for live in {id(m.live): m.live for m in sections}.values()
+        for key, count in live.items()
         if isinstance(key, int)
     }
-    ids: list[int] = []
-    starts = []  # each section's first place in `ids`, from 1
+    starts, place = [], 1  # each section's first place in `ids`
     for members in sections:
-        starts.append(len(ids) + 1)
-        ids.extend(members.ids)
+        starts.append(place)
+        place += len(members.ids)
+    texts = (
+        ",".join(map(str, m.ids)) if m.ids_text is None else m.ids_text
+        for m in sections
+    )
     return {
         "observer": observer,
         "starts": starts,
         # As text: asyncpg checks and packs an array's items one by one, which
         # holds the event loop for a few hundred thousand of them.
-        "ids": f"{{{str(ids)[1:-1]}}}",
+        "ids": f"{{{','.join(filter(None, texts))}}}",
         "live_ids": list(seen),
         "live_counts": list(seen.values()),
         "no_id_sections": [n for n, m in enumerate(sections) for _ in m.no_id],
@@ -518,7 +524,8 @@ async def page_of_members(
     not checked: the user id cronjob compares the two stores."""
     descending = order != "asc"
     filters = ["true"]
-    params = _member_params(observer, [members])
+    # In a thread: tens of milliseconds for a large account's reported followers.
+    params = await asyncio.to_thread(_member_params, observer, [members])
     params.update(verified_line=verified_line, limit=limit, skip=limit - 1)
     if tier in TIER_NAMES:
         filters.append("tier = :tier")
@@ -586,7 +593,7 @@ async def count_members(
     verified_line: float,
 ) -> list[tuple[int, int, dict[str, int]]]:
     """Per section: total, verified against that section's cutoff, and the tier counts."""
-    params = _member_params(observer, sections)
+    params = await asyncio.to_thread(_member_params, observer, sections)
     params.update(verified_line=verified_line, cutoffs=verified_cutoffs)
     tier_counts = ", ".join(
         f"count(*) FILTER (WHERE t.tier = '{tier}')" for tier in TIER_NAMES

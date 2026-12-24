@@ -336,17 +336,22 @@ async def process_event_kind_5(session: AsyncNeoSession, event: dict):
     diff = diff_author_targets(desired, current)
 
     if diff.to_remove:
-        await _write(
+        cut = await _write(
             session,
             """
-            MATCH (pub:NostrUser {pubkey: $author})-[r:REPORTS]->(t:NostrUser)
+            MATCH (pub:NostrUser {pubkey: $author})
+            MATCH (t:NostrUser)
             WHERE t.pubkey IN $targets
+            OPTIONAL MATCH (pub)-[r:REPORTS]->(t)
             DELETE r
+            RETURN pub.user_id AS author_id,
+                collect(coalesce(t.user_id, t.pubkey)) AS subjects
             """,
             author=author,
             targets=sorted(diff.to_remove),
         )
-        graph_members.report_edges.changed()
+        if cut and cut["author_id"] is not None:
+            graph_members.report_edges.remove(cut["author_id"], cut["subjects"])
         forget_subjects([author, *diff.to_remove])
 
     if diff.to_add:

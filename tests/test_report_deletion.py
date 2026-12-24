@@ -6,6 +6,7 @@ The only sound move is to recompute the deleting author's *surviving* user-level
 report set from the relay and reconcile against it. Relay/Neo4j I/O is
 verified at the handler level and per-env, not here.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -111,11 +112,18 @@ def _mock_session(current_targets: list[str]) -> MagicMock:
     session = MagicMock()
     result = MagicMock()
     result.single = AsyncMock(
-        return_value={"targets": current_targets, "mismatched": []}
+        return_value={
+            "targets": current_targets,
+            "mismatched": [],
+            "author_id": 1,
+            "subjects": [2],
+        }
     )
     session.run = AsyncMock(return_value=result)
 
-    async def execute_write(work, *args, **kwargs):  # the session doubles as the transaction
+    async def execute_write(
+        work, *args, **kwargs
+    ):  # the session doubles as the transaction
         return await work(session, *args, **kwargs)
 
     session.execute_write = AsyncMock(side_effect=execute_write)
@@ -263,14 +271,16 @@ def test_dispatcher_routes_kind_5_to_the_handler(monkeypatch):
     handler.assert_awaited_once_with(session, ev)
 
 
-def test_a_retraction_makes_the_next_read_load_the_reports_again(monkeypatch):
+def test_a_retraction_leaves_the_held_edges_and_drops_the_held_answers(monkeypatch):
     told: list = []
     monkeypatch.setattr(
-        mod.graph_members.report_edges, "changed", lambda: told.append("changed")
+        mod.graph_members.report_edges,
+        "remove",
+        lambda reporter, subjects: told.append((reporter, subjects)),
     )
     monkeypatch.setattr(mod, "forget_subjects", lambda pks: told.append(sorted(pks)))
     _patch_fetch(monkeypatch, [])
 
     asyncio.run(process_event_kind_5(_mock_session(["a" * 64]), _deletion()))
 
-    assert told == ["changed", ["a" * 64, AUTHOR]]
+    assert told == [(1, [2]), ["a" * 64, AUTHOR]]

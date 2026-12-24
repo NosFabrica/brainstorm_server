@@ -1,11 +1,11 @@
 import asyncio
 from array import array
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from neo4j import AsyncManagedTransaction
 from neo4j import AsyncSession as AsyncNeoSession
-from neo4j import Query
+from neo4j import Query, Record
 from neo4j.exceptions import ClientError
 
 from app.core.score_algorithms import GRAPERANK_ALERTS, GRAPERANK_FLAGGED
@@ -20,6 +20,7 @@ from app.repos.graph_members import (
     read_degrees,
     read_sections,
     report_edges,
+    reporters_among,
     section_name,
 )
 from app.repos.scorecard_repo import (
@@ -315,19 +316,35 @@ async def get_trust_signals_for_pubkeys(
 
 async def _live_counts_among(
     subjects: Iterable[Iterable[Subject]],
-    reporters: dict[Subject, array],
+    reporters: Mapping[Subject, array],
     observer: str,
     cutoff: float,
 ) -> dict[Subject, int]:
     """Of everyone in `subjects`, those with a reporter the Observer scores
     strictly above `cutoff`, and how many."""
-    reported: set[Subject] = set().union(*(reporters.keys() & s for s in subjects))
-    raters: set[int] = set().union(*(reporters[subject] for subject in reported))
+    # In threads: around 0.1 s each for an account with 400k followers.
+    reported, raters = await asyncio.to_thread(_reported_among, subjects, reporters)
     above = await ids_above(observer, raters, cutoff)
-    counts = {
-        subject: len(above.intersection(reporters[subject])) for subject in reported
+
+    def count() -> dict[Subject, int]:
+        counts = {
+            subject: len(above.intersection(held)) for subject, held in reported.items()
+        }
+        return {subject: count for subject, count in counts.items() if count}
+
+    return await asyncio.to_thread(count)
+
+
+def _reported_among(
+    subjects: Iterable[Iterable[Subject]], reporters: Mapping[Subject, array]
+) -> tuple[dict[Subject, array], set[int]]:
+    """Those of `subjects` anyone reports, with their reporters; and every one of
+    these reporters."""
+    reported = {
+        subject: reporters[subject]
+        for subject in set().union(*(reporters.keys() & s for s in subjects))
     }
-    return {subject: count for subject, count in counts.items() if count}
+    return reported, set().union(*reported.values())
 
 
 async def _sections_of(
@@ -336,7 +353,7 @@ async def _sections_of(
     """`Members` for each section in `degrees`, in its order. They share one
     `live`, which covers them all."""
     sections, reporters = await asyncio.gather(
-        read_sections(pubkey, degrees.sections), report_edges.current(degrees.reports)
+        read_sections(pubkey, degrees.sections), reporters_among(pubkey, degrees)
     )
     live = await _live_counts_among(
         [*(s.ids for s in sections), *(s.no_id for s in sections)],
@@ -344,7 +361,7 @@ async def _sections_of(
         observer,
         reporter_cutoff,
     )
-    return [Members(section.ids, section.no_id, live) for section in sections]
+    return [Members(s.ids, s.no_id, live, s.ids_text) for s in sections]
 
 
 def _flaggable(sections: list[Members]) -> Members:
@@ -639,7 +656,7 @@ async def get_top_inbound_by_influence(
     (section,) = await read_sections(pubkey, degrees.sections)
     rows, _ = await page_of_members(
         observer_pubkey,
-        Members(section.ids, section.no_id, {}),
+        Members(section.ids, section.no_id, {}, section.ids_text),
         verified_line=0.0,
         order="desc",
         limit=int(limit),
@@ -752,8 +769,8 @@ async def get_shortest_follow_hops(
 #
 # Retraction is live: the reporter count is counted off the REPORTS edges under
 # the observer's reporter cutoff, not read from a stored count. The process holds
-# those edges and reads them again when the graph's own count of them moves
-# (`graph_members.ReportEdges`), so a retraction shows within seconds.
+# those edges (`graph_members.ReportEdges`) and reads them again first when the
+# graph's own count of them has moved.
 #
 # Section membership uses the live (observer)-[:FOLLOWS]->(bob) edge, NOT the
 # Scorecard's `hops = 1`. The edge is maintained by kind-3 ingest (seconds
@@ -807,7 +824,10 @@ async def get_network_alert_candidates(
     if degrees is None:
         return []
     (following,), reporters = await asyncio.gather(
-        read_sections(observer, degrees.sections), report_edges.current(degrees.reports)
+        read_sections(observer, degrees.sections),
+        # Everyone's edges are the question here: one read, waited for if the
+        # graph's count has moved.
+        report_edges.current(degrees.reports, max_lag=0),
     )
     live = await _live_counts_among(
         [[s for s, raters in reporters.items() if len(raters) >= MIN_ALERT_REPORTERS]],
@@ -938,22 +958,26 @@ async def delete_outgoing_ratings(
     """Delete the user's outgoing FOLLOWS / MUTES / REPORTS / DESIGNATES edges;
     the targets, by relationship type."""
 
-    async def work(tx: AsyncManagedTransaction) -> dict[str, list[str]]:
+    async def work(tx: AsyncManagedTransaction) -> list[Record]:
         result = await tx.run(
             """
-            MATCH (:NostrUser {pubkey: $pubkey})-[r:FOLLOWS|MUTES|REPORTS|DESIGNATES]->(t:NostrUser)
-            WITH r, type(r) AS kind, t.pubkey AS target
+            MATCH (u:NostrUser {pubkey: $pubkey})
+            MATCH (u)-[r:FOLLOWS|MUTES|REPORTS|DESIGNATES]->(t:NostrUser)
+            WITH r, type(r) AS kind, t, u.user_id AS author_id
             DELETE r
-            RETURN kind, collect(target) AS targets
+            RETURN kind, author_id, collect(t.pubkey) AS targets,
+                collect(coalesce(t.user_id, t.pubkey)) AS subjects
             """,
             pubkey=pubkey,
         )
-        return {record["kind"]: list(record["targets"]) async for record in result}
+        return [record async for record in result]
 
     cut = await session.execute_write(work)
     forget_author(pubkey)
-    report_edges.changed()
-    return cut
+    for record in cut:
+        if record["kind"] == "REPORTS" and record["author_id"] is not None:
+            report_edges.remove(record["author_id"], record["subjects"])
+    return {record["kind"]: list(record["targets"]) for record in cut}
 
 
 async def count_nodes_without_user_id(session: AsyncNeoSession) -> tuple[int, int]:

@@ -7,11 +7,13 @@ Needs Neo4j, and a Postgres at SCORECARD_DB_URL.
 import asyncio
 import random
 import secrets
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core.scorecard_database import dispose_scorecard_engine
 from app.core.tier_thresholds import TIER_NAMES, classify_tier
+from app.message_queue_tasks import process_strfry_event
 from app.repos import graph_members, scorecard_repo, user_repo
 from app.repos.scorecard_repo import Members, MissingUserIds
 from app.repos.user_id_repo import ids_for
@@ -259,6 +261,18 @@ def _count_reads(monkeypatch) -> list[str]:
     return reads
 
 
+def _count_loads(monkeypatch) -> list[int]:
+    loads: list[int] = []
+    load = graph_members._load_report_edges
+
+    async def counted():
+        loads.append(1)
+        return await load()
+
+    monkeypatch.setattr(graph_members, "_load_report_edges", counted)
+    return loads
+
+
 def test_a_section_is_read_once_until_the_graph_has_another_edge(monkeypatch):
     reads = _count_reads(monkeypatch)
 
@@ -290,14 +304,9 @@ def test_a_report_someone_else_writes_or_retracts_counts_on_the_next_read():
 def test_a_report_this_process_writes_counts_without_reading_them_all_again(
     monkeypatch,
 ):
-    loads: list[int] = []
-    load = graph_members._load_report_edges
-
-    async def counted():
-        loads.append(1)
-        return await load()
-
-    monkeypatch.setattr(graph_members, "_load_report_edges", counted)
+    loads = _count_loads(monkeypatch)
+    # As for a section too large to have its reports read from the graph.
+    monkeypatch.setattr(graph_members, "DIRECT_MAX_MEMBERS", 0)
 
     async def body(world):
         await _followers(world)
@@ -305,6 +314,62 @@ def test_a_report_this_process_writes_counts_without_reading_them_all_again(
         for _ in range(2):  # the same event twice is one edge
             graph_members.report_edges.add(world.ids[FANS[3]], [world.ids[FANS[0]]])
         assert (await _followers(world))[FANS[0]] == 3
+        assert len(loads) == 1
+
+    _in_world(body)
+
+
+def test_a_small_section_never_waits_for_every_report_to_be_read(monkeypatch):
+    """One report written anywhere once made the next read of any profile wait for
+    all of them."""
+    loads = _count_loads(monkeypatch)
+
+    async def body(world):
+        assert (await _followers(world))[FANS[0]] == 2
+        await graph_members.report_edges.current(0)
+        assert len(loads) == 1
+        await world.link(FANS[3], "REPORTS", FANS[0])
+        assert (await _followers(world))[FANS[0]] == 3
+        await world.unlink(FANS[1], "REPORTS", FANS[0])
+        assert (await _followers(world))[FANS[0]] == 2
+        assert len(loads) == 1
+
+    _in_world(body)
+
+
+def test_someone_in_two_sections_has_their_reporters_counted_once():
+    async def body(world):
+        await world.link(SUBJECT, "FOLLOWS", FANS[0])
+        await world.link(SUBJECT, "MUTES", FANS[0])
+        degrees = await graph_members.read_degrees(
+            world.session, SUBJECT, graph_members.SECTION_NAMES
+        )
+        found = await graph_members.reporters_among(SUBJECT, degrees)
+        assert graph_members.report_edges._loaded_at is None
+        assert {subject: sorted(uids) for subject, uids in found.items()} == {
+            world.ids[FANS[0]]: sorted(world.ids[pk] for pk in FANS[1:3])
+        }
+
+    _in_world(body)
+
+
+def test_what_a_retraction_or_a_marked_key_takes_away_shows_at_once(monkeypatch):
+    """Through the handlers that delete the edges, without another load."""
+    loads = _count_loads(monkeypatch)
+    monkeypatch.setattr(graph_members, "DIRECT_MAX_MEMBERS", 0)
+    monkeypatch.setattr(
+        process_strfry_event, "fetch_author_user_reports", AsyncMock(return_value=[])
+    )
+
+    async def body(world):
+        assert (await _followers(world))[FANS[0]] == 2
+        await process_strfry_event.process_event_kind_5(
+            world.session, {"kind": 5, "pubkey": FANS[1], "tags": []}
+        )
+        assert (await _followers(world))[FANS[0]] == 1
+        cut = await user_repo.delete_outgoing_ratings(world.session, FANS[2])
+        assert cut == {"FOLLOWS": [SUBJECT], "REPORTS": [FANS[0]]}
+        assert (await _followers(world))[FANS[0]] == 0
         assert len(loads) == 1
 
     _in_world(body)
