@@ -206,6 +206,12 @@ async def _head(run, publisher: str, prop: str, lock: bool = False) -> tuple:
     return (record.get("id"), record.get("at")) if record else (None, None)
 
 
+def _forget_list(publisher: str) -> None:
+    """Drop what this process holds of the author's list."""
+    graph_members.forget_author(publisher)
+    forget_subjects([publisher])
+
+
 async def replace_list(
     session: AsyncNeoSession,
     kind: int,
@@ -221,7 +227,11 @@ async def replace_list(
     created_at = int(event["created_at"])
 
     # Checked before asking for ids, so a stale list commits none.
-    if not is_newer(event_id, created_at, *await _head(session.run, publisher, prop)):
+    recorded = await _head(session.run, publisher, prop)
+    if not is_newer(event_id, created_at, *recorded):
+        # Another process may have written this very event: what is held here is older.
+        if recorded[0] == event_id:
+            _forget_list(publisher)
         return False
     ids = await _user_ids(publisher, targets) if targets else {}
 
@@ -266,10 +276,8 @@ async def replace_list(
     except UserIdMismatch as exc:
         logger.error("event from %s not applied: %s", publisher, exc)
         raise
-    if applied:
-        graph_members.forget_author(publisher)
-        forget_subjects([publisher])
-    else:
+    _forget_list(publisher)
+    if not applied:
         logger.debug(
             "kind %s from %s not newer than the graph's; skipped", kind, publisher
         )

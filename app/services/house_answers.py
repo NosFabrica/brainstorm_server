@@ -12,7 +12,7 @@ them. Whether a key is marked compromised is never part of a held answer.
 """
 
 from collections.abc import Awaitable, Callable, Hashable, Iterable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from app.core.shared_cache import SharedCache
 from app.neo4j_db.query_timeout import neo4j_query_timeout
@@ -25,12 +25,21 @@ T = TypeVar("T")
 MAX_AGE_SECONDS = 60.0
 # From this age an answer is still served, and worked out again behind it.
 REFRESH_AFTER_SECONDS = 30.0
-MAX_ANSWERS = 2_000
+# Counted in rows, about 600 bytes each: some 25 MB of full pages.
+MAX_ROWS = 40_000
+
+
+def _rows(answer: Any) -> int:
+    """One for the answer, and one for each row of a page."""
+    items = getattr(answer, "items", None)
+    return 1 + (len(items) if isinstance(items, list) else 0)
+
 
 _answers = SharedCache(
     max_age=MAX_AGE_SECONDS,
     refresh_after=REFRESH_AFTER_SECONDS,
-    max_weight=MAX_ANSWERS,
+    max_weight=MAX_ROWS,
+    weigh=_rows,
 )
 
 

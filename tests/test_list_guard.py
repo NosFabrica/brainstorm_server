@@ -166,3 +166,12 @@ def test_only_an_applied_list_forgets_its_authors_held_sections(ids, monkeypatch
     assert told == []
     asyncio.run(mod.process_event_kind_3(graph, _kind3(11)))
     assert told == [AUTHOR, AUTHOR]
+
+
+def test_a_list_another_process_wrote_first_is_forgotten_here_too(ids, monkeypatch):
+    told: list = []
+    monkeypatch.setattr(mod.graph_members, "forget_author", told.append)
+    monkeypatch.setattr(mod, "forget_subjects", told.extend)
+    graph = _Graph((ID_LOW, 11))
+    assert not asyncio.run(mod.process_event_kind_3(graph, _kind3(11, ID_LOW)))
+    assert told == [AUTHOR, AUTHOR] and graph.writes == []

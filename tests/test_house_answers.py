@@ -6,6 +6,7 @@ from datetime import datetime
 import pytest
 
 from app.repos.user_repo import SubjectOverview
+from app.schemas.schemas import PaginatedUserConnections, UserConnectionItem
 from app.services import house_answers, user_service
 from app.services.verified_cutoffs import VerifiedCutoffs
 from app.utils.observer import default_observer_pubkey
@@ -157,6 +158,12 @@ def test_forgetting_a_subject_drops_its_answers_only(reads):
         assert [subject for subject, _ in reads.asked] == [SUBJECT, OTHER, SUBJECT]
 
     asyncio.run(body())
+
+
+def test_a_page_weighs_its_rows():
+    page = PaginatedUserConnections(items=[UserConnectionItem(pubkey=SUBJECT)] * 200)
+    assert house_answers._answers._weigh(page) == 201
+    assert house_answers._answers._weigh(object()) == 1
 
 
 def test_a_key_marked_compromised_shows_in_a_held_answer(reads):
