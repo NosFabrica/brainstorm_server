@@ -36,6 +36,7 @@ except ImportError:  # no uvloop for this platform
 
 from app.message_queue_tasks.loop_probe import LoopProbe
 from app.message_queue_tasks.relay_publisher import (
+    RUN_CONNECT_PATIENCE_S,
     PublishConfig,
     PublishStats,
     publish_events,
@@ -201,7 +202,12 @@ async def _run_child() -> dict[str, Any]:
 
     async with LoopProbe(interval_s=0.05, rss_every=1) as probe:
         stats = await publish_events(
-            header["url"], events(), PublishConfig(connections=header["connections"])
+            header["url"],
+            events(),
+            PublishConfig(
+                connections=header["connections"],
+                connect_patience_s=RUN_CONNECT_PATIENCE_S,
+            ),
         )
     return {
         # A plain dict: `asdict` rebuilds a Counter from its pairs, counting those.

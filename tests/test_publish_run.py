@@ -61,7 +61,7 @@ class _Relay:
         self.calls: list[list] = []
         self.fail = fail
 
-    async def publish(self, url, events) -> PublishStats:
+    async def publish(self, url, events, _config=None) -> PublishStats:
         batch = [e async for e in events]
         self.calls.append(batch)
         self.sent += batch

@@ -19,6 +19,7 @@ from app.message_queue_tasks.publish_process import (
     publish_in_child,
 )
 from app.message_queue_tasks.relay_publisher import (
+    RUN_CONNECT_PATIENCE_S,
     PublishConfig,
     PublishStats,
     combined,
@@ -178,7 +179,11 @@ async def zero_newly_compromised(
         for pk in late:
             yield sign_ta_json(zero_ta_input(pk), keys, pubkey_hex, created_at)
 
-    stats = await publish_events(settings.nostr_upload_ta_events_relay, events())
+    stats = await publish_events(
+        settings.nostr_upload_ta_events_relay,
+        events(),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
+    )
     if stats.aborted or stats.n_unacked:
         raise RuntimeError(
             f"rank-0 TAs for {len(late)} newly compromised accounts: "
@@ -340,6 +345,7 @@ async def _publish_here(
     stats = await publish_events(
         settings.nostr_upload_ta_events_relay,
         sign_publish_events(inputs, deletion_observees, keys, sign_timing),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
     )
     return ChildPublish(stats, sign_timing.get("sign_cpu", 0.0), None)
 
