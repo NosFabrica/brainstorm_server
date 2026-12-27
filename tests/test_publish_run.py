@@ -126,7 +126,7 @@ def run(monkeypatch):
     monkeypatch.setattr(
         upload,
         "select_held_pubkeys_on_db",
-        AsyncMock(side_effect=lambda db: compromised),
+        AsyncMock(side_effect=lambda db, observer: compromised),
     )
 
     def _go(changed: list[str], force_full_relay: bool = False) -> bool:

@@ -43,9 +43,10 @@ async def enqueue_calc_request(
 
     `designated_pubkeys` (the Observer's kind-10040 keys) ride on the queue
     message only — the worker scores them at a fixed 95 — not on the API schema.
-    So do `compromised_pubkeys` (blocked accounts among them), read here so a run
-    queued after an account is marked holds it at Influence 0: nothing it follows, mutes, reports or
-    designates counts (`services/compromised_service.py`).
+    So do `compromised_pubkeys` (blocked and, with LABELS_ENFORCE, labelled accounts
+    among them), read here so a run queued after an account is marked holds it at
+    Influence 0: nothing it follows, mutes, reports or designates counts
+    (`services/compromised_service.py`).
     `full_scores` asks for every stored score, not only the changed ones
     (`write_scorecards.full_scores_wanted`).
     """
@@ -53,7 +54,7 @@ async def enqueue_calc_request(
     if trigger_source == TriggerSource.SCHEDULED.value:
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
     lane = resolve_scheduler_lane(trigger_source, scheduling)
-    compromised = sorted(await select_held_pubkeys_on_db(db))
+    compromised = sorted(await select_held_pubkeys_on_db(db, pubkey))
     params = getattr(instance, "graperank_params", None)
     payload = instance.model_dump(mode="json")
     if params is not None:

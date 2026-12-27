@@ -148,7 +148,7 @@ async def process_scorecards_message(message: dict):
                 utc_now(),
             )
         )
-        compromised = await select_held_pubkeys_on_db(db)
+        compromised = await select_held_pubkeys_on_db(db, observer)
         await update_brainstorm_request_internal_publication_status_by_id_on_db(
             db,
             brainstorm_request_id=message["private_id"],
