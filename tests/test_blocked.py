@@ -20,6 +20,15 @@ ADMIN = "app.routers.admin.blocked.router"
 PUBLIC = "app.routers.blocked.router"
 
 
+@pytest.fixture(autouse=True)
+def _no_kept_prefixes():
+    from app.services.blocked_service import forget_blocked_prefixes
+
+    forget_blocked_prefixes()
+    yield
+    forget_blocked_prefixes()
+
+
 @pytest.fixture
 def anonymous():
     from fastapi.testclient import TestClient
@@ -100,6 +109,32 @@ def test_the_prefixes_give_away_three_characters(anonymous, monkeypatch):
 
     assert response.json()["data"] == {"prefix_length": 3, "prefixes": ["111", "3f7"]}
     assert "max-age=60" in response.headers["cache-control"]
+
+
+def test_the_prefixes_are_read_once_until_an_account_is_blocked(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.services import blocked_service
+
+    @asynccontextmanager
+    async def _session():
+        yield None
+
+    read = AsyncMock(return_value={HEX})
+    monkeypatch.setattr(blocked_service, "db_session", _session)
+    monkeypatch.setattr(blocked_service, "select_blocked_pubkeys_on_db", read)
+    assert asyncio.run(blocked_service.blocked_prefixes()) == ["3f7"]
+    read.return_value = {HEX, OTHER}
+    assert asyncio.run(blocked_service.blocked_prefixes()) == ["3f7"]
+    read.assert_awaited_once()
+
+    blocked_service.forget_blocked_prefixes()
+    # A failed read answers with an error, never "nobody is blocked", and isn't kept.
+    read.side_effect = OSError("down")
+    with pytest.raises(OSError):
+        asyncio.run(blocked_service.blocked_prefixes())
+    read.side_effect = None
+    assert asyncio.run(blocked_service.blocked_prefixes()) == ["111", "3f7"]
 
 
 def test_there_is_no_public_list(anonymous):

@@ -15,6 +15,8 @@ It hides the account from our own surfaces only. Its events stay on every relay
 that holds them until each relay bans it.
 """
 
+import time
+
 from app.core.database import db_session
 from app.core.loggr import loggr
 from app.db_models import BlockedPubkey
@@ -34,6 +36,16 @@ logger = loggr.get_logger(__name__)
 # are 1 in 4096, so each matches hundreds of accounts or more besides the blocked one.
 PREFIX_LENGTH = 3
 
+# Every visit asks for the prefixes, signed in or not, so they are kept this long
+# in-process. Another pod learns of a change by then; a failed read is not kept.
+PREFIX_CACHE_SECONDS = 30.0
+_prefixes: tuple[float, list[str]] | None = None
+
+
+def forget_blocked_prefixes() -> None:
+    global _prefixes
+    _prefixes = None
+
 
 async def check_blocked(pubkeys: list[str]) -> list[tuple[str, bool]]:
     """(pubkey, blocked) for each, in the order asked."""
@@ -45,9 +57,14 @@ async def check_blocked(pubkeys: list[str]) -> list[tuple[str, bool]]:
 async def blocked_prefixes() -> list[str]:
     """The starts of the blocked pubkeys, so a client asks only about accounts
     that could be blocked and shows everyone else without waiting."""
+    global _prefixes
+    if _prefixes is not None and time.monotonic() < _prefixes[0]:
+        return _prefixes[1]
     async with db_session() as db:
         blocked = await select_blocked_pubkeys_on_db(db)
-    return sorted({pk[:PREFIX_LENGTH] for pk in blocked})
+    prefixes = sorted({pk[:PREFIX_LENGTH] for pk in blocked})
+    _prefixes = (time.monotonic() + PREFIX_CACHE_SECONDS, prefixes)
+    return prefixes
 
 
 async def list_blocked() -> list[BlockedPubkey]:
@@ -69,6 +86,7 @@ async def add_blocked(
         row = await upsert_blocked_on_db(db, pubkey, case_ref, added_by)
         await db.commit()
         forget_compromised_authors()
+        forget_blocked_prefixes()
         await db.refresh(row)
     logger.info(f"blocked {pubkey} by {added_by}")
     return row
@@ -82,6 +100,7 @@ async def remove_blocked(pubkey: str, removed_by: str | None) -> bool:
         removed = await delete_blocked_on_db(db, pubkey)
         await db.commit()
         forget_compromised_authors()
+        forget_blocked_prefixes()
     if removed:
         logger.info(f"unblocked {pubkey} by {removed_by}")
     return removed
