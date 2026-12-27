@@ -59,7 +59,7 @@ def test_the_refresh_is_off_at_zero(monkeypatch):
 def _enqueue(monkeypatch, trigger_source, worker_graph=None, redis=None, full_scores=False):
     monkeypatch.setattr(settings, "scheduler_enabled", False)
     monkeypatch.setattr(
-        "app.services.scheduler_lanes.select_compromised_pubkeys_on_db",
+        "app.services.scheduler_lanes.select_held_pubkeys_on_db",
         AsyncMock(return_value=set()),
     )
     monkeypatch.setattr(

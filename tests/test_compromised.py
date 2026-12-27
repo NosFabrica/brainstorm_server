@@ -410,7 +410,7 @@ def test_the_retry_loop_reruns_what_is_due(monkeypatch):
         yield None
 
     monkeypatch.setattr(svc, "db_session", _session)
-    monkeypatch.setattr(svc, "select_compromised_due_on_db", due)
+    monkeypatch.setattr(svc, "select_zeroing_due_on_db", due)
     monkeypatch.setattr(svc, "zero_now", _zero_now)
 
     n = asyncio.run(svc.retry_due_zeroings(timedelta(minutes=2), timedelta(minutes=10)))
@@ -781,7 +781,7 @@ def test_ingest_ignores_what_a_compromised_key_publishes_about_others(monkeypatc
             ingest, name, AsyncMock(side_effect=lambda s, e: handled.append(e["kind"]))
         )
     monkeypatch.setattr(
-        ingest, "compromised_authors", AsyncMock(return_value=frozenset({HEX}))
+        ingest, "held_authors", AsyncMock(return_value=frozenset({HEX}))
     )
 
     for kind in (3, 10000, 1984, 5, 10040):
@@ -812,7 +812,8 @@ def test_the_author_cache_keeps_the_last_set_when_postgres_fails(monkeypatch):
 
     monkeypatch.setattr(cache, "db_session", _session)
     monkeypatch.setattr(cache, "select_compromised_pubkeys_on_db", _select)
-    monkeypatch.setattr(cache, "_cache", (0.0, frozenset()))
+    monkeypatch.setattr(cache._compromised, "_until", 0.0)
+    monkeypatch.setattr(cache._compromised, "_keys", frozenset())
 
     assert asyncio.run(cache.compromised_authors()) == {HEX}
     assert asyncio.run(cache.compromised_authors()) == {HEX}  # cached: no read

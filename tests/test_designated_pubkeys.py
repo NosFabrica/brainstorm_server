@@ -52,7 +52,7 @@ def test_normalises_uppercase_hex():
 def _enqueue(monkeypatch, designated, compromised=frozenset()):
     monkeypatch.setattr(settings, "scheduler_enabled", False)
     monkeypatch.setattr(
-        "app.services.scheduler_lanes.select_compromised_pubkeys_on_db",
+        "app.services.scheduler_lanes.select_held_pubkeys_on_db",
         AsyncMock(return_value=set(compromised)),
     )
     redis = SimpleNamespace(rpush=AsyncMock())

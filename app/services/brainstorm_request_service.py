@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 from app.db_models import BrainstormRequest, BrainstormRequestStatus, TriggerSource
 from app.message_queue_tasks.upload_nostr_events import start_assistant_kind0
 from app.message_queue_tasks.write_scorecards import full_scores_wanted
+from app.repos.blocked_pubkey_repo import select_blocked_on_db
 from app.repos.brainstorm_nsec import (
     get_graperank_preset_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -131,6 +132,10 @@ async def create_brainstorm_request(
         raise HTTPException(
             status_code=409,
             detail="This account's key is marked compromised; its GrapeRank runs are stopped.",
+        )
+    if await select_blocked_on_db(db, parameters) is not None:
+        raise HTTPException(
+            status_code=409, detail="GrapeRank runs are stopped for this account."
         )
 
     # Before any DB work, so a slow relay never holds a transaction open.

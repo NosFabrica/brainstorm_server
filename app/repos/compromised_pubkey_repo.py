@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
-from app.db_models import CompromisedPubkey
+from app.db_models import BlockedPubkey, CompromisedPubkey
 
 
 async def select_compromised_pubkeys_on_db(db: AsyncDBSession) -> set[str]:
@@ -119,21 +119,36 @@ async def delete_compromised_on_db(db: AsyncDBSession, pubkey: str) -> bool:
 async def record_zero_report_on_db(
     db: AsyncDBSession, pubkey: str, report: dict
 ) -> None:
-    await db.execute(
-        update(CompromisedPubkey)
-        .where(CompromisedPubkey.pubkey == pubkey)
-        .values(last_zeroed_at=func.now(), last_zero_report=report)
-    )
+    """On the account's row, compromised or blocked (or both: one zeroing serves
+    the two)."""
+    for table in (CompromisedPubkey, BlockedPubkey):
+        await db.execute(
+            update(table)
+            .where(table.pubkey == pubkey)
+            .values(last_zeroed_at=func.now(), last_zero_report=report)
+        )
 
 
-async def select_compromised_due_on_db(
+async def select_zeroing_due_on_db(
     db: AsyncDBSession, pending_grace: timedelta, retry_after: timedelta
 ) -> list[str]:
+    """Compromised and blocked accounts, each once."""
+    due: dict[str, None] = {}
+    for table in (CompromisedPubkey, BlockedPubkey):
+        result = await db.execute(_due_statement(table, pending_grace, retry_after))
+        due.update(dict.fromkeys(result.scalars().all()))
+    return list(due)
+
+
+def _due_statement(
+    c: type[CompromisedPubkey] | type[BlockedPubkey],
+    pending_grace: timedelta,
+    retry_after: timedelta,
+):
     """Accounts whose zeroing should run again: one that never reported since it
     was last asked for, `pending_grace` after that (the run died with its pod),
     and one whose last zeroing failed or was incomplete, `retry_after` after it.
     Compared in the database, on its own clock, like the writes."""
-    c = CompromisedPubkey
     now = func.now()
     never_reported = and_(
         or_(c.last_zeroed_at.is_(None), c.last_zeroed_at < c.zero_requested_at),
@@ -149,9 +164,8 @@ async def select_compromised_due_on_db(
             report["relay_read"].as_boolean().is_not(True),
         ),
     )
-    result = await db.execute(
+    return (
         select(c.pubkey)
         .where(or_(never_reported, unsuccessful))
         .order_by(c.zero_requested_at)
     )
-    return list(result.scalars().all())

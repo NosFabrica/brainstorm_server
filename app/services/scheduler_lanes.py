@@ -8,8 +8,8 @@ import json
 from app.core.config import settings
 from app.core.redis_db import redis_client
 from app.db_models import TriggerSource
+from app.repos.blocked_pubkey_repo import select_held_pubkeys_on_db
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
-from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
 
 DEFAULT_LANE = "message_queue"  # manual keeps this name even when lanes are on
 LANE_ADMIN = "sched:admin"
@@ -43,8 +43,8 @@ async def enqueue_calc_request(
 
     `designated_pubkeys` (the Observer's kind-10040 keys) ride on the queue
     message only — the worker scores them at a fixed 95 — not on the API schema.
-    So do `compromised_pubkeys`, read here so a run queued after an account is
-    marked holds it at Influence 0: nothing it follows, mutes, reports or
+    So do `compromised_pubkeys` (blocked accounts among them), read here so a run
+    queued after an account is marked holds it at Influence 0: nothing it follows, mutes, reports or
     designates counts (`services/compromised_service.py`).
     `full_scores` asks for every stored score, not only the changed ones
     (`write_scorecards.full_scores_wanted`).
@@ -53,7 +53,7 @@ async def enqueue_calc_request(
     if trigger_source == TriggerSource.SCHEDULED.value:
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
     lane = resolve_scheduler_lane(trigger_source, scheduling)
-    compromised = sorted(await select_compromised_pubkeys_on_db(db))
+    compromised = sorted(await select_held_pubkeys_on_db(db))
     params = getattr(instance, "graperank_params", None)
     payload = instance.model_dump(mode="json")
     if params is not None:

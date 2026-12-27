@@ -12,6 +12,7 @@ from app.routers.admin.router import router as admin_router
 from app.routers.ai_gateway import include_ai_gateway_routers
 from app.routers.auth_challenge.router import router as auth_challenge_router
 from app.routers.billing.router import router as billing_public_router
+from app.routers.blocked.router import router as blocked_router
 from app.routers.compromised.router import router as compromised_router
 from app.routers.graperank.router import router as graperank_router
 from app.routers.graph.router import router as graph_router
@@ -130,6 +131,13 @@ router.include_router(
 router.include_router(
     router=network_alerts_router,
     tags=["network-alerts"],
+)
+
+# Public: whether our services show an account, for the UI to leave it out.
+router.include_router(
+    router=blocked_router,
+    prefix="/blocked",
+    tags=["blocked"],
 )
 
 # Public: whether an account's key is marked compromised, for the UI to flag it.

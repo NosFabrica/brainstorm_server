@@ -7,7 +7,7 @@ from app.core.loggr import loggr
 from app.core.search_relay import publish_event
 from app.message_queue_tasks.process_strfry_event import process_event_kind_3
 from app.neo4j_db.driver import driver as neo4j_driver
-from app.services.compromised_authors import compromised_authors
+from app.services.compromised_authors import compromised_authors, held_authors
 from app.services.graph_snapshot import request_graph_snapshot
 from app.utils.nostr import event_tags
 from app.utils.signed_event import Rejection, SignedEventRejected, verify_signed_event
@@ -64,6 +64,11 @@ async def ingest_follow_list(caller_pubkey: str, signed_event: dict) -> int:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account key is marked compromised",
+        )
+    if caller_pubkey in await held_authors():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account can't be used here",
         )
 
     follow_count = sum(1 for tag in event_tags(event) if tag and tag[0] == "p")

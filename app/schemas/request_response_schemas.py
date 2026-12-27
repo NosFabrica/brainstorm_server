@@ -19,6 +19,8 @@ from app.schemas.schemas import (
     AssistantTreasureMapCheck,
     AuthSuccessfulToken,
     BillingPlansData,
+    BlockedPrefixesData,
+    BlockedStatusesData,
     BrainstormPubkeyInstance,
     BrainstormRequestInstance,
     CompromisedStatus,
@@ -393,6 +395,14 @@ class PasskeyVaultBlobResponse(SuccessfulResponseDataSchema):
 
 class PasskeyVaultDeletedResponse(SuccessfulResponseDataSchema):
     data: None = None
+
+
+class GetBlockedStatusesResponse(SuccessfulResponseDataSchema):
+    data: BlockedStatusesData
+
+
+class GetBlockedPrefixesResponse(SuccessfulResponseDataSchema):
+    data: BlockedPrefixesData
 
 
 class GetCompromisedStatusResponse(SuccessfulResponseDataSchema):

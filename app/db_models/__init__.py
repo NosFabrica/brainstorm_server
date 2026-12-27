@@ -569,6 +569,25 @@ class CompromisedPubkey(TimestampMixin, Base):
     last_zero_report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
+class BlockedPubkey(TimestampMixin, Base):
+    """An account our services don't show, held at rank 0 like a compromised one
+    (app/services/blocked_service.py). Private: only the account, who blocked it
+    and a case number are kept, never why or what it posted. Added and removed by
+    admins (`/admin/blocked`)."""
+
+    __tablename__ = "blocked_pubkey"
+    pubkey: Mapped[str] = mapped_column(String, primary_key=True)  # hex
+    # Our own reference to the case file kept elsewhere; never an event id or link.
+    case_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    added_by: Mapped[str | None] = mapped_column(String, nullable=True)  # admin pubkey
+    # The zeroing's bookkeeping, as on `CompromisedPubkey`.
+    zero_requested_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    last_zeroed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_zero_report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+
 class GrapeRankPresetHistory(Base):
     __tablename__ = "graperank_preset_history"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

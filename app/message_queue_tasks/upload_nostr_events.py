@@ -36,6 +36,7 @@ from app.message_queue_tasks.ta_signing import (
     zero_ta_input,
 )
 from app.models.runMessages import RunAssertions
+from app.repos.blocked_pubkey_repo import select_held_pubkeys_on_db
 from app.repos.brainstorm_nsec import (
     get_last_published_pubkeys_by_pubkey_on_db,
     get_or_create_brainstorm_observer_nsec_by_pubkey_on_db,
@@ -52,7 +53,6 @@ from app.repos.brainstorm_request_repo import (
     update_brainstorm_request_publish_duration_by_id_on_db,
     update_brainstorm_request_ta_status_by_id_on_db,
 )
-from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
 from app.services.assistant_profile_service import (
     OwnerNameUnknown,
     publish_assistant_kind0_for_user,
@@ -168,7 +168,7 @@ async def zero_newly_compromised(
     just published at a real rank at rank 0, dated a second later so it replaces
     this run's TA. Raises if the relay doesn't take them all."""
     async with db_session() as db:
-        compromised_now = await select_compromised_pubkeys_on_db(db)
+        compromised_now = await select_held_pubkeys_on_db(db)
     late = newly_compromised_asserted(ta_inputs, compromised_before, compromised_now)
     if not late:
         return 0
@@ -644,7 +644,7 @@ async def process_nostr_upload_message(message: dict) -> bool:
                         db, pubkey=observer
                     )
                 )
-                compromised = await select_compromised_pubkeys_on_db(db)
+                compromised = await select_held_pubkeys_on_db(db)
 
         with _timed(timings, "compute_deletes"):
             # Fetch-free local-diff delete set; catches drops the algo never

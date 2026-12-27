@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.database import execute_db_statement
 from app.db_models import (
+    BlockedPubkey,
     BrainstormNsec,
     BrainstormRequest,
     BrainstormRequestStatus,
@@ -114,6 +115,9 @@ async def load_scheduler_candidates_on_db(
             # A compromised key's own perspective is whoever holds it now.
             ~select(CompromisedPubkey.pubkey)
             .where(CompromisedPubkey.pubkey == BrainstormNsec.pubkey)
+            .exists(),
+            ~select(BlockedPubkey.pubkey)
+            .where(BlockedPubkey.pubkey == BrainstormNsec.pubkey)
             .exists(),
         )
     )

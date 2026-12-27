@@ -379,6 +379,23 @@ class CheckCompromisedBody(BaseModel):
     pubkeys: list[str] = Field(min_length=1)
 
 
+class BlockedPubkeyBody(BaseModel):
+    """`PUT /admin/blocked/{pubkey}`. `case_ref` is our own case number and
+    nothing else: too short for an event id, and no characters a link needs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_ref: str | None = Field(
+        default=None, min_length=1, max_length=40, pattern=r"^[A-Za-z0-9 #_-]+$"
+    )
+
+
+class CheckBlockedBody(BaseModel):
+    """`POST /blocked`: up to 50 pubkeys (npub or hex)."""
+
+    pubkeys: list[str] = Field(min_length=1)
+
+
 class CompromisedMetadataBody(BaseModel):
     """`PATCH /admin/compromised/{pubkey}`: the successor, its post about the
     move and/or the note of a marked account, nothing else, and no zeroing. A field left out stays;
