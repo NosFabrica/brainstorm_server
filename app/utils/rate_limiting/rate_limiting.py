@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 
 from app.core.config import settings
 from app.core.loggr import loggr
-from app.core.redis_db import get_redis_client
+from app.core.redis_db import redis_client
 
 logger = loggr.get_logger(__name__)
 
@@ -25,21 +25,25 @@ GRAPERANK_POLICY = RateLimitPolicy(key_prefix="graperank", limit=3, window_secon
 AI_READER_WINDOW_SECONDS = 60
 
 
+# Count one hit and answer the count and the window's remaining seconds, in one
+# round trip and all or nothing: a counter can't be left without an expiry, which
+# would refuse its caller for good, and one found without gets it now.
+_COUNT_HIT = """
+local count = redis.call('INCR', KEYS[1])
+local left = redis.call('TTL', KEYS[1])
+if left < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  left = tonumber(ARGV[1])
+end
+return {count, left}
+"""
+
+
 async def _enforce_window(key: str, limit: int, window_seconds: int) -> None:
-    redis_client = get_redis_client()
-    current = await redis_client.incr(key)
-    if current == 1:
-        await redis_client.expire(key, window_seconds)
+    current, left = await redis_client.eval(_COUNT_HIT, 1, key, window_seconds)
     if current > limit:
-        retry_after = await redis_client.ttl(key)
-        if retry_after == -1:
-            # A counter with no expiry: the EXPIRE after its first INCR never
-            # landed (a timeout, a cancelled request). Without one it would
-            # refuse its caller for good, so it gets one now and this window
-            # is the last it refuses for.
-            await redis_client.expire(key, window_seconds)
-        if retry_after < 1:
-            retry_after = window_seconds
+        # Redis rounds down: 0 is a window in its last second.
+        retry_after = max(left, 1)
         logger.warning(
             "rate limit hit: bucket=%s limit=%d/%ds", key, limit, window_seconds
         )

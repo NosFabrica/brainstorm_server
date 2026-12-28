@@ -19,7 +19,15 @@ def _result(
 ) -> RunAssertions:
     """A GrapeRank result: {observee: influence} plus the algorithm's own delta."""
     cards = {
-        pk: ScoreCard(observer="obs", observee=pk, influence=inf, hops=1)
+        pk: ScoreCard(
+            observer="obs",
+            observee=pk,
+            influence=inf,
+            hops=1,
+            trusted_followers=0,
+            trusted_reporters=0,
+            trusted_muters=0,
+        )
         for pk, inf in scores.items()
     }
     return RunAssertions(

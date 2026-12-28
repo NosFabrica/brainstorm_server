@@ -605,6 +605,8 @@ def test_stream_is_passed_through_chunk_by_chunk_unchanged(gw):  # U8b
     async def run() -> list[bytes]:
         answer = await forward(streamed_body())
         assert answer.headers["content-type"] == "text/event-stream"
+        # nginx passes each chunk on as it comes, not a buffer at a time.
+        assert answer.headers["x-accel-buffering"] == "no"
         body = answer.body_iterator
         first = await body.__anext__()
         assert (

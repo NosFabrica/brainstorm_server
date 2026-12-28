@@ -162,6 +162,7 @@ class Ledger:
             ai_token_limit=limit, ai_token_window_seconds=WINDOW, name="Paid"
         )
         self.grace = False
+        self.running = 0
         self.rows: list[tuple[datetime, int]] = [(NOW - timedelta(days=1), used)]
         self.inserted: list[dict[str, Any]] = []
         self.grace_since: list[datetime] = []
@@ -181,6 +182,7 @@ class Ledger:
             "get_scheduling_for_pubkey_on_db",
             "has_under_limit_admission_since_on_db",
             "counted_rows_since_on_db",
+            "used_without_running_on_db",
             "insert_reservation_on_db",
             "settle_usage_on_db",
         ):
@@ -203,6 +205,14 @@ class Ledger:
         self.calls.append("rows")
         assert window_start == NOW - timedelta(seconds=WINDOW)
         return self.rows
+
+    async def _used_without_running_on_db(
+        self, db, pubkey, window_start, running_since
+    ):
+        self.calls.append("settled")
+        assert window_start == NOW - timedelta(seconds=WINDOW)
+        assert running_since == NOW - timedelta(minutes=35)
+        return sum(amount for _, amount in self.rows) - self.running
 
     async def _insert_reservation_on_db(self, db, **kwargs):
         self.calls.append("insert")
@@ -283,6 +293,19 @@ def test_a_refusal_inserts_nothing_and_says_when_it_resets(monkeypatch, frozen):
     assert ledger.inserted == [] and "commit" not in ledger.calls
 
 
+def test_over_the_limit_only_by_a_running_call_is_not_a_spent_quota(
+    monkeypatch, frozen
+):  # story 3 AC7
+    ledger = Ledger(monkeypatch, limit=100, used=120)
+    ledger.running = 40
+    with pytest.raises(ai_quota.CallRunning):
+        admit(caller="reader")
+    assert ledger.inserted == [] and "commit" not in ledger.calls
+    ledger.running = 20  # what is settled fills the limit by itself
+    with pytest.raises(ai_quota.QuotaRefused):
+        admit(caller="reader")
+
+
 def test_a_limit_of_zero_refuses_without_a_grace_lookup(monkeypatch, frozen):  # S9
     ledger = Ledger(monkeypatch, limit=0, used=0)
     ledger.grace = True
@@ -300,7 +323,7 @@ def test_a_refusal_reads_the_window_once(monkeypatch, frozen):  # U6c, audit 1
     ledger = Ledger(monkeypatch, limit=100, used=120)
     with pytest.raises(ai_quota.QuotaRefused) as refused:
         admit()
-    assert ledger.calls == ["lock", "policy", "rows", "grace"]
+    assert ledger.calls == ["lock", "policy", "rows", "grace", "settled"]
     assert refused.value.retry_after is not None
     assert refused.value.detail.startswith("AI token limit reached")
 

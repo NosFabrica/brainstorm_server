@@ -19,11 +19,11 @@ from nostr_sdk import Keys
 from app.api import app
 from app.repos.user_repo import MIN_ALERT_REPORTERS
 from app.routers.network_alerts.dependencies import get_alert_cutoffs
-from app.services.verified_cutoffs import VerifiedCutoffs
 from app.services.network_alerts_service import (
     follower_count_cap_for,
     reporter_threshold_for,
 )
+from app.services.verified_cutoffs import VerifiedCutoffs
 
 
 def _get(client, params: dict):
@@ -391,7 +391,7 @@ def test_the_cutoffs_dependency_resolves_the_named_observers_preset(monkeypatch)
     monkeypatch.setattr(
         "app.routers.network_alerts.dependencies.resolve_verified_cutoffs", resolved
     )
-    db = object()
+    db = AsyncMock()
 
     cutoffs = asyncio.run(
         get_alert_cutoffs(observer=keys.public_key().to_hex(), db=db)
@@ -399,6 +399,8 @@ def test_the_cutoffs_dependency_resolves_the_named_observers_preset(monkeypatch)
 
     assert cutoffs.follower == 0.5
     assert resolved.await_args.args == (db, keys.public_key().to_hex())
+    # The connection goes back before the graph is read.
+    db.commit.assert_awaited_once()
 
 
 def test_muter_count_uses_the_muter_cutoff_not_the_follower_line(

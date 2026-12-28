@@ -22,6 +22,7 @@ from app.utils.rate_limiting.rate_limiting import (
     resolve_client_ip,
     validate_rate_limit,
 )
+from tests.limiter_script import RunsLimiterScript
 
 _PEER = "198.51.100.4"
 _REAL = "203.0.113.7"
@@ -40,7 +41,7 @@ def _request(xff: str | None = None, peer: str | None = _PEER) -> Request:
     return Request(scope)
 
 
-class _FakeRedis:
+class _FakeRedis(RunsLimiterScript):
     """Enough of the redis surface for the counter."""
 
     def __init__(self) -> None:
@@ -63,7 +64,7 @@ class _FakeRedis:
 @pytest.fixture
 def fake_redis(monkeypatch) -> _FakeRedis:
     fake = _FakeRedis()
-    monkeypatch.setattr(rate_limiting, "get_redis_client", lambda: fake)
+    monkeypatch.setattr(rate_limiting, "redis_client", fake)
     return fake
 
 
@@ -162,9 +163,9 @@ def test_graperank_limit_and_window_are_unchanged(fake_redis):
 def test_the_window_expiry_is_set_once_on_the_first_hit(fake_redis):
     key = f"rate_limit:probe:{_REAL}"
     _apply(_REAL, _PROBE)
-    fake_redis.expiries[key] = "untouched"
+    fake_redis.expiries[key] = 7  # some of the window has passed
     _apply(_REAL, _PROBE)
-    assert fake_redis.expiries[key] == "untouched"
+    assert fake_redis.expiries[key] == 7
 
 
 def test_separate_callers_do_not_share_a_bucket(fake_redis):
@@ -227,30 +228,21 @@ def test_a_burst_is_throttled_whether_or_not_the_caller_spoofs(
         fastapi_app.dependency_overrides.pop(get_db, None)
 
 
-def test_a_counter_whose_expiry_never_landed_gets_one_when_it_refuses(
-    fake_redis, monkeypatch
-):
-    """INCR and EXPIRE are two calls. One EXPIRE lost (a timeout, a cancelled
-    request) left a counter that never expired, so its caller was refused for
-    good once past the limit. Now the first refusal gives it its expiry."""
-    expire = fake_redis.expire
-    lost = {"once": True}
-
-    async def expire_lost_once(key: str, seconds: int) -> bool:
-        if lost.pop("once", False):
-            raise TimeoutError("socket timeout")
-        return await expire(key, seconds)
-
-    monkeypatch.setattr(fake_redis, "expire", expire_lost_once)
+def test_a_counter_left_without_an_expiry_gets_one(fake_redis):
+    """Counting and expiring were once two calls, and one EXPIRE lost left a
+    counter that refused its caller for good. One Redis still holds is mended."""
     key = "rate_limit:test:lost"
-    count = lambda: asyncio.run(rate_limiting._enforce_window(key, 2, 60))  # noqa: E731
-    with pytest.raises(TimeoutError):
-        count()
-    assert fake_redis.expiries == {}  # the counter has no expiry
-
-    count()
+    fake_redis.store[key] = "5"
     with pytest.raises(HTTPException) as refused:
-        count()
+        asyncio.run(rate_limiting._enforce_window(key, 2, 60))
     assert refused.value.status_code == 429
     assert refused.value.headers == {"Retry-After": "60"}
     assert fake_redis.expiries == {key: 60}  # it expires now, and starts over then
+
+
+def test_a_refusal_in_the_windows_last_second_says_one_second(fake_redis):
+    key = "rate_limit:test:last"
+    fake_redis.store[key], fake_redis.expiries[key] = "5", 0
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(rate_limiting._enforce_window(key, 2, 60))
+    assert refused.value.headers == {"Retry-After": "1"}

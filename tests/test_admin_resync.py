@@ -64,7 +64,6 @@ def test_resync_forces_a_full_run_per_target(
     assert response.status_code == 200
     assert create.await_args.kwargs == {
         "db": create.await_args.kwargs["db"],
-        "algorithm": "graperank",
         "parameters": PUBKEY,
         "pubkey": PUBKEY,
         "force_full_relay": relay,

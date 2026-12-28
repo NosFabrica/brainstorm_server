@@ -54,17 +54,19 @@ async def enqueue_calc_request(
         scheduling = await get_scheduling_for_pubkey_on_db(db, pubkey)
     lane = resolve_scheduler_lane(trigger_source, scheduling)
     compromised = sorted(await select_compromised_pubkeys_on_db(db))
-    if designated_pubkeys or compromised or worker_graph or full_scores:
-        payload = instance.model_dump(mode="json")
-        if designated_pubkeys:
-            payload["designated_pubkeys"] = designated_pubkeys
-        if compromised:
-            payload["compromised_pubkeys"] = compromised
-        if worker_graph:
-            payload["worker_graph"] = worker_graph
-        if full_scores:
-            payload["full_scores"] = True
-        message = json.dumps(payload)
-    else:
-        message = instance.model_dump_json()
+    params = getattr(instance, "graperank_params", None)
+    payload = instance.model_dump(mode="json")
+    if params is not None:
+        # The run's params under the name every algorithm reads; `graperank_params`
+        # stays in the message for a worker from before it.
+        payload["params"] = params
+    if designated_pubkeys:
+        payload["designated_pubkeys"] = designated_pubkeys
+    if compromised:
+        payload["compromised_pubkeys"] = compromised
+    if worker_graph:
+        payload["worker_graph"] = worker_graph
+    if full_scores:
+        payload["full_scores"] = True
+    message = json.dumps(payload)
     await redis_client.rpush(lane, message)  # type: ignore[misc]

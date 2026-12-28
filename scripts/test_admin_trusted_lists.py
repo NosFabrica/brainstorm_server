@@ -55,7 +55,9 @@ async def _seed_scorecard(observer_hex: str, influences: dict[str, float]) -> No
         ids = await ids_for([observer_hex, *influences])
         async with scorecard_session() as db:
             await scorecard_repo.set_observer_scores_on_db(
-                db, ids[observer_hex], [(pk, i, 1, 0) for pk, i in influences.items()]
+                db,
+                ids[observer_hex],
+                [(ids[pk], i, 1, 0) for pk, i in influences.items()],
             )
             await scorecard_repo.mark_observer_written_on_db(db, ids[observer_hex])
     finally:

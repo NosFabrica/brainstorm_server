@@ -116,6 +116,8 @@ class BrainstormRequest(TimestampMixin, Base):
     error: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     parameters: Mapped[str] = mapped_column(String, nullable=False)
     algorithm: Mapped[str] = mapped_column(String, nullable=False)
+    # The revision of `algorithm` that scored this run, as the worker reported it.
+    algorithm_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pubkey: Mapped[str] = mapped_column(String, nullable=True)
     graperank_preset_used: Mapped[str] = mapped_column(String, nullable=True)
     graperank_params: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
@@ -140,6 +142,31 @@ class BrainstormRequest(TimestampMixin, Base):
     # Observer's scores on nodes it no longer reaches.
     force_full_neo4j: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True, server_default="false"
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_brainstorm_request_pubkey_created_at", "pubkey", text("created_at DESC")
+        ),
+        Index("ix_brainstorm_request_created_at", text("created_at DESC")),
+        # For the Scheduler's cycle: `in_pipeline_condition` and
+        # `failed_run_condition` (brainstorm_request_repo) in SQL.
+        Index(
+            "ix_brainstorm_request_in_pipeline",
+            "updated_at",
+            postgresql_where=text(
+                "status IN ('waiting', 'ongoing') OR (status = 'success'"
+                " AND status_ta_publication IN ('waiting', 'ongoing'))"
+            ),
+        ),
+        Index(
+            "ix_brainstorm_request_failed",
+            "updated_at",
+            postgresql_where=text(
+                "status = 'failure' OR (status = 'success'"
+                " AND status_ta_publication = 'failure')"
+            ),
+        ),
     )
 
 
@@ -183,6 +210,10 @@ class BrainstormNsec(TimestampMixin, Base):
     assistant_kind0_published_at = mapped_column(DateTime, nullable=True)
     graperank_preset: Mapped[str] = mapped_column(String, nullable=True)
     graperank_custom_params: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The algorithm this Observer's runs use; a new request snapshots it.
+    score_algorithm: Mapped[str] = mapped_column(
+        String, nullable=False, server_default="graperank"
+    )
     last_published_pubkeys: Mapped[bytes | None] = mapped_column(
         LargeBinary, nullable=True
     )
@@ -318,6 +349,11 @@ class Scheduling(TimestampMixin, Base):
     )
     # Entitlement: users on this policy may open support tickets (ADR 0003).
     support_included: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    # Entitlement: users on this policy may choose their score algorithm and
+    # edit their weights (`services/score_tuning.py`).
+    score_tuning_included: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
     # The AI gateway's token allowance (ADR ai-gateway/0001): at most this many

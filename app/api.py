@@ -1,10 +1,7 @@
 import asyncio
-import random
-import string
-import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi_pagination import add_pagination
@@ -15,6 +12,7 @@ from app.core.billing_admin_whitelist import init_billing_admin_whitelist
 from app.core.config import settings
 from app.core.flash import aclose as flash_aclose
 from app.core.loggr import loggr
+from app.core.request_log import LogRequests
 from app.core.search_relay import aclose as search_relay_aclose
 from app.core.sql_admin_panel import add_sql_admin_panel
 from app.cronjobs.billing_sync import billing_sync_cronjob
@@ -52,20 +50,23 @@ from app.services.flash_webhook_service import (
 )
 from app.services.nip05_service import backfill_assistant_identities
 from app.services.nsec_encryption_service import bootstrap_keys
+from app.services.onboarding_service import drain_forwards
 from app.services.support_notifier import drain_notifications
 from app.utils.auth.auth_util import warn_if_session_secret_short
 from app.utils.auth.mcp_keys import LEGACY_SIGNING_KEY_WARNING, is_legacy_pem
 from app.utils.constants import DEPLOY_ENVIRONMENT_LOCAL
-from app.utils.log_redaction import install_access_log_redaction, redact_path
+from app.utils.log_redaction import install_access_log_redaction
 
 logger = loggr.get_logger(__name__)
 # The consent request id and OAuth secrets in a URL stay out of uvicorn's access
-# log as out of `log_requests` below (ADR public-mcp/0001 D16).
+# log as out of `LogRequests` below (ADR public-mcp/0001 D16).
 install_access_log_redaction()
 
 # How long a stopping server waits for a result it has already taken. Keep it
 # below the deployment's termination grace period.
 RESULT_DRAIN_SECONDS = 150
+# And, once cut off, for its child processes to be ended and its lease given up.
+RESULT_CANCEL_SECONDS = 5
 
 openapi_url = None
 docs_url = None
@@ -162,11 +163,13 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         # Graceful shutdown
-        # A result already taken is finished first: the next server has done
-        # its recovery and would not find it.
+        # A result already taken is finished first: the next server waits for it,
+        # and would only start it over.
         stop_taking()
         await asyncio.wait(result_consumers, timeout=RESULT_DRAIN_SECONDS)
         background.cancel_all()
+        # One cut off here gives its lease up, so the next server takes it at once.
+        await asyncio.wait(result_consumers, timeout=RESULT_CANCEL_SECONDS)
         await asyncio.gather(
             support_diagnostics_task, user_id_check_task, return_exceptions=True
         )
@@ -177,6 +180,7 @@ async def lifespan(app: FastAPI):
         # surface as a spurious Flash outage during every shutdown.
         await asyncio.gather(billing_sync_task, return_exceptions=True)
         # regular_update_task.cancel()
+        await drain_forwards()
         await flash_aclose()
         await search_relay_aclose()
 
@@ -198,7 +202,8 @@ origins = ["*"]
 #     origins = [settings.frontend_url]
 
 # Compress large JSON responses (e.g. /whitelisted, ~6.6MB of hex → ~3-4x smaller).
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+# Level 4 costs less than half the default 9's time, for 1% more bytes on these.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
 
 logger.info("Allowing CORS...")
 app.add_middleware(
@@ -218,6 +223,9 @@ app.add_middleware(
         # The MCP server card's validator (ADR public-mcp/0001 D23).
         "ETag",
     ],
+    # Browsers keep a preflight's answer this long (Chrome's own ceiling), not
+    # the default 10 minutes.
+    max_age=7200,
 )
 
 # Open Ranking error shape ({"error": ...} + X-Reason, PovComputing -> 202).
@@ -225,21 +233,8 @@ app.add_middleware(
 install_ore_error_handlers(app)
 
 
-@app.middleware(middleware_type="http")
-async def log_requests(request: Request, call_next):
-    idem = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    logger.info(f"rid={idem} start request path={redact_path(request.url.path)}")
-    start_time = time.time()
-
-    response = await call_next(request)
-
-    process_time = (time.time() - start_time) * 1000
-    formatted_process_time = "{0:.2f}".format(process_time)
-    logger.info(
-        f"rid={idem} completed_in="
-        f"{formatted_process_time}ms status_code={response.status_code}"
-    )
-    return response
+# Last, so outermost: it times and logs what every other middleware does too.
+app.add_middleware(LogRequests)
 
 
 @app.get(path="/health")

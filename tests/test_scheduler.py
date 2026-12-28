@@ -9,14 +9,21 @@ import asyncio
 from datetime import datetime, timedelta
 
 from app.services.scheduler import (
+    PublishOutcome,
     SchedulerCandidate,
     admission_budget,
+    budget_while_publishing_fails,
     is_overdue,
+    last_publish_recovery,
     rank_overdue_candidates,
     request_in_pipeline,
     retry_backoff,
 )
-from app.services.leader_lock import SCHEDULER_LOCK_KEY, acquire_or_renew_leader
+from app.services.leader_lock import (
+    SCHEDULER_LOCK_KEY,
+    acquire_or_renew_leader,
+    release_leader,
+)
 
 
 class _FakeRedis:
@@ -36,6 +43,11 @@ class _FakeRedis:
 
     async def get(self, key):
         return self.store.get(key)
+
+    async def eval(self, _script, _numkeys, key, value):
+        """`leader_lock._RELEASE`, the only script used here."""
+        if self.store.get(key) == value:
+            del self.store[key]
 
 NOW = datetime(2026, 1, 1, 12, 0, 0)
 DAY = 86400
@@ -122,6 +134,54 @@ def test_admission_yields_entirely_while_interactive_in_flight():
     assert admission_budget(target=5, inflight=0, interactive_in_flight=True) == 0
 
 
+def _outcomes(spec, newest_minutes_ago=1):
+    """'FFS' -> outcomes newest first, one minute apart: F failed, S published."""
+    return [
+        PublishOutcome(
+            published=ch == "S",
+            at=NOW - timedelta(minutes=newest_minutes_ago + i),
+        )
+        for i, ch in enumerate(spec)
+    ]
+
+
+def test_two_failed_publishes_do_not_pause_admission():
+    assert budget_while_publishing_fails(5, 0, _outcomes("FFS"), NOW) == 5
+
+
+def test_three_failed_publishes_in_a_row_pause_admission():
+    assert budget_while_publishing_fails(5, 0, _outcomes("FFFS"), NOW) == 0
+
+
+def test_a_published_run_reopens_admission():
+    assert budget_while_publishing_fails(5, 0, _outcomes("SFFF"), NOW) == 5
+
+
+def test_a_paused_scheduler_probes_with_one_run_after_ten_minutes():
+    waited = _outcomes("FFF", newest_minutes_ago=10)
+    assert budget_while_publishing_fails(5, 0, waited, NOW) == 1
+
+
+def test_no_second_probe_while_one_is_in_flight():
+    waited = _outcomes("FFF", newest_minutes_ago=10)
+    assert budget_while_publishing_fails(4, 1, waited, NOW) == 0
+
+
+def test_too_few_publishes_to_judge_do_not_pause():
+    assert budget_while_publishing_fails(5, 0, _outcomes("FF"), NOW) == 5
+    assert budget_while_publishing_fails(5, 0, [], NOW) == 5
+
+
+def test_recovery_is_the_publish_that_ended_a_pause():
+    outcomes = _outcomes("SSFFFS")
+    assert last_publish_recovery(outcomes) == outcomes[1].at
+
+
+def test_a_publish_after_fewer_failures_is_not_a_recovery():
+    assert last_publish_recovery(_outcomes("SFFSFS")) is None
+    assert last_publish_recovery(_outcomes("FFF")) is None
+
+
 def test_request_in_pipeline_excludes_terminal_runs():
     # Still working -> in pipeline.
     assert request_in_pipeline("waiting", "waiting") is True
@@ -189,16 +249,35 @@ def test_has_grapevine_is_whether_the_user_follows_someone(monkeypatch):
     assert asyncio.run(loop.has_grapevine("b")) is False
 
 
-def test_a_cycle_admits_only_users_who_follow_someone(monkeypatch):
-    """`_run_cycle` skips a candidate with no grapevine, by the rule the
-    Treasure Map reads Scores' upkeep with."""
+def _admitted_by_a_cycle(
+    monkeypatch,
+    candidates,
+    following,
+    target=5,
+    alone_until=None,
+    outcomes=None,
+    now=None,
+):
+    """The pubkeys one `_run_cycle` admits, in order, and the batches it asked
+    the graph about."""
+    from contextlib import asynccontextmanager
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from app.cronjobs import scheduler as loop
 
+    batches = []
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def ask(_session, pubkeys):
+        batches.append(pubkeys)
+        return following & set(pubkeys)
+
     default = SimpleNamespace(priority=0, schedule_interval_seconds=DAY, enabled=True)
-    monkeypatch.setattr(loop.settings, "scheduler_inflight_target", 5)
+    monkeypatch.setattr(loop.settings, "scheduler_inflight_target", target)
     monkeypatch.setattr(
         loop, "count_scheduled_publishing_inflight_on_db", AsyncMock(return_value=0)
     )
@@ -210,16 +289,208 @@ def test_a_cycle_admits_only_users_who_follow_someone(monkeypatch):
     )
     monkeypatch.setattr(
         loop,
-        "load_scheduler_candidates_on_db",
-        AsyncMock(return_value=[_cand(pubkey="alone"), _cand(pubkey="follows")]),
+        "select_publish_outcomes_since_on_db",
+        AsyncMock(return_value=outcomes or []),
     )
+    if now is not None:
+        monkeypatch.setattr(loop, "utc_now", lambda: now)
     monkeypatch.setattr(
-        loop, "has_grapevine", AsyncMock(side_effect=lambda pubkey: pubkey == "follows")
+        loop,
+        "load_scheduler_candidates_on_db",
+        AsyncMock(return_value=candidates),
     )
+    monkeypatch.setattr(loop.neo4j_driver, "session", session)
+    monkeypatch.setattr(loop, "pubkeys_following_someone", ask)
     monkeypatch.setattr(loop, "_admitted_counts", {})
+    if alone_until is None:
+        alone_until = {}
+    monkeypatch.setattr(loop, "_alone_until", alone_until)
     enqueue = AsyncMock()
     monkeypatch.setattr(loop, "create_brainstorm_request", enqueue)
 
     asyncio.run(loop._run_cycle(None))
 
-    assert [c.kwargs["pubkey"] for c in enqueue.call_args_list] == ["follows"]
+    return [c.kwargs["pubkey"] for c in enqueue.call_args_list], batches
+
+
+def test_a_cycle_admits_only_users_who_follow_someone(monkeypatch):
+    """`_run_cycle` skips a candidate with no grapevine, by the rule the
+    Treasure Map reads Scores' upkeep with."""
+    candidates = [_cand(pubkey="alone"), _cand(pubkey="follows")]
+    admitted, _ = _admitted_by_a_cycle(monkeypatch, candidates, {"follows"})
+    assert admitted == ["follows"]
+
+
+def test_a_cycle_asks_about_many_candidates_at_once(monkeypatch):
+    """Users with no follows stay overdue for good, and rank first."""
+    from app.cronjobs import scheduler as loop
+
+    n = loop.FOLLOWS_CHECK_BATCH + 1
+    candidates = [_cand(pubkey=f"alone-{i}") for i in range(n)]
+    candidates += [_cand(pubkey=p, last_published=NOW - timedelta(days=9)) for p in "ab"]
+    candidates.append(_cand(pubkey="high", priority=3))
+
+    admitted, batches = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b", "high"}, target=2
+    )
+
+    assert admitted == ["high", "a"]  # highest lane first, then the next eligible
+    assert [len(b) for b in batches] == [1, loop.FOLLOWS_CHECK_BATCH, 3]
+
+
+def test_who_follows_no_one_is_not_asked_about_every_cycle(monkeypatch):
+    from app.cronjobs import scheduler as loop
+
+    people = ["alone", "a"]
+    alone: dict[str, float] = {}
+
+    def cycle(following):
+        return _admitted_by_a_cycle(
+            monkeypatch,
+            [_cand(pubkey=p) for p in people],
+            following,
+            alone_until=alone,
+        )
+
+    assert cycle({"a"}) == (["a"], [["alone", "a"]])
+    # Only the ones it doesn't know: a follow list can be emptied.
+    assert cycle({"a"}) == (["a"], [["a"]])
+
+    # Later they follow someone, and are asked about again.
+    now = loop.time.monotonic()
+    monkeypatch.setattr(loop.time, "monotonic", lambda: now + loop.ALONE_SECONDS + 1)
+    assert cycle({"alone", "a"}) == (["alone", "a"], [["alone", "a"]])
+    assert alone == {}
+
+
+def _cycles(monkeypatch, body):
+    """Run the scheduler loop with its cycle recorded, and `body` beside it."""
+    from contextlib import asynccontextmanager
+
+    from app.cronjobs import scheduler as loop
+
+    redis, cycles = _FakeRedis(), []
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def cycle(_db):
+        cycles.append(1)
+
+    monkeypatch.setattr(loop.settings, "scheduler_enabled", True)
+    monkeypatch.setattr(loop, "db_session", session)
+    monkeypatch.setattr(loop, "redis_client", redis)
+    monkeypatch.setattr(loop, "_run_cycle", cycle)
+    monkeypatch.setattr(loop, "run_ended", asyncio.Event())
+    monkeypatch.setattr(loop, "WAKE_DELAY_SECONDS", 0.02)
+
+    async def run():
+        task = asyncio.create_task(loop.scheduler_cronjob())
+        await asyncio.sleep(0.05)
+        await body(loop, redis, cycles)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    return redis
+
+
+def test_a_run_ending_wakes_the_scheduler_once(monkeypatch):
+    async def body(loop, _redis, cycles):
+        assert len(cycles) == 1
+        for _ in range(3):  # its summary, its publish, another run's
+            loop.run_ended.set()
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.1)
+        assert len(cycles) == 2
+
+    _cycles(monkeypatch, body)
+
+
+def test_a_stopped_scheduler_gives_up_the_lock(monkeypatch):
+    async def body(_loop, redis, _cycles):
+        assert SCHEDULER_LOCK_KEY in redis.store
+
+    assert _cycles(monkeypatch, body).store == {}
+
+
+def test_a_lock_another_instance_took_is_not_released():
+    redis = _FakeRedis()
+    redis.store[SCHEDULER_LOCK_KEY] = "instance-B"
+    asyncio.run(release_leader(redis, "instance-A", key=SCHEDULER_LOCK_KEY))
+    assert redis.store == {SCHEDULER_LOCK_KEY: "instance-B"}
+
+
+def test_only_a_run_that_succeeded_wakes_the_scheduler(monkeypatch):
+    """A failure waits for the minute's cycle: with a relay or a worker down,
+    each failed run would otherwise start the next one at once."""
+    from app.message_queue_tasks import message_queue_consumer as consumer
+
+    woken = []
+    monkeypatch.setattr(consumer, "wake_scheduler", lambda: woken.append(1))
+
+    async def failed(_message):
+        return False
+
+    async def breaks(_message):
+        raise RuntimeError("boom")
+
+    async def works(_message):
+        return True
+
+    asyncio.run(consumer.wakes_scheduler(failed)({}))
+    try:
+        asyncio.run(consumer.wakes_scheduler(breaks)({}))
+    except RuntimeError:
+        pass
+    assert woken == []
+    asyncio.run(consumer.wakes_scheduler(works)({}))
+    assert len(woken) == 1
+
+
+def test_a_dropped_result_does_not_wake_the_scheduler(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.message_queue_tasks import message_queue_consumer as consumer
+
+    woken = []
+    monkeypatch.setattr(consumer, "wake_scheduler", lambda: woken.append(1))
+    monkeypatch.setattr(consumer, "_superseded_by", AsyncMock(return_value="left"))
+    handler, fail = AsyncMock(return_value=True), AsyncMock()
+
+    step = consumer.wakes_scheduler(consumer.unless_superseded(handler, fail))
+    asyncio.run(step({"private_id": 7}))
+
+    fail.assert_awaited_once()
+    assert woken == []
+
+
+def test_a_cycle_admits_nobody_while_publishing_is_paused(monkeypatch):
+    candidates = [_cand(pubkey="a"), _cand(pubkey="b")]
+    admitted, _ = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b"}, outcomes=_outcomes("FFF"), now=NOW
+    )
+    assert admitted == []
+
+
+def test_a_paused_cycle_admits_one_probe(monkeypatch):
+    candidates = [_cand(pubkey="a"), _cand(pubkey="b")]
+    waited = _outcomes("FFF", newest_minutes_ago=10)
+    admitted, _ = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b"}, outcomes=waited, now=NOW
+    )
+    assert len(admitted) == 1
+
+
+def test_a_cycle_clears_publish_failures_from_before_the_recovery(monkeypatch):
+    from app.cronjobs import scheduler as loop
+
+    candidates = [_cand(pubkey="a"), _cand(pubkey="b")]
+    outcomes = _outcomes("SFFF")
+    admitted, _ = _admitted_by_a_cycle(
+        monkeypatch, candidates, {"a", "b"}, outcomes=outcomes, now=NOW
+    )
+    assert len(admitted) == 2
+    asked = loop.load_scheduler_candidates_on_db.call_args.kwargs
+    assert asked["publish_failures_cleared_before"] == outcomes[0].at

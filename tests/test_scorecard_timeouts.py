@@ -1,11 +1,14 @@
 """Timeouts on Scorecard database connections: the server, scripts, migrations."""
+
 import ast
+import asyncio
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import create_async_engine
+
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-
 from app.core import scorecard_database as sdb
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,3 +87,23 @@ def test_the_scorecard_migrations_have_one_head():
     config.set_main_option("script_location", str(ROOT / "alembic_scorecard"))
     heads = ScriptDirectory.from_config(config).get_heads()
     assert len(heads) == 1, f"scorecard migration heads: {heads}"
+
+
+def test_reads_share_one_autocommit_engine_until_the_engine_is_another(monkeypatch):
+    made: list[str] = []
+
+    class _Engine:
+        def execution_options(self, isolation_level):
+            made.append(isolation_level)
+            return create_async_engine("postgresql+asyncpg://x/y")
+
+    async def read():
+        async with sdb.scorecard_read_session() as session:
+            return session.bind
+
+    monkeypatch.setattr(sdb, "_engine", _Engine())
+    first = asyncio.run(read())
+    assert asyncio.run(read()) is first
+    assert made == ["AUTOCOMMIT"]
+    monkeypatch.setattr(sdb, "_engine", _Engine())
+    assert asyncio.run(read()) is not first

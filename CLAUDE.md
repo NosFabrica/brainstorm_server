@@ -76,7 +76,7 @@ Each directory has its own `CLAUDE.md`. Start there before diving in.
 | [`BIBLE.md`](BIBLE.md) | The narrative layer — the life of a Brainstorm request, store truth-rankings, keys and identity, what's built, design decisions. Read it to onboard. |
 | [`CONTEXT.md`](CONTEXT.md) | The domain glossary (ubiquitous language): TA, Observer/Observee, Influence vs Rank, the request lifecycle. Read it before naming anything. |
 | [`engineering-team/`](engineering-team/) | Book-of-work artifacts (stories, ADRs, test plans, reviews, audits), run per tapestry's engineering harness. **Strictness: Light (trial)** — gates and lanes in [`workflows/light-profile.md`](engineering-team/workflows/light-profile.md); one Standard control book first, per its trial protocol. Loose ends: `engineering-team/OPEN.md`. |
-| [`docs/`](docs/) | Working docs: the (historical) internal-Vespa search essays and ADRs (`docs/adr/`). |
+| [`docs/`](docs/) | Working docs: the search notes (`search-vs-tapestry.md` is historical, from the internal Vespa) and ADRs (`docs/adr/`). |
 | `start.sh` | Entrypoint: `alembic upgrade head && uvicorn app.api:app`. |
 | `docker-compose.yml` | Only the server (`web`) and Postgres — not the local stack; see [Run locally](#run-locally). |
 | `env.example` | All env vars. Copy to `.env` and fill in. |

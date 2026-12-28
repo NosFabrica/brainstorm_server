@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
-from app.core.database import get_db
+from app.core.database import get_db, release_connection
 from app.services.verified_cutoffs import VerifiedCutoffs, resolve_verified_cutoffs
 from app.utils.api_validators import verify_token_optional
 from app.utils.auth.auth_models import JWTData
@@ -22,4 +22,6 @@ async def get_verified_cutoffs(
     db: AsyncDBSession = Depends(get_db),
 ) -> VerifiedCutoffs:
     """The observer's saved-preset cutoffs — never a client-supplied threshold."""
-    return await resolve_verified_cutoffs(db, resolve_observer(jwt_data))
+    cutoffs = await resolve_verified_cutoffs(db, resolve_observer(jwt_data))
+    await release_connection(db)
+    return cutoffs

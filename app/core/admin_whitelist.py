@@ -37,4 +37,9 @@ def init_admin_whitelist() -> None:
 
 
 def get_whitelisted_pubkeys() -> set[str]:
+    """The admin pubkeys. A process that never ran the app's startup (a script, a
+    one-off job) reads them from the settings, so who is an admin does not depend
+    on how the process was started."""
+    if not _whitelisted_pubkeys:
+        return parse_pubkey_list(settings.admin_whitelisted_pubkeys)
     return _whitelisted_pubkeys

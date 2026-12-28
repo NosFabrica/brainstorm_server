@@ -72,6 +72,7 @@ from app.schemas.request_body_schemas import (
 from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
+from app.services.house_answers import forget_subjects
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -248,6 +249,7 @@ async def cut_outgoing_ratings(pubkey: str) -> int:
     went."""
     async with neo4j_driver.session() as session:
         cut = await delete_outgoing_ratings(session, pubkey)
+    forget_subjects([pubkey, *(pk for targets in cut.values() for pk in targets)])
     return sum(len(targets) for targets in cut.values())
 
 

@@ -205,3 +205,41 @@ def _column_map() -> dict[str, str]:
     from app.repos.graperank_preset_repo import COLUMN_MAP
 
     return COLUMN_MAP
+
+
+def test_a_built_in_preset_is_read_once_and_a_custom_one_every_time(
+    saved_presets, monkeypatch
+):
+    from app.services import verified_cutoffs
+
+    reads: list[str] = []
+    real = verified_cutoffs.cached_builtin_preset_params.__globals__["get_preset_on_db"]
+
+    async def _counted(db, preset_id):
+        reads.append(preset_id)
+        return await real(db, preset_id)
+
+    async def _custom(_db, preset, _observer):
+        reads.append(preset.value)
+        return preset, _params()
+
+    monkeypatch.setattr(
+        "app.services.graperank_preset_service.get_preset_on_db", _counted
+    )
+    monkeypatch.setattr(verified_cutoffs, "resolve_preset_params", _custom)
+    saved_presets.update(a="RESTRICTIVE", b="RESTRICTIVE", c="CUSTOM")
+    for observer in ("a", "b", "c", "c"):
+        _resolve(observer)
+    assert reads == ["RESTRICTIVE", "CUSTOM", "CUSTOM"]
+
+
+def test_the_cutoffs_dependency_gives_its_connection_back(saved_presets):
+    """`get_db`'s session lives until the response is sent; the graph reads
+    after this one don't need it."""
+    from unittest.mock import AsyncMock
+
+    from app.routers.user.dependencies import get_verified_cutoffs
+
+    db = AsyncMock()
+    asyncio.run(get_verified_cutoffs(jwt_data=None, db=db))
+    db.commit.assert_awaited_once()

@@ -9,6 +9,7 @@ from sqlalchemy.orm import defer
 
 from app.core.database import execute_db_statement, handle_no_data
 from app.core.loggr import loggr
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.db_models import BrainstormNsec, Scheduling, SchedulingSource
 from app.repos.scheduling_repo import get_default_scheduling_on_db, get_scheduling_on_db
 from app.utils.assistant_nip05 import compute_assistant_nip05_local_part
@@ -159,6 +160,26 @@ async def get_graperank_preset_by_pubkey_on_db(
     return result.scalar_one_or_none()
 
 
+async def get_score_algorithm_by_pubkey_on_db(db: AsyncDBSession, pubkey: str) -> str:
+    """The algorithm [pubkey]'s runs use; the default for an Observer with no row yet."""
+    statement = select(BrainstormNsec.score_algorithm).where(
+        BrainstormNsec.pubkey == pubkey
+    )
+    result = await execute_db_statement(db, statement, __name__)
+    return result.scalar_one_or_none() or DEFAULT_SCORE_ALGORITHM
+
+
+async def set_score_algorithm_by_pubkey_on_db(
+    db: AsyncDBSession, pubkey: str, algorithm: str
+) -> None:
+    await get_or_create_brainstorm_observer_nsec_by_pubkey_on_db(db, pubkey)
+    await db.execute(
+        update(BrainstormNsec)
+        .where(BrainstormNsec.pubkey == pubkey)
+        .values(score_algorithm=algorithm)
+    )
+
+
 async def set_graperank_preset_by_pubkey_on_db(
     db: AsyncDBSession, pubkey: str, preset: str
 ) -> None:
@@ -193,20 +214,29 @@ async def set_graperank_custom_params_by_pubkey_on_db(
     await db.execute(statement)
 
 
+async def clear_graperank_custom_params_by_pubkey_on_db(
+    db: AsyncDBSession, pubkey: str
+) -> None:
+    await db.execute(
+        update(BrainstormNsec)
+        .where(BrainstormNsec.pubkey == pubkey)
+        .values(graperank_custom_params=None)
+    )
+
+
 # 32-byte raw nostr pubkey, packed back-to-back (no separator) for compact storage.
 _PUBKEY_BYTES = 32
 
 
 def _pack_pubkeys(pubkeys: list[str]) -> bytes:
-    return b"".join(bytes.fromhex(pk) for pk in pubkeys)
+    return bytes.fromhex("".join(pubkeys))
 
 
 def _unpack_pubkeys(blob: bytes | None) -> list[str]:
     if not blob:
         return []
-    return [
-        blob[i : i + _PUBKEY_BYTES].hex() for i in range(0, len(blob), _PUBKEY_BYTES)
-    ]
+    digits, size = blob.hex(), 2 * _PUBKEY_BYTES
+    return [digits[i : i + size] for i in range(0, len(digits), size)]
 
 
 def holds_pubkey(blob: bytes | None, pubkey: str) -> bool:

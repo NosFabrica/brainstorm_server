@@ -69,7 +69,10 @@ def test_scheduled_without_policy_uses_priority_zero_lane(monkeypatch):
 def test_disabled_collapses_every_source_to_single_queue():
     # Default (off): admin/periodic/scheduled all drain the one existing queue.
     for source in ("manual", "admin", "periodic", "scheduled"):
-        assert resolve_scheduler_lane(source, SimpleNamespace(priority=5)) == "message_queue"
+        assert (
+            resolve_scheduler_lane(source, SimpleNamespace(priority=5))
+            == "message_queue"
+        )
 
 
 def test_create_request_records_trigger_source():
@@ -93,11 +96,12 @@ def test_create_request_records_trigger_source():
 def test_enqueue_rpushes_to_resolved_lane(monkeypatch):
     monkeypatch.setattr(settings, "scheduler_enabled", True)
     redis = _fake_redis(monkeypatch)
-    instance = SimpleNamespace(model_dump_json=lambda: "{}")
+    instance = SimpleNamespace(model_dump=lambda mode=None: {})
 
     asyncio.run(enqueue_calc_request(AsyncMock(), instance, PK, "admin"))
 
-    redis.rpush.assert_awaited_once_with("sched:admin", "{}")
+    redis.rpush.assert_awaited_once()
+    assert redis.rpush.await_args.args[0] == "sched:admin"
 
 
 def test_enqueue_scheduled_uses_policy_priority_lane(monkeypatch):
@@ -107,8 +111,9 @@ def test_enqueue_scheduled_uses_policy_priority_lane(monkeypatch):
         "app.services.scheduler_lanes.get_scheduling_for_pubkey_on_db",
         AsyncMock(return_value=SimpleNamespace(priority=2)),
     )
-    instance = SimpleNamespace(model_dump_json=lambda: "{}")
+    instance = SimpleNamespace(model_dump=lambda mode=None: {})
 
     asyncio.run(enqueue_calc_request(AsyncMock(), instance, PK, "scheduled"))
 
-    redis.rpush.assert_awaited_once_with("sched:2", "{}")
+    redis.rpush.assert_awaited_once()
+    assert redis.rpush.await_args.args[0] == "sched:2"

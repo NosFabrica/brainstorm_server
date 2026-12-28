@@ -24,6 +24,7 @@ class _Session(MagicMock):
         super().__init__(**kw)
         self.log: list = []
         record = {"mismatched": list(mismatched), "removed": [], "targets": []}
+        record |= {"author_id": None, "subjects": []}
 
         async def run(cypher, **params):
             self.log.append(("neo4j", cypher, params))

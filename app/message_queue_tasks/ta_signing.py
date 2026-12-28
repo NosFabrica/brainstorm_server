@@ -4,11 +4,13 @@ Events are signed locally from the Observer's `Keys` and returned as signed
 JSON, ready to send as-is: no relay client, and no nostr-sdk `Event` objects.
 """
 
+import asyncio
 import hashlib
-import json
 import time
+from collections.abc import AsyncIterator
 from typing import NamedTuple
 
+import orjson
 from nostr_sdk import EventBuilder, Keys, Kind, Tag  # type: ignore
 
 from app.utils.client_tag import CLIENT_TAG
@@ -28,6 +30,8 @@ UNREACHABLE_HOPS = 999
 # Scores.
 TA_METRIC_TAGS: tuple[str, ...] = ("rank", "followers", "reporters", "muters", "hops")
 DELETION_KIND = 5
+# TAs signed between event-loop yields (~1.6ms of signing per chunk).
+SIGN_CHUNK = 50
 DELETION_CONTENT = "dropped below cutoff"
 
 
@@ -74,11 +78,11 @@ def build_ta_event_builder(ta_input: TaInput) -> EventBuilder:
     return EventBuilder(kind=Kind(TA_KIND), content="").tags(tags)
 
 
-def _compact_json(value: object) -> str:
-    # NIP-01 serialization: no whitespace, UTF-8 as-is, and json's escapes
+def _compact_json(value: object) -> bytes:
+    # NIP-01 serialization: no whitespace, UTF-8 as-is, and orjson's escapes
     # (\n \" \\ \r \t \b \f, other control chars as \u00XX) are the ones it
-    # specifies.
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    # specifies. Byte for byte what json.dumps gives (tests/test_ta_signing.py).
+    return orjson.dumps(value)
 
 
 class SignedEvent(NamedTuple):
@@ -100,7 +104,7 @@ def sign_event_json(
     if created_at is None:
         created_at = int(time.time())
     event_id = hashlib.sha256(
-        _compact_json([0, pubkey_hex, created_at, kind, tags, content]).encode()
+        _compact_json([0, pubkey_hex, created_at, kind, tags, content])
     ).hexdigest()
     signed = _compact_json(
         {
@@ -113,7 +117,7 @@ def sign_event_json(
             "sig": keys.sign_schnorr(bytes.fromhex(event_id)),
         }
     )
-    return SignedEvent(event_id, signed)
+    return SignedEvent(event_id, signed.decode())
 
 
 def sign_ta_json(
@@ -149,6 +153,33 @@ def sign_deletion_json(
     tags: list[list[str]], keys: Keys, pubkey_hex: str
 ) -> SignedEvent:
     return sign_event_json(DELETION_KIND, tags, DELETION_CONTENT, keys, pubkey_hex)
+
+
+async def sign_publish_events(
+    inputs: list[TaInput],
+    deletion_observees: list[str],
+    keys: Keys,
+    sign_timing: dict[str, float],
+) -> AsyncIterator[SignedEvent]:
+    """The run's TAs, then its kind-5 deletions, signed lazily in chunks so only
+    the events the publisher hasn't confirmed yet are ever held in memory."""
+    pubkey_hex = keys.public_key().to_hex()
+    sign_timing.setdefault("sign_cpu", 0.0)
+    for start in range(0, len(inputs), SIGN_CHUNK):
+        t = time.perf_counter()
+        batch = [
+            sign_ta_json(i, keys, pubkey_hex)
+            for i in inputs[start : start + SIGN_CHUNK]
+        ]
+        sign_timing["sign_cpu"] += time.perf_counter() - t
+        for event in batch:
+            yield event
+        await asyncio.sleep(0)
+    for start in range(0, len(deletion_observees), DELETION_COORDS_PER_EVENT):
+        coordinates = deletion_observees[start : start + DELETION_COORDS_PER_EVENT]
+        for tags in atag_deletion_tags(coordinates, pubkey_hex):
+            yield sign_deletion_json(tags, keys, pubkey_hex)
+        await asyncio.sleep(0)
 
 
 def build_atag_deletion_builders(

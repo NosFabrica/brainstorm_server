@@ -31,6 +31,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.config import settings
+from app.core.database import release_connection
 from app.repos.brainstorm_nsec import get_pov_availability_fields_on_db
 from app.repos.brainstorm_request_repo import any_request_in_pipeline_for_pubkey_on_db
 from app.routers.open_ranking.capabilities import CAPABILITY_DOC, algorithm_requires_pov
@@ -99,6 +100,8 @@ async def ensure_pov_available(
         )
 
     if graperank_ready:
+        # What follows reads the graph, the scores or the relay, not this database.
+        await release_connection(db)
         return
 
     if await any_request_in_pipeline_for_pubkey_on_db(db, observer):

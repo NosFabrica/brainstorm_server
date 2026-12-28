@@ -27,6 +27,7 @@ def _create(monkeypatch, enqueue, compromised=None) -> tuple[list, MagicMock]:
         "select_compromised_on_db": AsyncMock(return_value=compromised),
         "fetch_designated_pubkeys": AsyncMock(return_value=[]),
         "get_graperank_preset_by_pubkey_on_db": AsyncMock(return_value=None),
+        "get_score_algorithm_by_pubkey_on_db": AsyncMock(return_value="graperank"),
         "resolve_preset_params": AsyncMock(
             return_value=(SimpleNamespace(value="default"), MagicMock())
         ),
@@ -50,19 +51,22 @@ def _create(monkeypatch, enqueue, compromised=None) -> tuple[list, MagicMock]:
 
 def _run(db):
     asyncio.run(
-        service.create_brainstorm_request(
-            db, "graperank", "a" * 64, "a" * 64, nsec_exists=True
-        )
+        service.create_brainstorm_request(db, "a" * 64, "a" * 64, nsec_exists=True)
     )
 
 
-def test_the_request_is_committed_before_it_is_enqueued(monkeypatch):
+def test_the_request_is_committed_before_it_is_enqueued(
+    monkeypatch, start_assistant_kind0
+):
     events, db = _create(monkeypatch, lambda: None)
     _run(db)
     assert events == ["commit", "enqueue"]
+    start_assistant_kind0.assert_called_once_with("a" * 64)
 
 
-def test_a_failed_enqueue_fails_the_committed_request(monkeypatch):
+def test_a_failed_enqueue_fails_the_committed_request(
+    monkeypatch, start_assistant_kind0
+):
     def _redis_down():
         raise ConnectionError("redis down")
 
@@ -75,6 +79,7 @@ def test_a_failed_enqueue_fails_the_committed_request(monkeypatch):
         (1, BrainstormRequestStatus.FAILURE),
         "commit",
     ]
+    start_assistant_kind0.assert_not_called()
 
 
 def test_a_compromised_observer_gets_no_run(monkeypatch):

@@ -8,7 +8,7 @@ DB half and still run pubkey validation for real.
 from fastapi import Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
-from app.core.database import get_db
+from app.core.database import get_db, release_connection
 from app.services.verified_cutoffs import VerifiedCutoffs, resolve_verified_cutoffs
 from app.utils.nostr import resolve_pubkey_or_400
 
@@ -31,4 +31,6 @@ async def get_alert_cutoffs(
     db: AsyncDBSession = Depends(get_db),
 ) -> VerifiedCutoffs:
     """The observer's saved-preset cutoffs — never a client-supplied threshold."""
-    return await resolve_verified_cutoffs(db, observer)
+    cutoffs = await resolve_verified_cutoffs(db, observer)
+    await release_connection(db)
+    return cutoffs

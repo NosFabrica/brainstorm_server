@@ -23,6 +23,7 @@ from app.routers.passkey_vault.router import (
     public_router as passkey_vault_public_router,
 )
 from app.routers.passkey_vault.router import router as passkey_vault_router
+from app.routers.score_algorithm.router import router as score_algorithm_router
 from app.routers.setup.router import router as setup_router
 from app.routers.shorturl.router import router as shorturl_router
 from app.routers.support.router import router as support_router
@@ -211,6 +212,15 @@ router.include_router(
 router.include_router(
     router=public_user_router,
     prefix=USER_ROUTER_PREFIX,
+    tags=["user"],
+)
+
+SCORE_ALGORITHM_ROUTER_PREFIX = "/user/score-algorithm"
+
+router.include_router(
+    dependencies=[Depends(verify_token)],
+    router=score_algorithm_router,
+    prefix=SCORE_ALGORITHM_ROUTER_PREFIX,
     tags=["user"],
 )
 

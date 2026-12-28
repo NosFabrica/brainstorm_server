@@ -6,6 +6,7 @@ builder with the Assistant's keys, so `send_event` receives a real event whose
 content JSON is the one clients will see.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -210,3 +211,76 @@ def test_relay_list_failure_does_not_fail_the_profile_publish(
 
     _publish(client)
     assert len(_of_kind(sent_events, 0)) == 1
+
+
+def test_both_events_go_out_together_and_a_kind_0_no_relay_took_still_fails(
+    client, sent_events, monkeypatch, caller
+):
+    from app.services import assistant_profile_service as service
+
+    async def body(kind0_success: list[str]):
+        both = asyncio.Barrier(2)
+
+        class _Together(service.Client):
+            async def send_event(self, event):
+                await asyncio.wait_for(both.wait(), 1)
+                await super().send_event(event)
+                kind0 = event.kind().as_u16() == 0
+                return SimpleNamespace(
+                    success=kind0_success if kind0 else ["ok"], failed={}
+                )
+
+        monkeypatch.setattr(service, "Client", _Together)
+        return await service.publish_assistant_kind0_for_user(
+            AsyncMock(), caller.pubkey
+        )
+
+    real = service.Client
+    asyncio.run(body(["ok"]))
+    assert sorted(e.kind().as_u16() for e in sent_events) == [0, 10002]
+    monkeypatch.setattr(service, "Client", real)
+    with pytest.raises(Exception, match="Failed to publish kind 0"):
+        asyncio.run(body([]))
+
+
+def test_the_database_connection_is_given_back_before_the_relays(
+    client, sent_events, monkeypatch, caller
+):
+    """They can take many seconds, and an open transaction holds up an index
+    built while the server runs."""
+    from app.services import assistant_profile_service as service
+
+    db = AsyncMock()
+
+    class _Watching(service.Client):
+        async def connect(self):
+            db.commit.assert_awaited_once()
+
+    monkeypatch.setattr(service, "Client", _Watching)
+    asyncio.run(service.publish_assistant_kind0_for_user(db, caller.pubkey))
+    assert sent_events
+
+
+@pytest.mark.parametrize("lookup", [{}, RuntimeError("relay down")])
+def test_a_caller_that_needs_the_owners_name_publishes_nothing_without_it(
+    client, sent_events, monkeypatch, caller, lookup
+):
+    from app.services import assistant_profile_service as service
+
+    async def fetch(pubkeys):
+        if isinstance(lookup, Exception):
+            raise lookup
+        return lookup
+
+    monkeypatch.setattr(service, "fetch_profiles", fetch)
+    with pytest.raises(service.OwnerNameUnknown):
+        asyncio.run(
+            service.publish_assistant_kind0_for_user(
+                AsyncMock(), caller.pubkey, needs_owner_name=True
+            )
+        )
+    assert sent_events == []
+
+    asyncio.run(service.publish_assistant_kind0_for_user(AsyncMock(), caller.pubkey))
+    kind0 = json.loads(_of_kind(sent_events, 0)[0].content())
+    assert kind0["name"] == f"{caller.pubkey[:6]}'s Brainstorm Assistant"

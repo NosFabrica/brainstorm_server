@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from nostr_sdk import EventBuilder, Keys
 
+from app.core.database import get_db
 from app.utils.observer import default_observer_pubkey
 from tests.conftest import make_nwt
 
@@ -916,6 +918,15 @@ _PERSONALIZED_CASES = [
     ("/recommend/pubkeys", "merchants-pov", {}),
 ]
 
+# What each endpoint reads its answer with, once the pov is let through.
+_READS = {
+    "/stats/pubkey": "stats.get_user_rank_and_counts",
+    "/rank/pubkeys": "rank.batch_influence_for_pubkeys",
+    "/followers": "followers_muters.get_top_inbound_by_influence",
+    "/muters": "followers_muters.get_top_inbound_by_influence",
+    "/recommend/pubkeys": "recommend.trusted_merchants",
+}
+
 # The default (global) algorithm id the 422 reason must offer as fallback.
 _DEFAULT_ALGO = {
     "/stats/pubkey": "graperank",
@@ -966,6 +977,29 @@ class TestPovAvailability:
             )
         assert r.status_code == 422
         service.assert_not_awaited()
+
+    @pytest.mark.parametrize("endpoint,algo,body", _PERSONALIZED_CASES)
+    def test_the_database_connection_is_given_back_before_the_ranking_is_read(
+        self, app, client, endpoint, algo, body
+    ):
+        did: list[str] = []
+
+        class _Reached(Exception):
+            pass
+
+        def read(*_args, **_kwargs):
+            did.append("read")
+            raise _Reached
+
+        async def session():
+            released = AsyncMock(side_effect=lambda: did.append("released"))
+            yield SimpleNamespace(commit=released)
+
+        app.dependency_overrides[get_db] = session
+        reads = f"app.routers.open_ranking.{_READS[endpoint]}"
+        with pov_availability(), patch(reads, new=read), pytest.raises(_Reached):
+            client.post(endpoint, json={**body, "algorithm": algo, "pov": POV_PUBKEY})
+        assert did == ["released", "read"]
 
     def test_house_pov_is_always_available(self, client):
         """The default observer IS the global perspective — usable as an

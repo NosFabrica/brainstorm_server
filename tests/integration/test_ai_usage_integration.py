@@ -99,10 +99,12 @@ async def _row(pubkey: str, **values: Any) -> int:
         return int(row.id)
 
 
-async def _admit(pubkey: str, reserved: int = 150) -> ai_quota.Admitted:
+async def _admit(
+    pubkey: str, reserved: int = 150, caller: str = "observer"
+) -> ai_quota.Admitted:
     return await ai_quota.admit(
         pubkey=pubkey,
-        caller="observer",
+        caller=caller,
         model="brainstorm-observer",
         reserved_tokens=reserved,
     )
@@ -191,7 +193,7 @@ def test_two_admissions_for_one_reader_are_serialized():  # I3
             assert not second.done(), "the second admission didn't wait on the lock"
             await first.commit()
         # Let through only now, it sees the first's reservation: 100 of 100.
-        with pytest.raises(ai_quota.QuotaRefused):
+        with pytest.raises(ai_quota.CallRunning):
             await second
 
     async def without_grace(pubkey: str, policy: int) -> None:
@@ -377,3 +379,31 @@ def test_admit_against_an_unreachable_database_is_unavailable(monkeypatch):  # I
             await closed.dispose()
 
     asyncio.run(run())
+
+
+def test_a_running_call_holds_the_next_back_only_till_it_settles():  # I8 (story 3)
+    async def body(pubkey: str, policy_id: int) -> None:
+        await _row(pubkey, charged_tokens=70)
+        running = await _admit(pubkey, reserved=40, caller="reader")
+        with pytest.raises(ai_quota.CallRunning):
+            await _admit(pubkey, caller="reader")
+        # One in flight past the longest call is lost: its reservation counts.
+        async with db_session() as db:
+            await db.execute(
+                update(AiUsage)
+                .where(AiUsage.id == running.usage_id)
+                .values(started_at=utc_now() - timedelta(minutes=36))
+            )
+        with pytest.raises(ai_quota.QuotaRefused):
+            await _admit(pubkey, caller="reader")
+        await ai_quota.settle(
+            running.usage_id,
+            status=AiUsageStatus.ANSWERED,
+            upstream_status=200,
+            charge=Charge(5, 5, 10, False),
+        )
+        assert (
+            await _admit(pubkey, caller="reader")
+        ).admission is AiAdmission.UNDER_LIMIT
+
+    _run(body)

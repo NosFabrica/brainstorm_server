@@ -33,6 +33,8 @@ COPY poetry.lock pyproject.toml ./
 
 # Install Dependencies
 RUN poetry install --no-interaction --no-cache --without dev --no-root
+# A fixed path to the environment for start.sh; poetry's own has a hash in it.
+RUN ln -s "$(poetry env info --path)" /opt/venv
 
 # Copy Application
 COPY . .

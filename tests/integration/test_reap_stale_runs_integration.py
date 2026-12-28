@@ -7,11 +7,17 @@ from datetime import timedelta
 
 import pytest
 from nostr_sdk import Keys
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from app.core.database import db_session, engine
-from app.db_models import BrainstormRequest, BrainstormRequestStatus
+from app.db_models import (
+    BrainstormRequest,
+    BrainstormRequestStatus,
+    TriggerSource,
+)
 from app.repos.brainstorm_request_repo import (
+    any_interactive_in_pipeline_on_db,
+    count_scheduled_publishing_inflight_on_db,
     fail_stale_in_pipeline_brainstorm_requests_on_db,
     update_brainstorm_request_result_by_id_on_db,
 )
@@ -128,3 +134,55 @@ def test_a_reaped_run_stays_failed_when_its_worker_reports_late():
             return (await _states(db, [row_id]))[row_id]
 
     assert _run(body)[0] == F
+
+
+def test_a_manual_run_holds_the_scheduler_only_while_it_moves():
+    """One hour of silence. Every other run is ended, for the answer to be
+    this one's, in a transaction that is rolled back."""
+
+    async def body(observer):
+        async with db_session() as db:
+            for window, status, ta, expected in (
+                (timedelta(minutes=90), O, W, True),
+                (timedelta(minutes=90), S, O, True),
+                (timedelta(minutes=30), O, W, False),
+                (timedelta(minutes=90), S, S, False),
+            ):
+                await db.execute(update(BrainstormRequest).values(status=F))
+                await _add(db, observer, status, ta, W, 1)
+                assert await any_interactive_in_pipeline_on_db(db, window) is expected
+            await db.rollback()
+
+    _run(body)
+
+
+def test_a_scheduled_run_takes_a_slot_only_while_it_moves():
+    """Its worker died with it in hand an hour ago: the next one is admitted now,
+    not when the sweep reaps it hours later."""
+
+    async def body(observer):
+        async with db_session() as db:
+            for window, status, ta, expected in (
+                (timedelta(minutes=90), O, W, 1),
+                (timedelta(minutes=90), S, O, 1),
+                (timedelta(minutes=30), O, W, 0),
+                (timedelta(minutes=30), S, W, 0),
+                (timedelta(minutes=90), S, S, 0),
+            ):
+                await db.execute(update(BrainstormRequest).values(status=F))
+                row = await _add(db, observer, status, ta, W, 1)
+                await db.execute(
+                    update(BrainstormRequest)
+                    .where(BrainstormRequest.private_id == row.private_id)
+                    .values(
+                        trigger_source=TriggerSource.SCHEDULED.value,
+                        updated_at=BrainstormRequest.updated_at,
+                    )
+                )
+                assert (
+                    await count_scheduled_publishing_inflight_on_db(db, window)
+                    == expected
+                )
+            await db.rollback()
+
+    _run(body)

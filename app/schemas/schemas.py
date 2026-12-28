@@ -116,6 +116,7 @@ class BrainstormRequestInstance(CreatedAndUpdatedAtModel):
     count_values: str | None
     password: str
     algorithm: str
+    algorithm_revision: int | None = None
     parameters: str
     how_many_others_with_priority: int
     pubkey: str | None
@@ -131,6 +132,8 @@ class SchedulerStats(BaseModel):
     median_publish_seconds: float | None
     lane_depths: dict[str, int]
     tier_slip_seconds: dict[str, float]
+    # True while failed publishes hold scheduled admission to one probe run.
+    publishing_paused: bool = False
 
 
 class AdminStats(BaseModel):
@@ -195,6 +198,7 @@ class SchedulingItem(BaseModel):
     is_default: bool
     is_public: bool
     support_included: bool
+    score_tuning_included: bool
     manual_quota_limit: int
     manual_quota_window_seconds: int
     # The AI gateway's allowance (ADR ai-gateway/0001 D4): null is uncapped.
@@ -260,7 +264,8 @@ class UserOverviewData(BaseModel):
     # tier, so there's no separate flag.
     tier: str | None = None
     flagged_by_observer: bool
-    flagged_count: int
+    # None when the caller asked for it to be left out.
+    flagged_count: int | None
     counts: UserConnectionCounts
     # The subject's key is marked compromised (`/compromised/{pubkey}` has the
     # proof and successor). From an in-process cache, at most 30 s behind.

@@ -134,7 +134,9 @@ def test_permanently_rejected_events_are_reported_not_dropped():
     assert stats.n_failed == stats.n_unacked == 10
     assert stats.rejected["invalid"] == 10 * FAST.max_event_attempts
     assert all(n == FAST.max_event_attempts for n in relay.seen.values())
-    assert stats.failure_samples and "invalid: bad signature" in stats.failure_samples[0]
+    assert (
+        stats.failure_samples and "invalid: bad signature" in stats.failure_samples[0]
+    )
     assert not stats.aborted
 
 
@@ -160,6 +162,29 @@ def test_an_unreachable_relay_aborts_with_everything_unacked():
 
     assert stats.aborted
     assert stats.n_acked == 0 and stats.n_unacked == stats.n_events
+
+
+def test_a_run_outlasts_a_relay_that_restarts():
+    """More refused connections than `max_connect_attempts`, then it is back."""
+
+    async def main(patience):
+        async def reply(ws):
+            async for raw in ws:
+                await ws.send(json.dumps(["OK", json.loads(raw)[1]["id"], True, ""]))
+
+        async with serve(reply, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+        config = replace(FAST, connect_patience_s=patience, max_reconnect_delay_s=0.05)
+        publish = asyncio.create_task(
+            publish_events(f"ws://127.0.0.1:{port}", _stream(_events(5)), config)
+        )
+        await asyncio.sleep(0.5)
+        async with serve(reply, "127.0.0.1", port):
+            return await asyncio.wait_for(publish, 10)
+
+    assert asyncio.run(main(0.0)).aborted
+    stats = asyncio.run(main(10.0))
+    assert not stats.aborted and stats.n_acked == 5
 
 
 def test_nothing_to_publish_returns_immediately():

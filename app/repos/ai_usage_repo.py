@@ -45,6 +45,21 @@ async def counted_rows_since_on_db(
     return [(row[0], int(row[1])) for row in (await db.execute(statement)).all()]
 
 
+async def used_without_running_on_db(
+    db: AsyncDBSession, pubkey: str, window_start: datetime, running_since: datetime
+) -> int:
+    """What the reader's calls count for, less those still running: in flight
+    and started since `running_since` (an older one is taken as lost, and
+    counts)."""
+    running = (AiUsage.status == AiUsageStatus.IN_FLIGHT.value) & (
+        AiUsage.started_at >= running_since
+    )
+    statement = select(func.coalesce(func.sum(_COUNTED), 0)).where(
+        AiUsage.pubkey == pubkey, AiUsage.started_at >= window_start, ~running
+    )
+    return int((await db.execute(statement)).scalar_one())
+
+
 async def has_under_limit_admission_since_on_db(
     db: AsyncDBSession, pubkey: str, caller: str, since: datetime
 ) -> bool:

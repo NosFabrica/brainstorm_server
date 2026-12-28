@@ -19,6 +19,19 @@ BILLING_LOCK_KEY = "lock:billing:leader"
 COMPROMISED_LOCK_KEY = "lock:compromised:leader"
 
 
+# Compare and delete in one step: a lock that expired may be another instance's.
+_RELEASE = """
+if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end
+return 0
+"""
+
+
+async def release_leader(redis, instance_id: str, *, key: str) -> None:
+    """Give `key` up if this instance holds it, so the next one needn't wait for
+    it to expire."""
+    await redis.eval(_RELEASE, 1, key, instance_id)
+
+
 async def acquire_or_renew_leader(
     redis, instance_id: str, ttl_ms: int, *, key: str
 ) -> bool:

@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
@@ -41,6 +42,33 @@ def parse_caller_keys(raw: str) -> list[tuple[str, str]]:
     return pairs
 
 
+# What a chat model is for, as GetSoundAI names them: `agent` a chat with
+# tools, `chat` quick words with none, `reasoning` thinking first, no tools.
+CHAT_MODEL_USES = ("agent", "chat", "reasoning")
+
+
+def parse_chat_models(raw: str) -> dict[str, str]:
+    """AI_GATEWAY_CHAT_MODELS as use -> model name, or a ValueError naming the
+    variable and the rule (ADR ai-gateway/0003 D2)."""
+    models: dict[str, str] = {}
+    for entry in (part.strip() for part in raw.split(",")):
+        if not entry:
+            continue
+        use, _, name = (part.strip() for part in entry.partition(":"))
+        if use not in CHAT_MODEL_USES or not 1 <= len(name) <= 100:
+            # The ledger's `model` column holds 100 characters.
+            raise ValueError(
+                "AI_GATEWAY_CHAT_MODELS entries are use:model, the use one of "
+                f"{', '.join(CHAT_MODEL_USES)}, the model at most 100 characters"
+            )
+        if use in models:
+            raise ValueError("AI_GATEWAY_CHAT_MODELS must not name a use twice")
+        models[use] = name
+    if not models:
+        raise ValueError("SOUNDAI_CHAT_KEY needs AI_GATEWAY_CHAT_MODELS")
+    return models
+
+
 class Settings(BaseSettings):
     # extra="ignore": a .env still setting a removed key must not fail boot.
     model_config = SettingsConfigDict(
@@ -71,6 +99,12 @@ class Settings(BaseSettings):
     nostr_upload_ta_events_relay: str = Field(...)
     nostr_upload_ta_events_relay_public_url: str = Field(...)
     cutoff_of_valid_graperank_scores: float = Field(...)
+    # What an Observer on `graperank` (everyone not moved) is scored with. The
+    # worker must already run it. The names are the declared algorithms
+    # (`services/algorithm_descriptors.py`), so a wrong one fails the boot.
+    standard_score_algorithm: Literal[
+        "graperank", "graperank_jacobi", "graperank_v2"
+    ] = Field(default="graperank")
     perform_nostr_full_sync: bool = Field(...)
     frontend_url: str = Field(...)
     public_base_url: str = Field(...)
@@ -134,8 +168,10 @@ class Settings(BaseSettings):
     # Per-attempt HTTP timeout for Flash reads.
     flash_http_timeout_seconds: float = Field(default=5.0)
     # How long a plan read stays fresh. The pricing page is public, so this is
-    # what keeps anonymous traffic off Flash's quota; a price change takes this
-    # long to appear. The last-known-good copy behind it never expires.
+    # what keeps anonymous traffic off Flash's quota; a price change appears to
+    # the second visitor after this long (the first gets the old copy, at most
+    # ten minutes older, while it is read again). The last-known-good copy behind
+    # it never expires.
     flash_plans_cache_ttl_seconds: int = Field(default=300)
     # Replay window for webhook signatures, per Flash's own reference handler.
     flash_webhook_tolerance_seconds: int = Field(default=300)
@@ -176,6 +212,14 @@ class Settings(BaseSettings):
     # Publish mode. False (default) = only changed scores; True = re-assert
     # every above-cutoff kind-30382 each run. Re-assertion only, not deletes.
     relay_full_sync: bool = Field(default=False)
+    # A run with at least this many TAs signs and publishes them in a child process,
+    # so signing doesn't slow the API; smaller ones cost less than starting it.
+    # 0 = never, always in the server's own process.
+    ta_publish_process_threshold: int = Field(default=2000)
+    # How many child processes a large run is split over: one per 10,000 TAs, up to
+    # this many, and never more than the CPUs less one, which is the server's own.
+    # ~50 MB each. A container's CPU limit isn't seen: set 1 where it is below 2.
+    ta_publish_max_processes: int = Field(default=2)
     # Scorecard write mode (named when scores were Neo4j properties). True (default) =
     # every scorecard each run; False = only the ones that changed.
     neo4j_full_write: bool = Field(default=True)
@@ -315,6 +359,22 @@ class Settings(BaseSettings):
     soundai_observer_key: str = Field(default="", repr=False)
     # Model names a call may ask for, comma-separated.
     ai_gateway_models: str = Field(default="brainstorm-observer")
+    # GetSoundAI's chat key (ADR ai-gateway/0003): its models are called with it,
+    # the ones above with the Observer's. A secret, as that is. Empty: no chat
+    # model is offered, and readers' chats use the models above.
+    soundai_chat_key: str = Field(default="", repr=False)
+    # The chat key's /v1 root; https only. Empty: SOUNDAI_BASE_URL.
+    soundai_chat_base_url: str = Field(default="")
+    # The chat key's models, as comma-separated `use:model`.
+    ai_gateway_chat_models: str = Field(
+        default=(
+            "agent:brainstorm-chat-agent,chat:brainstorm-chat,"
+            "reasoning:brainstorm-chat-reasoning"
+        )
+    )
+    # Calls at once in this process on the chat key, apart from the Observer
+    # key's: neither waits for the other.
+    ai_gateway_max_concurrent_chat_calls: int = Field(default=1, gt=0)
     # Who may call the gateway: comma-separated `name:key` entries (the Observer
     # service as `observer:<key>`, a benchmark as `bench:<key>`). The name goes
     # in the ledger; one name may hold two keys while one is rotated out. A
@@ -337,7 +397,7 @@ class Settings(BaseSettings):
     # Of the process's slots, the most readers' calls may hold together, so
     # some can be kept for the Observer. At most AI_GATEWAY_MAX_CONCURRENT_CALLS.
     ai_gateway_max_reader_calls: int = Field(default=1, gt=0)
-    # Calls one reader may have running at once in this process.
+    # Calls one reader may have running at once in this process, on each key.
     ai_gateway_max_calls_per_reader: int = Field(default=1, gt=0)
     # Chat calls one reader may make a minute, across replicas (Redis).
     ai_gateway_reader_calls_per_minute: int = Field(default=30, gt=0)
@@ -371,6 +431,22 @@ class Settings(BaseSettings):
             # The ledger's `model` column holds 100 characters.
             raise ValueError(
                 "AI_GATEWAY_MODELS needs 1+ model names of at most 100 characters"
+            )
+        if not self.soundai_chat_key.strip():
+            return self
+        if not self.soundai_chat_key.isascii():
+            raise ValueError("SOUNDAI_CHAT_KEY must be ASCII")
+        if self.soundai_chat_base_url.strip():
+            chat_base = urlsplit(self.soundai_chat_base_url.strip())
+            if chat_base.scheme != "https" or not chat_base.hostname:
+                raise ValueError(
+                    "SOUNDAI_CHAT_BASE_URL must be an https:// URL with a host"
+                )
+        if set(models) & set(parse_chat_models(self.ai_gateway_chat_models).values()):
+            # A model is called with one key: which, would be a guess.
+            raise ValueError(
+                "a model must not be in both AI_GATEWAY_MODELS and "
+                "AI_GATEWAY_CHAT_MODELS"
             )
         return self
 

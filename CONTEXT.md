@@ -77,7 +77,7 @@ _Avoid_: cancel (over-promises that in-progress work stops), abort, kill
 
 **Scheduler**:
 The leader-locked loop that admits overdue Observers as scheduled Brainstorm requests, up to an in-flight
-target (backpressure). Yields to interactive (manual/admin) runs. Periodic runs bypass its admission gate.
+target (backpressure). Yields to interactive (manual/admin) runs that are still moving. Periodic runs bypass its admission gate.
 
 **Influence**:
 The continuous trust score in [0,1] the GrapeRank calculation assigns each user from a given Observer's
@@ -117,6 +117,26 @@ Observer's last run. One Scorecard per Observer→Observee pair; a Trusted Asser
 taken from it. No Scorecard means the Observer's last run did not reach that Observee, or gave it a
 negligible Influence. An Observer has a Scorecard for themselves.
 _Avoid_: score (reserve for Rank), card, metrics card, score row
+
+**Score algorithm**:
+One way of scoring an Observer's network, under a unique name (`graperank`, `graperank_jacobi`, `graperank_v2`). The worker runs
+it; the server declares it under the same name. An Observer is on one algorithm at a time, and each run names the
+one that scored it. `graperank` as an Observer's algorithm means the standard scoring: the deployment decides which
+algorithm that is (`STANDARD_SCORE_ALGORITHM`).
+_Avoid_: engine, scorer, model
+
+**Revision**:
+An algorithm's counter, raised only when its scores can change. A run's result records the revision that scored
+it; shown with the name as `graperank@1`.
+_Avoid_: version
+
+**Declaration**:
+What an algorithm says it reads and gives back: its inputs, whether it honours compromised keys and designations,
+its extras and its reporter rules. The pipeline acts on the declaration, and tests hold the algorithm to it.
+
+**Extra**:
+A count on a Scorecard beyond Influence and hops, declared by name (`trusted_followers`). Some are stored, some
+are published as Trusted Assertion tags.
 
 **Path network**:
 Everything that links one account to another at the shortest Hops: every Path between them, together,

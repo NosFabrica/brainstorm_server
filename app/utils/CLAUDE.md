@@ -82,9 +82,10 @@ Tiny Nostr helpers: `generate_random_nsec`, the one tag reader (`tag_values` / `
 
 ## rate_limiting/
 
-Redis-backed fixed-window counters (`INCR` + `EXPIRE` on first hit; a counter
-refused with no expiry, its first `EXPIRE` lost, gets one then, so it never locks
-its bucket out for good). Used for
+Redis-backed fixed-window counters: one Lua script per hit on the shared
+`redis_client` (count, set the expiry if there is none, answer both), so a counter
+never stays without an expiry, which would lock its bucket out for good. Test fakes
+run it through `tests/limiter_script.py`. Used for
 endpoints that need throttling beyond the per-user "frequent graperank request"
 check in `user_service.py`.
 

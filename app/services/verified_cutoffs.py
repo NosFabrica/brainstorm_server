@@ -14,9 +14,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.loggr import loggr
+from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.core.tier_thresholds import DEFAULT_VERIFIED_THRESHOLD
 from app.repos.brainstorm_nsec import get_graperank_preset_by_pubkey_on_db
 from app.schemas.graperank_schemas import GrapeRankPresetParams, GrapeRankPresetTemplate
+from app.services.algorithm_descriptors import descriptor_for
 from app.services.graperank_preset_service import (
     cached_builtin_preset_params,
     normalize_preset,
@@ -66,12 +68,12 @@ FALLBACK_VERIFIED_CUTOFFS = VerifiedCutoffs(
 )
 
 
-def build_cutoffs_from_params(params: GrapeRankPresetParams) -> VerifiedCutoffs:
-    return VerifiedCutoffs(
-        follower=params.verifiedFollowersInfluenceCutoff,
-        muter=params.verifiedMutersInfluenceCutoff,
-        reporter=params.verifiedReportersInfluenceCutoff,
-    )
+def build_cutoffs_from_params(
+    params: GrapeRankPresetParams, algorithm: str = DEFAULT_SCORE_ALGORITHM
+) -> VerifiedCutoffs:
+    """The cutoffs `algorithm` reads out of its params."""
+    follower, muter, reporter = descriptor_for(algorithm).cutoffs(params)
+    return VerifiedCutoffs(follower=follower, muter=muter, reporter=reporter)
 
 
 async def resolve_verified_cutoffs(
@@ -79,28 +81,31 @@ async def resolve_verified_cutoffs(
 ) -> VerifiedCutoffs:
     """The observer's saved preset, as three per-relationship cutoffs."""
     try:
-        stored = (
+        saved = (
             await get_graperank_preset_by_pubkey_on_db(db, observer)
             if observer
             else None
         )
-        _, params = await resolve_preset_params(db, normalize_preset(stored), observer)
-        return build_cutoffs_from_params(params)
     except (RuntimeError, SQLAlchemyError):
-        # Unseeded preset table or a DB blip — serve DEFAULT rather than 500 a
-        # public read. Anything else is a bug and propagates.
-        logger.exception(
-            "Could not resolve verified cutoffs for observer %s; using fallback",
-            observer,
-        )
-        return FALLBACK_VERIFIED_CUTOFFS
+        return _fallback(observer)
+    return await cutoffs_for_saved_preset(db, observer, saved)
+
+
+def _fallback(observer: str | None) -> VerifiedCutoffs:
+    """Unseeded preset table or a DB blip — serve DEFAULT rather than 500 a
+    public read. Anything else is a bug and propagates."""
+    logger.exception(
+        "Could not resolve verified cutoffs for observer %s; using fallback",
+        observer,
+    )
+    return FALLBACK_VERIFIED_CUTOFFS
 
 
 async def cutoffs_for_saved_preset(
-    db: AsyncDBSession, observer: str, saved: str | None
+    db: AsyncDBSession, observer: str | None, saved: str | None
 ) -> VerifiedCutoffs:
     """`resolve_verified_cutoffs` for a caller that has already read the
-    observer's saved preset (the MCP, with its grant): a built-in preset's
+    observer's saved preset (the MCP, with its grant). A built-in preset's
     row comes from the in-process cache, so only CUSTOM reads the database."""
     try:
         preset = normalize_preset(saved)
@@ -110,8 +115,4 @@ async def cutoffs_for_saved_preset(
             params = await cached_builtin_preset_params(db, preset)
         return build_cutoffs_from_params(params)
     except (RuntimeError, SQLAlchemyError):
-        logger.exception(
-            "Could not resolve verified cutoffs for observer %s; using fallback",
-            observer,
-        )
-        return FALLBACK_VERIFIED_CUTOFFS
+        return _fallback(observer)

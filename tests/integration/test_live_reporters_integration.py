@@ -10,6 +10,7 @@ import asyncio
 
 import pytest
 
+from app.services import house_answers
 from tests.integration.preset_graph import (
     DEFAULT_CUTOFFS,
     PERMISSIVE_CUTOFFS,
@@ -116,6 +117,8 @@ async def _set_report(src: str, dst: str, present: bool) -> None:
             )
     finally:
         await driver.close()
+    # Ingest drops the held House answers it touches; this writer isn't ingest.
+    house_answers.clear()
 
 
 def test_retracting_a_report_unflags_on_the_next_read(graph):

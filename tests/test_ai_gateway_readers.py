@@ -98,7 +98,7 @@ def rd(monkeypatch):
     monkeypatch.setattr(ai_quota, "admit", metering.admit)
     monkeypatch.setattr(ai_quota, "settle", metering.settle)
     redis = FakeRedis()
-    monkeypatch.setattr(rate_limiting, "get_redis_client", lambda: redis)
+    monkeypatch.setattr(rate_limiting, "redis_client", redis)
     return Harness(upstream, metering, redis)
 
 
@@ -751,7 +751,9 @@ def test_a_readers_leaked_slot_is_reclaimed(rd, monkeypatch):  # R8d
     leaked = slots().take(READER)
     assert not isinstance(leaked, str)
     now[0] += module.SLOT_LEAK_SECONDS - 1
-    assert slots().take(READER) == "ai-gateway-busy"
+    # Their own call, though it is what fills the gateway: told as theirs.
+    assert slots().take(READER) == "ai-reader-busy"
+    assert slots().take("d" * 64) == "ai-gateway-busy"
     now[0] += 2
     assert not isinstance(slots().take(READER), str)
 

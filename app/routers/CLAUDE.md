@@ -147,7 +147,7 @@ token still 401s:
 | Method | Path | Response | Notes |
 |---|---|---|---|
 | POST | `/trustSignals` | `GetTrustSignalsResponse` | Body `{pubkeys}` (≤500, 413 before per-item 422). Per pubkey: `/overview`'s `influence` + `flagged`, and `verified` on the same line. One UNWIND — for list surfaces that would otherwise call `/overview` per author |
-| GET | `/{pubkey}/overview` | `GetUserOverviewResponse` | Lightweight counts + influence. The subject's own `verified` / `tier` and `flagged_by_observer` / `flagged_count` sit on the saved preset's verified line. `compromised` says the key is marked compromised (`/compromised/{pubkey}` has the proof), from `services/compromised_authors.py`'s 30 s cache, so it costs no query |
+| GET | `/{pubkey}/overview` | `GetUserOverviewResponse` | Lightweight counts + influence. The subject's own `verified` / `tier` and `flagged_by_observer` / `flagged_count` sit on the saved preset's verified line. `compromised` says the key is marked compromised (`/compromised/{pubkey}` has the proof), from `services/compromised_authors.py`'s 30 s cache, so it costs no query. `include_flagged_count=false` leaves `flagged_count` null: counting it is the only part that reads the user's whole neighbourhood, so a caller that doesn't show it should send that |
 | GET | `/{pubkey}/stats` | `GetUserStatsResponse` | Per-section total + verified + tier breakdown. No query params — the tier bands are fixed constants |
 | GET | `/{pubkey}/connections` | `GetUserConnectionsResponse` | Cursor-paginated; required `kind`, `limit`, `cursor`. `verified_only=true` filters on the section's own preset cutoff; `tier` uses the same fallthrough as `/stats`; each row carries the preset's `verified` verdict + `tier` |
 | GET | `/{pubkey}` | `GetUserDataResponse` | Full 6-relationship graph. Rows' `trusted_reporters` count above the preset reporter cutoff |
@@ -201,19 +201,26 @@ Attribute and dismiss both answer `UnresolvedResolutionOutcome`. `applied` false
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/preset` | Returns enum: DEFAULT \| PERMISSIVE \| RESTRICTIVE \| CUSTOM |
-| PUT | `/preset` | Body: `SetGrapeRankPresetBody{preset}` |
-| PUT | `/preset/custom` | 204; body: `GrapeRankPresetParams` (11 floats). Gated by `verify_admin_access` |
-| GET | `/presets` | List all + caller's custom |
+| PUT | `/preset` | Body: `SetGrapeRankPresetBody{preset}`. CUSTOM needs score tuning and stored weights |
+| PUT | `/preset/custom` | 204; body: the weights, checked against the account's algorithm's params model (422 names the field). Needs score tuning on the account's Policy (`services/score_tuning.py`): 403 `SCORE_TUNING_NOT_INCLUDED` otherwise. No admin bypass |
+| DELETE | `/preset/custom` | 204; removes the custom weights; an account on CUSTOM goes back to DEFAULT. Same gate |
+| GET | `/presets` | The built-in presets and the caller's custom set, plus `canTune`, the caller's `algorithm`, `defaults` (the Default preset's values) and `paramsSchema` (each param's label, explanation and range, from the algorithm's params model) |
+
+### `score_algorithm/router.py` — the caller's score algorithm (`/user/score-algorithm`)
+
+| Method | Path | Notes |
+|---|---|---|
+| PUT | `` | Body `{algorithm}`. Needs score tuning (403 `SCORE_TUNING_NOT_INCLUDED`); the algorithm must be declared (404 `UNKNOWN_ALGORITHM`) and offered to this account (403 `ALGORITHM_NOT_OFFERED`: some are for admin accounts only). The preset and custom weights carry over when the params model is the same, else they reset to DEFAULT. The algorithms an account may pick are in `GET /user/graperank/presets` |
 
 ### `admin/...` — administrative endpoints
 
-- **`admin/users`** — list users (paginated). Sort: `pubkey | times_calculated | last_triggered | last_updated`. `search` supports hex or npub. Each item carries `signup_client` and `last_client`. History: `/{pubkey}/history`. Login clients: `/{pubkey}/clients` (newest `last_seen` first). `POST /{pubkey}/resync?target=relay|neo4j|both` (default `both`) forces a full re-assert of that one observer on the chosen sinks. `POST /{pubkey}/sessions/revoke` kills that user's session tokens (users sign out everywhere themselves via `POST /user/sessions/revoke`).
+- **`admin/users`** — list users (paginated). Sort: `pubkey | times_calculated | last_triggered | last_updated`. `search` supports hex or npub. Each item carries `signup_client` and `last_client`. History: `/{pubkey}/history`. Login clients: `/{pubkey}/clients` (newest `last_seen` first). `POST /{pubkey}/resync?target=relay|neo4j|both` (default `both`) forces a full re-assert of that one observer on the chosen sinks. `POST /{pubkey}/score-settings/reset` puts the account back on the Default preset and removes its custom weights (troubleshooting; the algorithm is left alone, the action is logged with the admin's pubkey, and no admin route writes someone's weights). `POST /{pubkey}/sessions/revoke` kills that user's session tokens (users sign out everywhere themselves via `POST /user/sessions/revoke`).
 - **`admin/activity`** — platform-wide request activity feed (paginated, filter by `status`, `algorithm`, `pubkey`, `days`).
 - **`admin/stats`** — `GET /` → `AdminStats{total_users, scored_users, sp_adopters, queue_depth}`.
 - **`admin/graperank`** — `PUT/GET /preset/{id}` for DEFAULT/PERMISSIVE/RESTRICTIVE; `GET /preset/{id}/history` for the audit log.
 - **`admin/nsec_encryption`** — `POST /rotate` (202, background task — 409 if running) and `POST /verify` (returns `{ok, fail}` over all encrypted rows).
 - **`admin/brainstorm_pubkey`** — `GET /{nostr_pubkey}` returns or creates the brainstorm pubkey (auto-triggers GrapeRank on creation). `POST /{nostr_pubkey}/trigger_graperank` to force one.
-- **`admin/brainstorm_request`** — `GET /{id}` and `POST /` (body: `CreateBrainstormRequestBody{algorithm, parameters, pubkey}`).
+- **`admin/brainstorm_request`** — `GET /{id}` and `POST /` (body: `CreateBrainstormRequestBody{parameters, pubkey}`; an `algorithm` a caller still sends is not read: a run uses the algorithm its Observer is on).
 
 ## Common tasks
 

@@ -28,6 +28,7 @@ from app.db_models import (
 from app.repos.login_client_repo import build_last_login_client_subquery
 from app.schemas.admin_sort import SortOrder, UsersSort
 from app.schemas.error_codes import ErrorCode
+from app.services.scheduler import PublishOutcome
 from app.utils.datetimes import as_naive_utc, utc_now
 
 logger = loggr.get_logger(__name__)
@@ -295,6 +296,7 @@ async def update_brainstorm_request_result_by_id_on_db(
     count_values: str,
     status: BrainstormRequestStatus,
     error: dict | None = None,
+    algorithm_revision: int | None = None,
 ) -> None:
     # Only from a non-terminal status: a reaped run stays failed if its worker
     # reports late.
@@ -308,6 +310,7 @@ async def update_brainstorm_request_result_by_id_on_db(
             status=status.value,
             count_values=count_values,
             error=error,
+            algorithm_revision=algorithm_revision,
         )
     )
 
@@ -325,6 +328,19 @@ def in_pipeline_condition():
         and_(
             BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
             BrainstormRequest.status_ta_publication.in_(_NON_TERMINAL),
+        ),
+    )
+
+
+def failed_run_condition():
+    """A run that ended without its TAs out: its calc failed, or its publish did
+    (`status` stays success then)."""
+    return or_(
+        BrainstormRequest.status == BrainstormRequestStatus.FAILURE.value,
+        and_(
+            BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
+            BrainstormRequest.status_ta_publication
+            == BrainstormRequestStatus.FAILURE.value,
         ),
     )
 
@@ -348,14 +364,51 @@ async def any_request_in_pipeline_for_pubkey_on_db(
     return result.scalar_one_or_none() is not None
 
 
-async def count_scheduled_publishing_inflight_on_db(db: AsyncDBSession) -> int:
-    """Scheduled runs still in the pipeline (the backpressure signal)."""
+async def count_scheduled_publishing_inflight_on_db(
+    db: AsyncDBSession, progress_within: timedelta
+) -> int:
+    """Scheduled runs still in the pipeline that have moved within
+    `progress_within` (the backpressure signal): a lost one must not take a slot
+    until it is reaped."""
     statement = select(func.count()).where(
         BrainstormRequest.trigger_source == TriggerSource.SCHEDULED.value,
         in_pipeline_condition(),
+        BrainstormRequest.updated_at >= utc_now() - progress_within,
     )
     result = await execute_db_statement(db, statement, __name__)
     return int(result.scalar_one())
+
+
+async def select_publish_outcomes_since_on_db(
+    db: AsyncDBSession, since: datetime
+) -> list[PublishOutcome]:
+    """The finished TA publish of every run created since `since`, newest first.
+    A run whose calculation failed never reached the relay and is left out."""
+    statement = (
+        select(BrainstormRequest.status_ta_publication, BrainstormRequest.updated_at)
+        .where(
+            BrainstormRequest.status == BrainstormRequestStatus.SUCCESS.value,
+            BrainstormRequest.status_ta_publication.in_(
+                (
+                    BrainstormRequestStatus.SUCCESS.value,
+                    BrainstormRequestStatus.FAILURE.value,
+                )
+            ),
+            BrainstormRequest.created_at > since,
+        )
+        .order_by(
+            desc(BrainstormRequest.updated_at), desc(BrainstormRequest.private_id)
+        )
+    )
+    result = await execute_db_statement(db, statement, __name__)
+    return [
+        PublishOutcome(
+            published=row.status_ta_publication
+            == BrainstormRequestStatus.SUCCESS.value,
+            at=as_naive_utc(row.updated_at),
+        )
+        for row in result.all()
+    ]
 
 
 def counts_toward_limits_condition():
@@ -401,13 +454,18 @@ async def count_successful_manual_runs_in_window_on_db(
     return int(row[0]), row[1]
 
 
-async def any_interactive_in_pipeline_on_db(db: AsyncDBSession) -> bool:
-    """True if any Manual/Admin run is still in the pipeline (calc or publish)."""
+async def any_interactive_in_pipeline_on_db(
+    db: AsyncDBSession, progress_within: timedelta
+) -> bool:
+    """True if any Manual/Admin run is still in the pipeline (calc or publish) and
+    has moved within `progress_within`: a lost one must not hold the Scheduler
+    until it is reaped."""
     statement = select(func.count()).where(
         BrainstormRequest.trigger_source.in_(
             [TriggerSource.MANUAL.value, TriggerSource.ADMIN.value]
         ),
         in_pipeline_condition(),
+        BrainstormRequest.updated_at >= utc_now() - progress_within,
     )
     result = await execute_db_statement(db, statement, __name__)
     return int(result.scalar_one()) > 0
