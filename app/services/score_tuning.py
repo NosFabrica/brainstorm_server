@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession as AsyncDBSession
 
 from app.core.admin_whitelist import get_whitelisted_pubkeys
+from app.core.config import settings
 from app.core.loggr import loggr
 from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM
 from app.repos.brainstorm_nsec import get_scheduling_for_pubkey_on_db
@@ -60,7 +61,7 @@ async def algorithms_offered(
 
 
 async def effective_algorithm(db: AsyncDBSession, pubkey: str, stored: str) -> str:
-    """The algorithm the account's runs use now: its stored choice while it may
+    """The algorithm the account is on now: its stored choice while it may
     still make that choice, `graperank` otherwise. The stored choice is never
     rewritten, so it applies again once the account may pick it."""
     if stored == DEFAULT_SCORE_ALGORITHM:
@@ -75,3 +76,12 @@ async def effective_algorithm(db: AsyncDBSession, pubkey: str, stored: str) -> s
     if not is_offered(chosen, pubkey) or not await may_tune(db, pubkey):
         return DEFAULT_SCORE_ALGORITHM
     return stored
+
+
+async def run_algorithm(db: AsyncDBSession, pubkey: str, stored: str) -> str:
+    """The algorithm the account's runs are scored with. `graperank` is the
+    standard scoring, whichever algorithm this deployment uses for it."""
+    current = await effective_algorithm(db, pubkey, stored)
+    if current == DEFAULT_SCORE_ALGORITHM:
+        return settings.standard_score_algorithm
+    return current

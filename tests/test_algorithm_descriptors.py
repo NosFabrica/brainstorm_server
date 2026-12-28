@@ -6,10 +6,12 @@ model and built-in presets).
 """
 
 import dataclasses
+from typing import get_args
 
 import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from app.core.config import Settings
 from app.core.score_algorithms import DEFAULT_SCORE_ALGORITHM, ReporterRule
 from app.core.tier_thresholds import FLAGGED_TIER, classify_tier
 from app.repos import scorecard_repo, user_repo
@@ -45,22 +47,27 @@ def test_the_default_algorithm_is_declared():
     assert descriptor_for(DEFAULT_SCORE_ALGORITHM).name == "graperank"
 
 
-def test_graperank_jacobi_is_declared_as_graperank_is():
-    graperank = descriptor_for("graperank")
-    jacobi = descriptor_for("graperank_jacobi")
-    # It differs in how the worker computes, and in who is offered it.
-    assert jacobi == dataclasses.replace(
-        graperank,
-        name="graperank_jacobi",
-        label=jacobi.label,
-        explanation=jacobi.explanation,
+def test_the_standard_scoring_can_be_any_declared_algorithm():
+    names = Settings.model_fields["standard_score_algorithm"].annotation
+    assert get_args(names) == registered_algorithms()
+
+
+@pytest.mark.parametrize("name", ["graperank_jacobi", "graperank_v2"])
+def test_graperanks_variants_are_declared_as_graperank_is(name):
+    variant = descriptor_for(name)
+    # Each differs in how the worker computes, and in who is offered it.
+    assert variant == dataclasses.replace(
+        descriptor_for("graperank"),
+        name=name,
+        label=variant.label,
+        explanation=variant.explanation,
         admins_only=True,
     )
 
 
 def test_an_algorithm_the_server_does_not_know_is_refused_by_name():
-    with pytest.raises(UnknownScoreAlgorithm, match="graperank_v2"):
-        descriptor_for("graperank_v2")
+    with pytest.raises(UnknownScoreAlgorithm, match="unknown_one"):
+        descriptor_for("unknown_one")
 
 
 def test_graperank_honours_designations():
@@ -137,7 +144,7 @@ def test_the_verified_cutoffs_come_from_the_runs_algorithm():
         follower=0.02, muter=0.01, reporter=0.1
     )
     with pytest.raises(UnknownScoreAlgorithm):
-        build_cutoffs_from_params(params, algorithm="graperank_v2")
+        build_cutoffs_from_params(params, algorithm="unknown_one")
 
 
 def test_cutoffs_follow_the_algorithms_own_rule(monkeypatch):

@@ -119,9 +119,10 @@ negligible Influence. An Observer has a Scorecard for themselves.
 _Avoid_: score (reserve for Rank), card, metrics card, score row
 
 **Score algorithm**:
-One way of scoring an Observer's network, under a unique name (`graperank`, `graperank_jacobi`). The worker runs
+One way of scoring an Observer's network, under a unique name (`graperank`, `graperank_jacobi`, `graperank_v2`). The worker runs
 it; the server declares it under the same name. An Observer is on one algorithm at a time, and each run names the
-one that scored it.
+one that scored it. `graperank` as an Observer's algorithm means the standard scoring: the deployment decides which
+algorithm that is (`STANDARD_SCORE_ALGORITHM`).
 _Avoid_: engine, scorer, model
 
 **Revision**:
