@@ -22,7 +22,7 @@ PK = "a" * 64
 @pytest.fixture(autouse=True)
 def _no_compromised(monkeypatch):
     monkeypatch.setattr(
-        "app.services.scheduler_lanes.select_compromised_pubkeys_on_db",
+        "app.services.scheduler_lanes.select_held_pubkeys_on_db",
         AsyncMock(return_value=set()),
     )
 

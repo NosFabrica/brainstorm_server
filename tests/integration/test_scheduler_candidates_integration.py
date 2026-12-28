@@ -12,6 +12,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.core.database import async_session_factory, engine
 from app.db_models import (
+    BlockedPubkey,
     BrainstormNsec,
     BrainstormRequest,
     CompromisedPubkey,
@@ -64,8 +65,7 @@ def _expected(nsec, runs, policy, failures_since) -> SchedulerCandidate | None:
         for r in runs
         if (r.status == "success" and r.status_ta_publication == "failure")
         or (
-            r.status == "failure"
-            and (r.error or {}).get("code") != "NO_ELIGIBLE_USERS"
+            r.status == "failure" and (r.error or {}).get("code") != "NO_ELIGIBLE_USERS"
         )
     ]
     # Whose last failure is older than any backoff is reported as having none.
@@ -146,10 +146,13 @@ def test_the_query_agrees_with_the_rule(seed, aware_columns, since_hour):
                                 added_by="x",
                             )
                         )
+                    blocked = i % 13 == 12
+                    if blocked:
+                        db.add(BlockedPubkey(pubkey=pubkey))
                     candidate = _expected(
                         nsec, runs, policy if i % 4 == 0 else None, failures_since
                     )
-                    if candidate and not compromised and pubkey != PLATFORM:
+                    if candidate and not (compromised or blocked or pubkey == PLATFORM):
                         expected[pubkey] = candidate
                 # Runs of nobody in particular belong to no candidate.
                 db.add_all([_run(None, rng, STATUSES) for _ in range(5)])

@@ -180,6 +180,7 @@ def test_a_run_snapshots_the_algorithm_the_account_may_use_now(monkeypatch):
     create_row = AsyncMock(return_value=SimpleNamespace(private_id=1))
     for name, value in {
         "select_compromised_on_db": AsyncMock(return_value=None),
+        "select_blocked_on_db": AsyncMock(return_value=None),
         "fetch_designated_pubkeys": AsyncMock(return_value=[]),
         "get_graperank_preset_by_pubkey_on_db": AsyncMock(return_value=None),
         "get_score_algorithm_by_pubkey_on_db": AsyncMock(

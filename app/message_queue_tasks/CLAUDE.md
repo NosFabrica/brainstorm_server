@@ -45,7 +45,7 @@ Dispatches incoming Nostr events by kind:
 - **Kind 10040** (designations) → `process_event_kind_10040`. Replaces the author's `DESIGNATES` edges. Only public rows (`parse_designated_pubkeys`). Backfill: `scripts/backfill_designations.py`. See [ADR 0007](../../docs/adr/0007-designations-are-graph-edges.md).
 - **Lists (3, 10000, 10040) replace only if newer** (`replace_list`): NIP-01, the newer `created_at` wins, on the same second the lower id; the same event again is skipped. The event a list came from is kept on the author as `follows_event`/`follows_at`, `mutes_*`, `designations_*`, the names and rule graph-streamer uses, so either can take over the edges. One transaction per list: re-check under the author's write lock (a writer that checks second waits for the first's commit; an author created in the transaction is re-checked after its merge), merge, drop the unlisted, record. The onboarding follow list (`POST /user/followList`) goes through the same rule: it is signed at that moment, so it is the newest, and the same event arriving later through ingest is skipped.
 - **Held reads**: a handler that writes FOLLOWS/MUTES/REPORTS tells `repos/graph_members.py` (`forget_author`, `report_edges`) and `services/house_answers.py` (`forget_subjects`), after the write.
-- **A compromised key's** kind 3/10000/1984/5/10040 are ignored before dispatch (`services/compromised_authors.py`, cached 30 s): what it publishes about others isn't recorded.
+- **A compromised or blocked key's** kind 3/10000/1984/5/10040 are ignored before dispatch (`services/compromised_authors.py`, cached 30 s): what it publishes about others isn't recorded.
 - **Kind 5** (NIP-09 deletion) → `process_event_kind_5`. Reconciles the deleting author's `REPORTS` edges.
 - **Kind 39999** (Decentralized-Lists item) → `process_event_kind_39999`. Tag elements, pubkey taggings, tagging headers and event taggings share this kind and are told apart by their `z` tags (`app/services/tagging_parse.py`); anything matching none is foreign traffic and is dropped. Persists to `nostr_tag_element` / `nostr_user_tagging` / `nostr_tagging_header` / `nostr_event_tagging` — the input set for Trusted Lists. Events held before a shape's parser shipped are replayed by `scripts/backfill_event_taggings.py`.
 
@@ -91,7 +91,7 @@ broken up this way: it holds the GIL throughout.
 
 - `relay_full_sync` (default `False` = delta) or the request row's `force_full_relay`: `False` publishes only _changed_ scores (`changedScorePubkeys`), `True` re-asserts every above-cutoff scorecard. Drift is repaired by the `full_sync_every_n_runs` backstop + admin `resync`, not by leaving it `True`. **Re-assertion only — never deletes.**
 - The delete set is computed by `plan_publish` from a local diff (no relay read): `fell_off = previously_published − currently_above_cutoff`.
-- **Compromised accounts** (`compromised_pubkey`, read once per run) are asserted at rank 0 by `pin_compromised`, after the plan, whenever the run would otherwise assert or delete them: a computed TA goes out at rank 0, and so does a delete (clients keep the zero, not an absence). The baseline is the plan's own, so an account the worker holds at 0 is zeroed the run it falls below cutoff and then left alone; nothing is re-signed every run. Marking it zeroed every Observer's existing TA. A run that was publishing when an account was marked re-reads the set once its publish is acked (`zero_newly_compromised`) and sends rank 0 for any account it just asserted at a real rank, dated a second later; the run fails if the relay doesn't take them. After an admin unmarks one, the zero stays until the Observer re-asserts it (a changed score or a full sync). See `services/compromised_service.py`.
+- **Compromised and blocked accounts** (`select_held_pubkeys_on_db`, read once per run; "compromised" below means both) are asserted at rank 0 by `pin_compromised`, after the plan, whenever the run would otherwise assert or delete them: a computed TA goes out at rank 0, and so does a delete (clients keep the zero, not an absence). The baseline is the plan's own, so an account the worker holds at 0 is zeroed the run it falls below cutoff and then left alone; nothing is re-signed every run. Marking it zeroed every Observer's existing TA. A run that was publishing when an account was marked re-reads the set once its publish is acked (`zero_newly_compromised`) and sends rank 0 for any account it just asserted at a real rank, dated a second later; the run fails if the relay doesn't take them. After an admin unmarks one, the zero stays until the Observer re-asserts it (a changed score or a full sync). See `services/compromised_service.py`.
 
 ### The publish process (`publish_process.py`)
 
@@ -156,7 +156,7 @@ By time, not run count, because cadences range from hours to months.
 On a forced or due run the Observer's rows not in the message are deleted, and only
 if the message is a full one: a changes-only message would delete the rest.
 
-Compromised accounts (`compromised_pubkey`) are never written and are in every run's
+Compromised and blocked accounts (`select_held_pubkeys_on_db`) are never written and are in every run's
 clear set. The worker leaves them out of the run's tier counts.
 
 Persist floor: the worker never sends a score at or below its `INFLUENCE_PERSIST_FLOOR`

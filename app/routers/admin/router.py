@@ -4,8 +4,10 @@ from app.core.admin_whitelist import get_whitelisted_pubkeys
 from app.core.config import settings
 from app.core.loggr import loggr
 from app.routers.admin.activity.router import router as activity_router
+from app.routers.admin.blocked.router import router as blocked_router
 from app.routers.admin.compromised.router import router as compromised_router
 from app.routers.admin.graperank.router import router as graperank_router
+from app.routers.admin.labels.router import router as labels_router
 from app.routers.admin.nsec_encryption.router import router as nsec_encryption_router
 from app.routers.admin.scheduling.router import router as scheduling_router
 from app.routers.admin.stats.router import router as stats_router
@@ -109,5 +111,17 @@ router.include_router(
 router.include_router(
     router=compromised_router,
     prefix="/compromised",
+    tags=["admin"],
+)
+
+router.include_router(
+    router=blocked_router,
+    prefix="/blocked",
+    tags=["admin"],
+)
+
+router.include_router(
+    router=labels_router,
+    prefix="/labels",
     tags=["admin"],
 )

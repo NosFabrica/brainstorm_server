@@ -25,6 +25,7 @@ def _create(monkeypatch, enqueue, compromised=None) -> tuple[list, MagicMock]:
 
     for name, value in {
         "select_compromised_on_db": AsyncMock(return_value=compromised),
+        "select_blocked_on_db": AsyncMock(return_value=None),
         "fetch_designated_pubkeys": AsyncMock(return_value=[]),
         "get_graperank_preset_by_pubkey_on_db": AsyncMock(return_value=None),
         "get_score_algorithm_by_pubkey_on_db": AsyncMock(return_value="graperank"),

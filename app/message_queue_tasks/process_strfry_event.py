@@ -9,7 +9,7 @@ from app.repos.event_tagging_repo import (
 )
 from app.repos.tagging_repo import upsert_tag_element_on_db, upsert_user_tagging_on_db
 from app.repos.user_id_repo import ids_for
-from app.services.compromised_authors import compromised_authors
+from app.services.compromised_authors import held_authors
 from app.services.designation_service import DESIGNATION_KIND, parse_designated_pubkeys
 from app.services.house_answers import forget_subjects
 from app.services.report_graph_service import (
@@ -44,7 +44,7 @@ async def _write(session: AsyncNeoSession, cypher: str, **params):
     return await session.execute_write(work)
 
 
-# What a compromised key publishes about others is not recorded: whoever holds it
+# What a compromised (or blocked) key publishes about others is not recorded: whoever holds it
 # now isn't who earned its reputation (app/services/compromised_service.py).
 RELATIONSHIP_KINDS = frozenset({3, 10000, 1984, 5, DESIGNATION_KIND})
 
@@ -120,11 +120,8 @@ async def _write_with_ids(
 async def process_strfry_event(session: AsyncNeoSession, event: dict):
     kind = event.get("kind")
 
-    if (
-        kind in RELATIONSHIP_KINDS
-        and event.get("pubkey") in await compromised_authors()
-    ):
-        logger.info(f"ignoring kind {kind} from compromised key {event.get('pubkey')}")
+    if kind in RELATIONSHIP_KINDS and event.get("pubkey") in await held_authors():
+        logger.info(f"ignoring kind {kind} from held key {event.get('pubkey')}")
         return
 
     if kind == 3:

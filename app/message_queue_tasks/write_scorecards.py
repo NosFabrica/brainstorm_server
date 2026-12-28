@@ -12,6 +12,7 @@ from app.core.loggr import loggr
 from app.core.scorecard_database import scorecard_session
 from app.db_models import BrainstormRequestStatus
 from app.models.runMessages import RunScorecards
+from app.repos.blocked_pubkey_repo import select_held_pubkeys_on_db
 from app.repos.brainstorm_nsec import (
     get_last_neo4j_cleanup_at_on_db,
     mark_neo4j_cleanup_on_db,
@@ -20,7 +21,6 @@ from app.repos.brainstorm_request_repo import (
     select_brainstorm_request_by_id_on_db,
     update_brainstorm_request_internal_publication_status_by_id_on_db,
 )
-from app.repos.compromised_pubkey_repo import select_compromised_pubkeys_on_db
 from app.repos.scorecard_repo import (
     ScoreRow,
     clear_observer_scores_on_db,
@@ -148,7 +148,7 @@ async def process_scorecards_message(message: dict):
                 utc_now(),
             )
         )
-        compromised = await select_compromised_pubkeys_on_db(db)
+        compromised = await select_held_pubkeys_on_db(db, observer)
         await update_brainstorm_request_internal_publication_status_by_id_on_db(
             db,
             brainstorm_request_id=message["private_id"],

@@ -569,6 +569,87 @@ class CompromisedPubkey(TimestampMixin, Base):
     last_zero_report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
+class BlockedPubkey(TimestampMixin, Base):
+    """An account our services don't show, held at rank 0 like a compromised one
+    (app/services/blocked_service.py). Private: only the account, who blocked it
+    and a case number are kept, never why or what it posted. Added and removed by
+    admins (`/admin/blocked`)."""
+
+    __tablename__ = "blocked_pubkey"
+    pubkey: Mapped[str] = mapped_column(String, primary_key=True)  # hex
+    # Our own reference to the case file kept elsewhere; never an event id or link.
+    case_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    added_by: Mapped[str | None] = mapped_column(String, nullable=True)  # admin pubkey
+    # The zeroing's bookkeeping, as on `CompromisedPubkey`.
+    zero_requested_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    last_zeroed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_zero_report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+
+class LabelCampaign(TimestampMixin, Base):
+    """Posts many accounts share, found by the labelling service and judged harmful.
+    Once an admin confirms it, every account in it gets its label
+    (app/services/label_service.py)."""
+
+    __tablename__ = "label_campaign"
+    id: Mapped[str] = mapped_column(String, primary_key=True)  # the service's own key
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    bot: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    # [{"pubkey": hex, "event_ids": [hex]}]: the accounts that were read.
+    examples: Mapped[list] = mapped_column(JSONB, nullable=False)
+    accounts: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(String, nullable=False)
+    decided_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AccountLabel(TimestampMixin, Base):
+    """What an account is labelled, one row per label, as it stands now. Only a
+    `confirmed` one has any effect (app/services/label_service.py)."""
+
+    __tablename__ = "account_label"
+    pubkey: Mapped[str] = mapped_column(String, primary_key=True)  # hex
+    label: Mapped[str] = mapped_column(String, primary_key=True)
+    state: Mapped[str] = mapped_column(String, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    event_ids: Mapped[list] = mapped_column(JSONB, nullable=False)
+    # For an impersonation, the account it copies (hex).
+    copies: Mapped[str | None] = mapped_column(String, nullable=True)
+    campaign: Mapped[str | None] = mapped_column(String, nullable=True)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    # Whether somebody's GrapeRank scored it when it was found.
+    scored: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # An admin's pubkey, or `service` / `campaign`: only those two are overwritten.
+    decided_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Past it the label has no effect until it is found again.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The account's own words, waiting for an admin while `appealed_at` is set.
+    appeal: Mapped[str | None] = mapped_column(Text, nullable=True)
+    appealed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AccountLabelHistory(Base):
+    """Every change of a label or a campaign, only ever added to. A campaign's
+    decision is one row, not one per account in it."""
+
+    __tablename__ = "account_label_history"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    pubkey: Mapped[str | None] = mapped_column(String, nullable=True)
+    campaign: Mapped[str | None] = mapped_column(String, nullable=True)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    state: Mapped[str] = mapped_column(String, nullable=False)
+    by: Mapped[str] = mapped_column(String, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
 class GrapeRankPresetHistory(Base):
     __tablename__ = "graperank_preset_history"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

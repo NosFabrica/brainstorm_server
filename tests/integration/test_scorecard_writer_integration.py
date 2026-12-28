@@ -106,7 +106,7 @@ def run(monkeypatch):
         AsyncMock(return_value=request_row),
     )
     monkeypatch.setattr(
-        writer_module, "select_compromised_pubkeys_on_db", AsyncMock(return_value=set())
+        writer_module, "select_held_pubkeys_on_db", AsyncMock(return_value=set())
     )
     monkeypatch.setattr(
         writer_module,

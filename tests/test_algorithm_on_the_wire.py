@@ -28,7 +28,7 @@ def _enqueue(monkeypatch, instance) -> tuple[str, dict]:
     redis = SimpleNamespace(rpush=AsyncMock())
     monkeypatch.setattr("app.services.scheduler_lanes.redis_client", redis)
     monkeypatch.setattr(
-        "app.services.scheduler_lanes.select_compromised_pubkeys_on_db",
+        "app.services.scheduler_lanes.select_held_pubkeys_on_db",
         AsyncMock(return_value=set()),
     )
     asyncio.run(enqueue_calc_request(AsyncMock(), instance, PK, "manual"))
@@ -72,6 +72,7 @@ def _create(monkeypatch, stored_algorithm: str) -> AsyncMock:
     create_row = AsyncMock(return_value=SimpleNamespace(private_id=1))
     for name, value in {
         "select_compromised_on_db": AsyncMock(return_value=None),
+        "select_blocked_on_db": AsyncMock(return_value=None),
         "fetch_designated_pubkeys": AsyncMock(return_value=[]),
         "get_graperank_preset_by_pubkey_on_db": AsyncMock(return_value=None),
         "get_score_algorithm_by_pubkey_on_db": AsyncMock(return_value=stored_algorithm),

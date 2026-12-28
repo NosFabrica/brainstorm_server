@@ -53,7 +53,7 @@ def stores(monkeypatch):
     for name, value in {
         "update_brainstorm_request_internal_publication_status_by_id_on_db": None,
         "select_brainstorm_request_by_id_on_db": SimpleNamespace(force_full_neo4j=True),
-        "select_compromised_pubkeys_on_db": set(),
+        "select_held_pubkeys_on_db": set(),
         "get_last_neo4j_cleanup_at_on_db": None,
         "mark_neo4j_cleanup_on_db": None,
         "ids_for": {},
@@ -98,7 +98,7 @@ def test_a_changes_only_message_clears_no_unreached_scores(stores):
 def test_a_compromised_account_is_never_written_and_always_cleared(stores, monkeypatch):
     monkeypatch.setattr(
         writer_module,
-        "select_compromised_pubkeys_on_db",
+        "select_held_pubkeys_on_db",
         AsyncMock(return_value={COMPROMISED}),
     )
     monkeypatch.setattr(
@@ -163,7 +163,7 @@ def test_a_message_that_names_no_unreached_scores_clears_none(stores):
 def test_a_compromised_account_is_never_among_the_unreached(stores, monkeypatch):
     monkeypatch.setattr(
         writer_module,
-        "select_compromised_pubkeys_on_db",
+        "select_held_pubkeys_on_db",
         AsyncMock(return_value={COMPROMISED}),
     )
     monkeypatch.setattr(

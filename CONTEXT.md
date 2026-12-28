@@ -138,6 +138,22 @@ its extras and its reporter rules. The pipeline acts on the declaration, and tes
 A count on a Scorecard beyond Influence and hops, declared by name (`trusted_followers`). Some are stored, some
 are published as Trusted Assertion tags.
 
+**Compromised account**:
+An account whose key is in someone else's hands. Held at Rank 0; public, with the proof, so readers are warned.
+
+**Blocked account**:
+An account our services don't show at all. Held at Rank 0; private: we say it isn't available, never why.
+_Avoid_: banned (a ban is a relay's: it refuses the account's events), muted, compromised (that one is public)
+
+**Label**:
+What an account is found to do: scam, spam or impersonation, or that it is a bot, which is no accusation. A label
+is proposed by the labelling service and has an effect only once confirmed, by an admin or by its Campaign.
+_Avoid_: flag, ban, reputation (a Label says what an account does, a score how far it is trusted)
+
+**Campaign**:
+Posts many accounts share, found harmful. An admin confirms it once and every account in it gets its Label.
+_Avoid_: ring, botnet
+
 **Path network**:
 Everything that links one account to another at the shortest Hops: every Path between them, together,
 with its Connectors grouped by hop. Directed — the Path network from A to B is not the one from B to A.

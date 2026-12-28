@@ -50,7 +50,7 @@ def writer(monkeypatch):
         "select_brainstorm_request_by_id_on_db": SimpleNamespace(
             force_full_neo4j=False
         ),
-        "select_compromised_pubkeys_on_db": set(),
+        "select_held_pubkeys_on_db": set(),
         "get_last_neo4j_cleanup_at_on_db": writer_module.utc_now(),
         "mark_neo4j_cleanup_on_db": None,
     }.items():

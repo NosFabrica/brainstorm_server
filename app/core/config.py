@@ -2,7 +2,7 @@ import re
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _CALLER_NAME = re.compile(r"[a-z0-9-]{1,32}")
@@ -388,6 +388,15 @@ class Settings(BaseSettings):
     # the limit, so a print is never stopped between its calls. Never for a
     # reader's own calls (ADR ai-gateway/0002 D9). 0 turns grace off.
     ai_quota_grace_seconds: int = Field(default=600, ge=0)
+    # --- Account labels (app/services/label_service.py) -----------------------
+    # What the labelling service presents to /internal/labels, 32 characters or
+    # more. A secret. Empty: that surface answers 404 and nothing is labelled.
+    label_service_key: str = Field(default="", repr=False)
+    # Hold accounts with a confirmed scam or impersonation label at 0 in every
+    # GrapeRank run. Off, labels are only recorded.
+    labels_enforce: bool = Field(default=False)
+    # Answer /labels with confirmed labels, for the UI to warn. Off, it answers none.
+    labels_public: bool = Field(default=False)
     # --- AI gateway for signed-in readers (ADR ai-gateway/0002) ---------------
     # /user/ai/v1/models and /user/ai/v1/chat/completions: a reader's own app
     # calls SoundAI with their session, charged to them. Needs
@@ -401,6 +410,16 @@ class Settings(BaseSettings):
     ai_gateway_max_calls_per_reader: int = Field(default=1, gt=0)
     # Chat calls one reader may make a minute, across replicas (Redis).
     ai_gateway_reader_calls_per_minute: int = Field(default=30, gt=0)
+
+    @field_validator("label_service_key")
+    @classmethod
+    def _label_service_key_is_long(cls, value: str) -> str:
+        if value and not _CALLER_KEY.fullmatch(value):
+            raise ValueError(
+                "LABEL_SERVICE_KEY is 32-256 printable ASCII characters "
+                "with no comma or space"
+            )
+        return value
 
     @model_validator(mode="after")
     def _ai_gateway_needs_keys_and_https(self) -> "Settings":

@@ -125,8 +125,8 @@ def run(monkeypatch):
     compromised: set[str] = set()
     monkeypatch.setattr(
         upload,
-        "select_compromised_pubkeys_on_db",
-        AsyncMock(side_effect=lambda db: compromised),
+        "select_held_pubkeys_on_db",
+        AsyncMock(side_effect=lambda db, observer: compromised),
     )
 
     def _go(changed: list[str], force_full_relay: bool = False) -> bool:
@@ -258,7 +258,7 @@ def test_an_account_marked_mid_run_is_zeroed_after_the_publish(run, monkeypatch)
     the re-read after the publish sends rank 0, dated after that 90."""
     monkeypatch.setattr(
         upload,
-        "select_compromised_pubkeys_on_db",
+        "select_held_pubkeys_on_db",
         AsyncMock(side_effect=[set(), {"hi"}]),
     )
 

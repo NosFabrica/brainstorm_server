@@ -19,6 +19,9 @@ marked keys as `compromised_pubkeys` (`scheduler_lanes.enqueue_calc_request`),
 and the GrapeRank worker holds them at Influence 0 inside the sweep, a
 designation pin included, so their follows, mutes, reports and designations
 carry no weight. That applies from each Observer's next run.
+
+A blocked account (`blocked_service`) is held at 0 by the same pipeline and zeroed
+by the same `zero_now`; only the lists differ. This one is public, that one isn't.
 """
 
 from __future__ import annotations
@@ -57,9 +60,9 @@ from app.repos.compromised_pubkey_repo import (
     list_compromised_on_db,
     record_zero_report_on_db,
     select_compromised_by_successor_on_db,
-    select_compromised_due_on_db,
     select_compromised_in_on_db,
     select_compromised_on_db,
+    select_zeroing_due_on_db,
     update_compromised_metadata_on_db,
     upsert_compromised_on_db,
 )
@@ -364,7 +367,7 @@ async def zero_now(pubkey: str, wait_seconds: float | None) -> bool:
 async def retry_due_zeroings(pending_grace: timedelta, retry_after: timedelta) -> int:
     """Re-run the zeroings that never reported or didn't succeed; how many."""
     async with db_session() as db:
-        due = await select_compromised_due_on_db(db, pending_grace, retry_after)
+        due = await select_zeroing_due_on_db(db, pending_grace, retry_after)
     for pubkey in due:
         logger.warning(f"compromised {pubkey}: zeroing due again, re-running")
         await zero_now(pubkey, wait_seconds=None)

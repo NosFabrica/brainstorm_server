@@ -1046,6 +1046,41 @@ class CompromisedStatusesData(BaseModel):
     results: list[CompromisedStatus]
 
 
+class BlockedPubkeyItem(BaseModel):
+    """`/admin/blocked`, admins only."""
+
+    pubkey: str
+    case_ref: str | None
+    added_by: str | None
+    created_at: datetime
+    updated_at: datetime
+    # As on `CompromisedPubkeyItem`.
+    zero_requested_at: datetime | None = None
+    last_zeroed_at: datetime | None = None
+    last_zero_report: dict[str, Any] | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class BlockedStatus(BaseModel):
+    """`/blocked`: whether our services show an account. Nothing else is public,
+    not even when it was blocked."""
+
+    pubkey: str
+    blocked: bool
+
+
+class BlockedStatusesData(BaseModel):
+    results: list[BlockedStatus]
+
+
+class BlockedPrefixesData(BaseModel):
+    """The first `prefix_length` hex characters of each blocked pubkey."""
+
+    prefix_length: int
+    prefixes: list[str]
+
+
 class AiUsageSummary(BaseModel):
     """A reader's SoundAI usage in their Policy's rolling window (ADR
     ai-gateway/0001 D7). `resets_at` is set only when they are at or over

@@ -112,6 +112,26 @@ run publishes, stores or whitelists a real score for them
 | `reason` | text, nullable | free-form note |
 | `added_by` | str, nullable | the admin pubkey that last set the row |
 
+### `LabelCampaign`, `AccountLabel`, `AccountLabelHistory`
+
+What accounts are labelled (`services/label_service.py`): campaigns (posts many accounts share), one row per
+account and label as it stands now, and every change, only ever added to. Only a `confirmed` label has an effect,
+and only behind `LABELS_ENFORCE` / `LABELS_PUBLIC`. `decided_by` is an admin's pubkey, or `service` / `campaign`,
+the two a later finding may overwrite. A `private` label holds the key and nothing else: never add why.
+
+### `BlockedPubkey` — `blocked_pubkey`
+
+Accounts our services don't show (`services/blocked_service.py`), held at rank 0 like the
+compromised ones. **Private**: no reason, event id, link or text is kept, by design. Don't add a
+column for one; it belongs in the case file.
+
+| Column | Type | Notes |
+|---|---|---|
+| `pubkey` | str PK | hex |
+| `case_ref` | str, nullable | our own case number |
+| `added_by` | str, nullable | the admin pubkey that last set the row |
+| `zero_requested_at`, `last_zeroed_at`, `last_zero_report` | | as on `CompromisedPubkey`; an account on both lists has one zeroing, recorded on both |
+
 ### `GrapeRankPreset` — `graperank_preset`
 
 11-float parameter row per builtin preset (DEFAULT / PERMISSIVE / RESTRICTIVE).

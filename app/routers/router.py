@@ -12,9 +12,12 @@ from app.routers.admin.router import router as admin_router
 from app.routers.ai_gateway import include_ai_gateway_routers
 from app.routers.auth_challenge.router import router as auth_challenge_router
 from app.routers.billing.router import router as billing_public_router
+from app.routers.blocked.router import router as blocked_router
 from app.routers.compromised.router import router as compromised_router
 from app.routers.graperank.router import router as graperank_router
 from app.routers.graph.router import router as graph_router
+from app.routers.internal_labels.router import router as internal_labels_router
+from app.routers.labels.router import router as labels_router
 from app.routers.mcp import include_mcp_routers
 from app.routers.network_alerts.router import router as network_alerts_router
 from app.routers.nip05.router import router as nip05_router
@@ -130,6 +133,27 @@ router.include_router(
 router.include_router(
     router=network_alerts_router,
     tags=["network-alerts"],
+)
+
+# Public: whether our services show an account, for the UI to leave it out.
+router.include_router(
+    router=blocked_router,
+    prefix="/blocked",
+    tags=["blocked"],
+)
+
+# The labelling service's own surface, by its key.
+router.include_router(
+    router=internal_labels_router,
+    prefix="/internal/labels",
+    include_in_schema=False,
+)
+
+# Public: what an account is labelled, once LABELS_PUBLIC, for the UI to warn.
+router.include_router(
+    router=labels_router,
+    prefix="/labels",
+    tags=["labels"],
 )
 
 # Public: whether an account's key is marked compromised, for the UI to flag it.

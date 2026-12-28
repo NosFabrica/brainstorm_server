@@ -127,7 +127,7 @@ Four duties per cycle, in order of how far they can be trusted:
 
 ### `retry_compromised_zeroing.py`
 
-Makes sure every compromised account's zeroing lands (`services/compromised_service.py`).
+Makes sure every compromised or blocked account's zeroing lands (`services/compromised_service.py`).
 `PUT /admin/compromised` runs the zeroing itself and waits for it; this re-runs one that never
 reported 2 minutes after it was asked for (`zero_requested_at`; the pod running it died) and one whose report is
 an error, incomplete, or read no relay, 10 minutes after it ran. Every minute.
