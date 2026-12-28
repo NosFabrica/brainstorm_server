@@ -35,7 +35,7 @@ def on(monkeypatch):
 
     def current(algorithm: str) -> None:
         monkeypatch.setattr(
-            consumer, "effective_algorithm", AsyncMock(return_value=algorithm)
+            consumer, "run_algorithm", AsyncMock(return_value=algorithm)
         )
 
     return current

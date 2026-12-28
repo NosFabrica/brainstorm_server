@@ -29,7 +29,7 @@ from app.repos.brainstorm_request_repo import (
 from app.schemas.error_codes import ErrorCode
 from app.schemas.schemas import GrapeRankError
 from app.services.scheduler_wake import wake_scheduler
-from app.services.score_tuning import effective_algorithm
+from app.services.score_tuning import run_algorithm
 
 logger = loggr.get_logger(__name__)
 
@@ -133,7 +133,7 @@ async def _superseded_by(message: dict) -> str | None:
     if not scored_by or not observer:
         return None
     async with db_session() as db:
-        current = await effective_algorithm(
+        current = await run_algorithm(
             db, observer, await get_score_algorithm_by_pubkey_on_db(db, observer)
         )
     if current == scored_by:

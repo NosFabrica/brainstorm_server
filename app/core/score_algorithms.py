@@ -3,7 +3,8 @@ same name (brainstorm_graperank_algorithm, `AlgorithmRegistry`)."""
 
 from dataclasses import dataclass
 
-# What every run has had so far, and what an Observer is on unless moved.
+# What an Observer is on unless moved. What its runs are scored with is
+# `settings.standard_score_algorithm` (`score_tuning.run_algorithm`).
 DEFAULT_SCORE_ALGORITHM = "graperank"
 
 

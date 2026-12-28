@@ -28,6 +28,10 @@ algorithm that differs only in how the worker computes.
 
 - **A run** snapshots the Observer's algorithm (`brainstorm_nsec.score_algorithm`) and params onto
   the request and names both in the queue message. Lanes are shared by every algorithm.
+- **The standard scoring**: an Observer on `graperank` (everyone not moved) is scored with
+  `STANDARD_SCORE_ALGORITHM`, `graperank` by default. Setting it moves them all from their next run,
+  with nothing rewritten, and setting it back undoes that. Runs in flight at the change are dropped
+  (`SUPERSEDED_ALGORITHM`). A new algorithm's name goes in that setting's type too (`app/core/config.py`).
 - **A result** names its algorithm, revision and extras. `result_extras.check_declared_extras`
   fails the stage when a declared extra is missing, the columns are uneven, or the server has no
   declaration of that algorithm. The revision is stored on the request.
@@ -38,13 +42,13 @@ algorithm that differs only in how the worker computes.
 
 - Presets and custom params are stored in GrapeRank's tables. An algorithm with other params
   needs its own storage.
-- Nothing moves an Observer to another algorithm, and the reads use GrapeRank's reporter rules
+- The reads use GrapeRank's reporter rules
   for everyone.
 - A Trusted Assertion always carries `followers`, `reporters` and `muters`.
 
 ## Deploying one
 
-Server and worker together, with the result queues drained first: a message from a worker that
+Server and worker together (the worker before `STANDARD_SCORE_ALGORITHM` names it), with the result queues drained first: a message from a worker that
 does not name its extras fails its stage.
 
 ## Tests

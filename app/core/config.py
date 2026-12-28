@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
@@ -98,6 +99,12 @@ class Settings(BaseSettings):
     nostr_upload_ta_events_relay: str = Field(...)
     nostr_upload_ta_events_relay_public_url: str = Field(...)
     cutoff_of_valid_graperank_scores: float = Field(...)
+    # What an Observer on `graperank` (everyone not moved) is scored with. The
+    # worker must already run it. The names are the declared algorithms
+    # (`services/algorithm_descriptors.py`), so a wrong one fails the boot.
+    standard_score_algorithm: Literal[
+        "graperank", "graperank_jacobi", "graperank_v2"
+    ] = Field(default="graperank")
     perform_nostr_full_sync: bool = Field(...)
     frontend_url: str = Field(...)
     public_base_url: str = Field(...)

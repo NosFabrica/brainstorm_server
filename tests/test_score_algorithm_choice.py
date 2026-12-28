@@ -1,5 +1,6 @@
 """Choosing a score algorithm: an account that may tune picks from the ones it
-is offered. `graperank_jacobi` is offered to admin accounts only."""
+is offered. `graperank_jacobi` and `graperank_v2` are offered to
+admin accounts only."""
 
 import asyncio
 import dataclasses
@@ -67,7 +68,8 @@ def _code(response) -> str:
 def test_each_algorithm_says_who_it_is_offered_to_and_explains_itself():
     assert descriptor_for("graperank").admins_only is False
     assert descriptor_for("graperank_jacobi").admins_only is True
-    for name in ("graperank", "graperank_jacobi"):
+    assert descriptor_for("graperank_v2").admins_only is True
+    for name in ("graperank", "graperank_jacobi", "graperank_v2"):
         described = descriptor_for(name)
         assert described.label and len(described.explanation) > 20
 
@@ -80,7 +82,11 @@ def test_an_account_that_may_tune_is_offered_graperank_only(api, caller):
 def test_an_admin_that_may_tune_is_also_offered_the_admin_only_ones(api, caller):
     api.admin(True)
     offered = asyncio.run(score_tuning.algorithms_offered(AsyncMock(), caller.pubkey))
-    assert [d.name for d in offered] == ["graperank", "graperank_jacobi"]
+    assert [d.name for d in offered] == [
+        "graperank",
+        "graperank_jacobi",
+        "graperank_v2",
+    ]
 
 
 def test_who_is_an_admin_does_not_depend_on_the_apps_startup(monkeypatch):

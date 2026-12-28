@@ -3,7 +3,7 @@ registers it by (`AlgorithmRegistry` there). The pipeline reads a declaration;
 it never assumes GrapeRank's shape.
 
 Presets and custom params are still stored in GrapeRank's own tables, which
-`graperank_jacobi` shares: it takes the same params.
+`graperank_jacobi` and `graperank_v2` share: they take the same params.
 """
 
 from collections.abc import Callable, Mapping
@@ -106,8 +106,21 @@ GRAPERANK_JACOBI = replace(
     admins_only=True,
 )
 
+# The same again, with each account's Influence held to the trust that reaches it
+# from the Observer.
+GRAPERANK_V2 = replace(
+    GRAPERANK,
+    name="graperank_v2",
+    label="GrapeRank v2",
+    explanation=(
+        "The same rules as GrapeRank, but no account can score higher than the "
+        "trust that reaches it from you, so fake accounts can't lift each other."
+    ),
+    admins_only=True,
+)
+
 _DESCRIPTORS: dict[str, AlgorithmDescriptor] = {
-    d.name: d for d in (GRAPERANK, GRAPERANK_JACOBI)
+    d.name: d for d in (GRAPERANK, GRAPERANK_JACOBI, GRAPERANK_V2)
 }
 
 

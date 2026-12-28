@@ -25,7 +25,7 @@ from app.services.graperank_preset_service import (
     resolve_preset_params,
 )
 from app.services.scheduler_lanes import enqueue_calc_request
-from app.services.score_tuning import effective_algorithm
+from app.services.score_tuning import run_algorithm
 
 
 def brainstorm_request_db_obj_to_schema_converter(
@@ -137,7 +137,7 @@ async def create_brainstorm_request(
     designated_pubkeys = await fetch_designated_pubkeys(parameters)
 
     # Snapshotted like the params: a later change of algorithm is for later runs.
-    algorithm = await effective_algorithm(
+    algorithm = await run_algorithm(
         db, parameters, await get_score_algorithm_by_pubkey_on_db(db, parameters)
     )
     stored_preset = await get_graperank_preset_by_pubkey_on_db(db, parameters)

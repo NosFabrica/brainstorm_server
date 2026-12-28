@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.config import Settings, settings
 from app.schemas.graperank_schemas import GrapeRankPresetTemplate as Preset
 from app.services import brainstorm_request_service as service
 from app.services import graperank_preset_service as presets
@@ -142,6 +143,39 @@ def test_the_default_algorithm_needs_no_check(account, monkeypatch):
     assert _effective("graperank") == "graperank"
 
 
+def _runs_on(stored: str) -> str:
+    return asyncio.run(score_tuning.run_algorithm(AsyncMock(), PK, stored))
+
+
+def test_the_standard_scoring_is_graperank_unless_set():
+    assert Settings.model_fields["standard_score_algorithm"].default == "graperank"
+
+
+def test_an_account_on_graperank_is_scored_with_the_standard_algorithm(
+    account, monkeypatch
+):
+    monkeypatch.setattr(settings, "standard_score_algorithm", "graperank")
+    assert _runs_on("graperank") == "graperank"
+    monkeypatch.setattr(settings, "standard_score_algorithm", "graperank_v2")
+    assert _runs_on("graperank") == "graperank_v2"
+    # What the account is on, and is shown, stays its choice.
+    assert _effective("graperank") == "graperank"
+
+
+def test_an_account_that_falls_back_is_scored_with_the_standard_algorithm(
+    account, monkeypatch
+):
+    monkeypatch.setattr(settings, "standard_score_algorithm", "graperank_v2")
+    assert _runs_on("graperank_jacobi") == "graperank_v2"
+    assert _runs_on("retired_algorithm") == "graperank_v2"
+
+
+def test_an_account_moved_to_another_algorithm_keeps_it(account, monkeypatch):
+    account.admin = True
+    monkeypatch.setattr(settings, "standard_score_algorithm", "graperank_v2")
+    assert _runs_on("graperank_jacobi") == "graperank_jacobi"
+
+
 def test_a_run_snapshots_the_algorithm_the_account_may_use_now(monkeypatch):
     create_row = AsyncMock(return_value=SimpleNamespace(private_id=1))
     for name, value in {
@@ -151,7 +185,7 @@ def test_a_run_snapshots_the_algorithm_the_account_may_use_now(monkeypatch):
         "get_score_algorithm_by_pubkey_on_db": AsyncMock(
             return_value="graperank_jacobi"
         ),
-        "effective_algorithm": AsyncMock(return_value="graperank"),
+        "run_algorithm": AsyncMock(return_value="graperank"),
         "resolve_preset_params": AsyncMock(
             return_value=(Preset.DEFAULT, SimpleNamespace(model_dump=lambda: {}))
         ),
@@ -172,4 +206,4 @@ def test_a_run_snapshots_the_algorithm_the_account_may_use_now(monkeypatch):
     asyncio.run(service.create_brainstorm_request(db, PK, PK, nsec_exists=True))
 
     assert create_row.await_args.kwargs["algorithm"] == "graperank"
-    assert service.effective_algorithm.await_args.args[1:] == (PK, "graperank_jacobi")
+    assert service.run_algorithm.await_args.args[1:] == (PK, "graperank_jacobi")
