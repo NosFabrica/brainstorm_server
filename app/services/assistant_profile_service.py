@@ -44,10 +44,15 @@ def _assistant_image_url(path: str) -> str | None:
 
 def assistant_relay_list() -> list[str]:
     """The Assistant's NIP-65 relays: the scores (TA) relay first — where its
-    kind-30382s live — then the relays carrying its kind 0."""
+    kind-30382s live — then the relays carrying its kind 0. Without the TA relay
+    when `assistant_outbox_on_ta_relay` is off."""
     relays: list[str] = []
     for relay in [
-        settings.nostr_upload_ta_events_relay_public_url,
+        (
+            settings.nostr_upload_ta_events_relay_public_url
+            if settings.assistant_outbox_on_ta_relay
+            else ""
+        ),
         settings.trusted_list_relay,
         *KIND_0_PUBLISH_RELAYS,
     ]:

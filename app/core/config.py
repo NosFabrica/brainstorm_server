@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     # The TA relay is a vespa-relay: reads of it carry `search: include:spam`
     # (`services/ta_relay_lens.py`). Off for strfry, which rejects `search`.
     ta_relay_read_lens: bool = Field(default=False)
+    # The TA relay is one of the Assistant's own relays: its kind 10002 and
+    # NIP-05 name it, and its Treasure Map, agent keys and Duty Menu are kept
+    # there too. Off when the TA relay is a vespa-relay, which refuses the plain
+    # reads those need: the public relays carrying its kind 0 hold them.
+    assistant_outbox_on_ta_relay: bool = Field(default=True)
     cutoff_of_valid_graperank_scores: float = Field(...)
     # What an Observer on `graperank` (everyone not moved) is scored with. The
     # worker must already run it. The names are the declared algorithms
