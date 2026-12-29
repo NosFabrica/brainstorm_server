@@ -73,6 +73,7 @@ from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
 from app.services.house_answers import forget_subjects
+from app.services.ta_relay_lens import lensed
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -166,12 +167,14 @@ async def fetch_ta_signers(
                 for n, start in enumerate(range(0, len(signers), AUTHORS_PER_REQ)):
                     batch = signers[start : start + AUTHORS_PER_REQ]
                     sub = f"compromised-{n}"
-                    flt = {
-                        "kinds": [TA_KIND],
-                        "#d": [pubkey],
-                        "authors": batch,
-                        "limit": 2 * len(batch),
-                    }
+                    flt = lensed(
+                        {
+                            "kinds": [TA_KIND],
+                            "#d": [pubkey],
+                            "authors": batch,
+                            "limit": 2 * len(batch),
+                        }
+                    )
                     await ws.send(json.dumps(["REQ", sub, flt]))
                     n_events = 0
                     while True:

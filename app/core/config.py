@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     nostr_transfer_to_relay2: str | None = Field(None)
     nostr_upload_ta_events_relay: str = Field(...)
     nostr_upload_ta_events_relay_public_url: str = Field(...)
+    # The TA relay is a vespa-relay: reads of it carry `search: include:spam`
+    # (`services/ta_relay_lens.py`). Off for strfry, which rejects `search`.
+    ta_relay_read_lens: bool = Field(default=False)
     cutoff_of_valid_graperank_scores: float = Field(...)
     # What an Observer on `graperank` (everyone not moved) is scored with. The
     # worker must already run it. The names are the declared algorithms
