@@ -58,6 +58,7 @@ from app.services.assistant_profile_service import (
     publish_assistant_kind0_for_user,
 )
 from app.services.publish_drift import resolve_full_sync
+from app.services.ta_relay_lens import publish_auth
 
 logger = loggr.get_logger(__name__)
 
@@ -182,7 +183,7 @@ async def zero_newly_compromised(
     stats = await publish_events(
         settings.nostr_upload_ta_events_relay,
         events(),
-        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S, auth=publish_auth()),
     )
     if stats.aborted or stats.n_unacked:
         raise RuntimeError(
@@ -345,7 +346,7 @@ async def _publish_here(
     stats = await publish_events(
         settings.nostr_upload_ta_events_relay,
         sign_publish_events(inputs, deletion_observees, keys, sign_timing),
-        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S, auth=publish_auth()),
     )
     return ChildPublish(stats, sign_timing.get("sign_cpu", 0.0), None)
 
@@ -372,6 +373,7 @@ async def _publish(
                 nsec,
                 # Together about what one opens: more made it no faster.
                 connections=max(2, PublishConfig.connections // n_children),
+                auth=publish_auth(),
             )
         except (PublishProcessDied, OSError) as e:
             # Sending it all again is safe: a TA replaces the one before it.

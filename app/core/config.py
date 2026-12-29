@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     # The TA relay is a vespa-relay: reads of it carry `search: include:spam`
     # (`services/ta_relay_lens.py`). Off for strfry, which rejects `search`.
     ta_relay_read_lens: bool = Field(default=False)
+    # A key (nsec or hex) every TA publish connection signs in with (NIP-42)
+    # before it sends. A vespa-relay writes what a socket signed in as its own
+    # key sends on its mirror lane, apart from its clients' publishes. Blank =
+    # no sign-in.
+    ta_relay_publish_nsec: str = Field(default="", repr=False)
     # The TA relay is one of the Assistant's own relays: its kind 10002 and
     # NIP-05 name it, and its Treasure Map, agent keys and Duty Menu are kept
     # there too. Off when the TA relay is a vespa-relay, which refuses the plain

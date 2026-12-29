@@ -143,7 +143,7 @@ def zeroing(monkeypatch):
     async def _fetch(url, pubkey, signers):
         return None if state.relay is None else set(state.relay) & set(signers)
 
-    async def _publish(url, events):
+    async def _publish(url, events, _config=None):
         state.sent.extend([e async for e in events])
         n = len(state.sent)
         return SimpleNamespace(

@@ -399,7 +399,7 @@ def split(monkeypatch):
     counts: dict = {}
 
     async def go(child) -> PublishStats:
-        async def fake(url, shard, deletes, nsec, connections):
+        async def fake(url, shard, deletes, nsec, connections, auth=None):
             assert deletes == []
             return await child(shard)
 

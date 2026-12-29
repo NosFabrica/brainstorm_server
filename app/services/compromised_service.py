@@ -39,7 +39,7 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.core.scorecard_database import scorecard_session
 from app.db_models import CompromisedPubkey
-from app.message_queue_tasks.relay_publisher import publish_events
+from app.message_queue_tasks.relay_publisher import PublishConfig, publish_events
 from app.message_queue_tasks.ta_signing import (
     TA_KIND,
     SignedEvent,
@@ -73,7 +73,7 @@ from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
 from app.services.house_answers import forget_subjects
-from app.services.ta_relay_lens import lensed
+from app.services.ta_relay_lens import lensed, publish_auth
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -305,7 +305,9 @@ async def zero_compromised(
     if selected:
         async with db_session() as db:
             keys = await signing_keys(db, selected)
-        stats = await publish_events(relay, sign_zero_tas(pubkey, keys))
+        stats = await publish_events(
+            relay, sign_zero_tas(pubkey, keys), PublishConfig(auth=publish_auth())
+        )
         report.published, report.acked = stats.n_events, stats.n_acked
         report.complete = (
             not stats.aborted and stats.n_unacked == 0 and len(keys) == len(selected)
