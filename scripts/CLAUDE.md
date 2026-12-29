@@ -225,3 +225,13 @@ Don't add one if it should be a proper test — put it in a `tests/` directory a
 - A script on the Scorecard database calls `unbounded_statements()` (`app/core/scorecard_database.py`) before first use: no `statement_timeout`, no client timeout.
 - Output is plain `print()` — these are CLI tools, not library code.
 - Exit codes: 0 = ok, non-zero = something failed. The smoke tests assert and let `AssertionError` propagate.
+
+### `republish_assistant_relay_lists.py`
+
+Sends every Assistant's kind-10002 relay list again, as `assistant_relay_list()`
+gives it now, to the relays its kind 0 is on. Run once after a setting that
+changes the list is deployed (`ASSISTANT_OUTBOX_ON_TA_RELAY`,
+`TRUSTED_LIST_RELAY`): nothing else resends it for an Assistant that already has
+a profile, and the Observer service reads an Assistant's AI keys from the relays
+the list names. Dry by default; `--apply` sends, five at a time; `--observer`
+limits it to one. Exits 1 if any failed, listing them.

@@ -109,6 +109,27 @@ async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
         )
 
 
+async def republish_assistant_relay_list(nsec: str) -> bool:
+    """The Assistant's kind 10002 alone, as `assistant_relay_list` gives it now, to
+    the relays its kind 0 is on. For after the list's settings change: nothing else
+    resends it for an Assistant that already has a profile."""
+    keys = Keys.parse(secret_key=nsec)
+    client = Client(signer=NostrSigner.keys(keys=keys))
+    for relay in KIND_0_PUBLISH_RELAYS:
+        await client.add_relay(relay)
+    await client.connect()
+    try:
+        relay_list = EventBuilder(kind=Kind(10002), content="").tags(
+            [Tag.parse(["r", relay]) for relay in assistant_relay_list()]
+            + [client_tag()]
+        )
+        event = await client.sign_event_builder(relay_list)
+        output = await client.send_event(event)
+        return bool(output.success)
+    finally:
+        await client.disconnect()
+
+
 async def publish_assistant_kind0_for_user(
     db: AsyncDBSession, user_pubkey: str, *, needs_owner_name: bool = False
 ) -> tuple[str, str]:

@@ -2,6 +2,8 @@
 TA relay that refuses plain reads. Scores and their `/setup` rows never move."""
 
 import asyncio
+import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,3 +67,44 @@ def test_off_scores_and_their_setup_rows_stay_on_the_ta_relay(off_the_ta_relay):
 
     assert {row[2] for row in rows if row[0].startswith("3038")} == {TA_PUBLIC}
     assert write_url(TA_PUBLIC) == TA_WRITE
+
+
+def test_a_republished_relay_list_is_the_list_as_it_is_now(
+    off_the_ta_relay, monkeypatch
+):
+    from nostr_sdk import Keys
+
+    from app.services import assistant_profile_service as svc
+
+    sent = []
+
+    class FakeClient:
+        def __init__(self, signer):
+            self.signer = signer
+
+        async def add_relay(self, relay):
+            sent.append(("relay", relay))
+
+        async def connect(self):
+            pass
+
+        async def disconnect(self):
+            sent.append(("disconnect",))
+
+        async def sign_event_builder(self, builder):
+            return await builder.sign(self.signer)
+
+        async def send_event(self, event):
+            sent.append(("event", json.loads(event.as_json())))
+            return SimpleNamespace(success=["wss://nos.lol"])
+
+    monkeypatch.setattr(svc, "Client", FakeClient)
+    nsec = Keys.generate().secret_key().to_bech32()
+
+    assert asyncio.run(svc.republish_assistant_relay_list(nsec)) is True
+
+    event = next(item[1] for item in sent if item[0] == "event")
+    assert event["kind"] == 10002
+    assert [t[1] for t in event["tags"] if t[0] == "r"] == KIND_0_PUBLISH_RELAYS
+    assert [item[1] for item in sent if item[0] == "relay"] == KIND_0_PUBLISH_RELAYS
+    assert sent[-1] == ("disconnect",)
