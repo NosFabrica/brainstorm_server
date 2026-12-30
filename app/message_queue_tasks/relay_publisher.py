@@ -118,7 +118,11 @@ class _AckTimeout(Exception):
 
 
 class _SignInFailed(Exception):
-    pass
+    """The relay didn't answer the sign-in: it may yet, as after a restart."""
+
+
+class _SignInRefused(Exception):
+    """The relay said no to the key: asking again changes nothing."""
 
 
 def _reject_reason(message: str) -> str:
@@ -213,6 +217,15 @@ class _Publisher:
                     finally:
                         # Before the close handshake, which can take close_timeout_s.
                         self._requeue(pending)
+            except _SignInRefused as e:
+                logger.error(f"relay publish: {self.url} refused the sign-in: {e}")
+                if len(self.stats.failure_samples) < 5:
+                    self.stats.failure_samples.append(f"sign-in refused: {e}")
+                self._give_up()
+                return
+            except _SignInFailed as e:
+                if not self.done.is_set():
+                    logger.warning(f"relay publish: {self.url}: {e}")
             except Exception as e:
                 if not self.done.is_set():
                     logger.warning(
@@ -228,14 +241,11 @@ class _Publisher:
                 failures >= self.config.max_connect_attempts
                 and now - last_progress >= self.config.connect_patience_s
             ):
-                self.dead_workers += 1
                 logger.error(
                     f"relay publish: giving up on a connection to {self.url} after "
                     f"{failures} attempts without progress"
                 )
-                if self.dead_workers == self.config.connections:
-                    self.stats.aborted = True
-                    self._finish()
+                self._give_up()
                 return
             self.stats.n_reconnects += 1
             await asyncio.sleep(
@@ -244,6 +254,13 @@ class _Publisher:
                     self.config.max_reconnect_delay_s,
                 )
             )
+
+    def _give_up(self) -> None:
+        """One connection stops for good; the publish is aborted when all have."""
+        self.dead_workers += 1
+        if self.dead_workers == self.config.connections:
+            self.stats.aborted = True
+            self._finish()
 
     async def _sign_in(self, ws) -> None:
         """NIP-42, before the first event: the relay's challenge, our AUTH, its OK."""
@@ -275,7 +292,7 @@ class _Publisher:
         except TimeoutError:
             raise _SignInFailed("the relay didn't answer the sign-in") from None
         if answer[2] is not True:
-            raise _SignInFailed(str(answer[3]) if len(answer) > 3 else "refused")
+            raise _SignInRefused(str(answer[3]) if len(answer) > 3 else "refused")
 
     async def _run_connection(
         self, ws, pending: dict[str, _Item], progress: list[bool]

@@ -3,6 +3,7 @@ up OK-acked or reported unacked — none silently dropped."""
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 
 from nostr_sdk import Event, Keys
@@ -293,10 +294,16 @@ def test_with_a_sign_in_every_connection_signs_in_before_its_first_event():
 def test_a_refused_sign_in_publishes_nothing_and_aborts():
     relay = GatedRelay(accept=False)
 
-    stats = _run_gated(relay, _events(5), replace(FAST, auth=AUTH))
+    # Patience that would hold a lost connection for a minute doesn't hold a refusal.
+    config = replace(FAST, auth=AUTH, connect_patience_s=60.0)
+    started = time.monotonic()
+    stats = _run_gated(relay, _events(5), config)
 
     assert stats.aborted and stats.n_acked == 0
     assert relay.stored == set()
+    assert time.monotonic() - started < 5
+    assert len(relay.auths) == FAST.connections  # asked once each, not again
+    assert stats.failure_samples == ["sign-in refused: restricted: not you"] * 2
 
 
 def test_a_relay_that_sends_no_challenge_is_not_published_to_unsigned():
