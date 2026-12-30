@@ -43,7 +43,7 @@ def add_ta_read_lens_to_filter(flt: Filter) -> Filter:
 
 
 def get_ta_publish_sign_in() -> PublishAuth | None:
-    """The sign-in for a TA publish connection, under the relay's public URL; None when no key is set."""
+    """The sign-in for a TA publish connection; None when no key is set."""
     if not settings.ta_relay_publish_key:
         return None
     return PublishAuth(
