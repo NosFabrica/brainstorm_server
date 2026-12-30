@@ -73,7 +73,7 @@ from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
 from app.services.house_answers import forget_subjects
-from app.services.ta_relay_lens import lensed, publish_auth
+from app.services.ta_relay_lens import add_ta_read_lens, get_ta_publish_sign_in
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -167,7 +167,7 @@ async def fetch_ta_signers(
                 for n, start in enumerate(range(0, len(signers), AUTHORS_PER_REQ)):
                     batch = signers[start : start + AUTHORS_PER_REQ]
                     sub = f"compromised-{n}"
-                    flt = lensed(
+                    flt = add_ta_read_lens(
                         {
                             "kinds": [TA_KIND],
                             "#d": [pubkey],
@@ -306,7 +306,9 @@ async def zero_compromised(
         async with db_session() as db:
             keys = await signing_keys(db, selected)
         stats = await publish_events(
-            relay, sign_zero_tas(pubkey, keys), PublishConfig(auth=publish_auth())
+            relay,
+            sign_zero_tas(pubkey, keys),
+            PublishConfig(auth=get_ta_publish_sign_in()),
         )
         report.published, report.acked = stats.n_events, stats.n_acked
         report.complete = (

@@ -2,13 +2,13 @@
 relay knows itself, by its public URL."""
 
 from app.core.config import settings
-from app.services.ta_relay_lens import publish_auth
+from app.services.ta_relay_lens import get_ta_publish_sign_in
 
 
 def test_no_key_no_sign_in(monkeypatch):
     monkeypatch.setattr(settings, "ta_relay_publish_nsec", "")
 
-    assert publish_auth() is None
+    assert get_ta_publish_sign_in() is None
 
 
 def test_a_key_signs_in_under_the_relays_public_url(monkeypatch):
@@ -18,7 +18,7 @@ def test_a_key_signs_in_under_the_relays_public_url(monkeypatch):
     )
     monkeypatch.setattr(settings, "nostr_upload_ta_events_relay", "ws://relay:7777")
 
-    auth = publish_auth()
+    auth = get_ta_publish_sign_in()
 
     assert (auth.secret_key, auth.relay_url) == ("11" * 32, "wss://scores.example")
     assert "11" * 32 not in repr(auth)

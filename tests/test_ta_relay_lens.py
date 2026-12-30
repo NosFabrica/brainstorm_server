@@ -10,7 +10,11 @@ from nostr_sdk import Filter, Kind
 
 from app.core.config import settings
 from app.services import compromised_service, relay_audit_service, trusted_list_service
-from app.services.ta_relay_lens import READ_LENS, lensed, lensed_filter
+from app.services.ta_relay_lens import (
+    READ_LENS,
+    add_ta_read_lens,
+    add_ta_read_lens_to_filter,
+)
 
 SIGNER = "5" * 64
 SUBJECT = "6" * 64
@@ -25,18 +29,20 @@ def lens_on(monkeypatch):
 def test_off_leaves_a_filter_as_it_is():
     flt = {"kinds": [30382], "authors": [SIGNER]}
 
-    assert lensed(flt) is flt
+    assert add_ta_read_lens(flt) is flt
     assert "search" not in json.loads(
-        lensed_filter(Filter().kinds([Kind(30382)])).as_json()
+        add_ta_read_lens_to_filter(Filter().kinds([Kind(30382)])).as_json()
     )
 
 
 def test_on_adds_the_lens_and_keeps_the_rest(lens_on):
     flt = {"kinds": [30382], "authors": [SIGNER], "limit": 2}
 
-    assert lensed(flt) == {**flt, "search": READ_LENS}
+    assert add_ta_read_lens(flt) == {**flt, "search": READ_LENS}
     assert "search" not in flt
-    sdk = json.loads(lensed_filter(Filter().kinds([Kind(30382)])).as_json())
+    sdk = json.loads(
+        add_ta_read_lens_to_filter(Filter().kinds([Kind(30382)])).as_json()
+    )
     assert sdk == {"kinds": [30382], "search": READ_LENS}
 
 

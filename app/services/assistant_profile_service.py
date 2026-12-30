@@ -48,17 +48,34 @@ def assistant_relay_list() -> list[str]:
     when `assistant_outbox_on_ta_relay` is off."""
     relays: list[str] = []
     for relay in [
-        (
-            settings.nostr_upload_ta_events_relay_public_url
-            if settings.assistant_outbox_on_ta_relay
-            else ""
-        ),
+        _ta_relay_if_listed(),
         settings.trusted_list_relay,
         *KIND_0_PUBLISH_RELAYS,
     ]:
         if relay and relay not in relays:
             relays.append(relay)
     return relays
+
+
+def _ta_relay_if_listed() -> str:
+    if not settings.assistant_outbox_on_ta_relay:
+        return ""
+    return settings.nostr_upload_ta_events_relay_public_url
+
+
+def assistant_nip05_relays() -> list[str]:
+    """What NIP-05 recommends for an Assistant: the TA relay while it is one of
+    its relays (none when that has no public URL), else its relay list."""
+    if not settings.assistant_outbox_on_ta_relay:
+        return assistant_relay_list()
+    ta_relay = settings.nostr_upload_ta_events_relay_public_url
+    return [ta_relay] if ta_relay else []
+
+
+def _relay_list_builder() -> EventBuilder:
+    return EventBuilder(kind=Kind(10002), content="").tags(
+        [Tag.parse(["r", relay]) for relay in assistant_relay_list()] + [client_tag()]
+    )
 
 
 async def _fetch_owner_name(user_pubkey: str) -> str:
@@ -92,11 +109,7 @@ async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
     scores relay. Best-effort: the kind 10040 relay hint still points clients at
     the TAs without it."""
     try:
-        relay_list = EventBuilder(kind=Kind(10002), content="").tags(
-            [Tag.parse(["r", relay]) for relay in assistant_relay_list()]
-            + [client_tag()]
-        )
-        event = await client.sign_event_builder(relay_list)
+        event = await client.sign_event_builder(_relay_list_builder())
         output = await client.send_event(event)
         if not output.success:
             logger.warning(
@@ -119,11 +132,7 @@ async def republish_assistant_relay_list(nsec: str) -> bool:
         await client.add_relay(relay)
     await client.connect()
     try:
-        relay_list = EventBuilder(kind=Kind(10002), content="").tags(
-            [Tag.parse(["r", relay]) for relay in assistant_relay_list()]
-            + [client_tag()]
-        )
-        event = await client.sign_event_builder(relay_list)
+        event = await client.sign_event_builder(_relay_list_builder())
         output = await client.send_event(event)
         return bool(output.success)
     finally:

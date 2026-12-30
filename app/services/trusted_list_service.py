@@ -64,7 +64,7 @@ from app.services.graperank_preset_service import (
     normalize_preset,
     resolve_preset_params,
 )
-from app.services.ta_relay_lens import lensed_filter
+from app.services.ta_relay_lens import add_ta_read_lens_to_filter
 from app.services.tagging_parse import parse_coordinate
 from app.services.tagging_target_service import (
     DLIST_HEADER_ID_KIND,
@@ -155,7 +155,7 @@ def _relay_url() -> str:
 
 def _read_filter(flt: Filter) -> Filter:
     """`flt` as the list relay must be asked it: lensed when that is the TA relay."""
-    return flt if settings.trusted_list_relay else lensed_filter(flt)
+    return flt if settings.trusted_list_relay else add_ta_read_lens_to_filter(flt)
 
 
 async def _connect(nsec: str) -> Client:

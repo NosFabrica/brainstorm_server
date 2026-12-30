@@ -1,10 +1,10 @@
 """
 Republish every Assistant's kind-10002 relay list.
 
-Run once after a setting that changes the list is deployed
-(`ASSISTANT_OUTBOX_ON_TA_RELAY`, `TRUSTED_LIST_RELAY`): an Assistant that
-already has a profile is not sent its list again otherwise, and the Observer
-service reads an Assistant's AI keys from the relays the list names.
+Optional. An Assistant that already has a profile is not sent its list again
+after a setting changes it (`ASSISTANT_OUTBOX_ON_TA_RELAY`, `TRUSTED_LIST_RELAY`).
+Run this if the Observer service, which reads an Assistant's AI keys from the
+relays the list names, too often finds too few of them answering.
 
 Dry by default: prints the list that would be sent and how many Assistants.
 
@@ -57,7 +57,7 @@ async def main() -> int:
     gate = asyncio.Semaphore(AT_ONCE)
     failed: list[str] = []
 
-    async def one(observer: str, nsec: str) -> None:
+    async def republish_one(observer: str, nsec: str) -> None:
         async with gate:
             try:
                 sent = await republish_assistant_relay_list(nsec)
@@ -67,7 +67,7 @@ async def main() -> int:
             if not sent:
                 failed.append(observer)
 
-    await asyncio.gather(*(one(observer, nsec) for observer, nsec in nsecs))
+    await asyncio.gather(*(republish_one(observer, nsec) for observer, nsec in nsecs))
     print(f"sent: {len(nsecs) - len(failed)}, failed: {len(failed)}")
     for observer in failed:
         print(f"failed\t{observer}")

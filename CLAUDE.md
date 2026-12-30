@@ -87,7 +87,7 @@ Each directory has its own `CLAUDE.md`. Start there before diving in.
 - **Settings via Pydantic** in `app/core/config.py`. Add a `Field(...)` for required vars, `Field(default=...)` for optional. Mirror in `env.example`.
 - **Background tasks are spawned in the FastAPI lifespan** (`app/api.py`) with `background.start(name, coro)` (`app/core/background_tasks.py`). A task that ends by an error or an unasked cancellation is logged with its traceback and stops the process, so the pod restarts; one that returns (a cronjob switched off) is only logged. Add new long-running consumers there, never with a bare `asyncio.create_task`.
 - **Loggers**: `from app.core.loggr import loggr; logger = loggr.get_logger(__name__)`. Don't use `print` or stdlib `logging` directly.
-- **Client tag**: every event we sign carries `client_tag()` ([`app/utils/client_tag.py`](app/utils/client_tag.py)) — add it to any new `EventBuilder`.
+- **Client tag**: every event we sign carries `client_tag()` ([`app/utils/client_tag.py`](app/utils/client_tag.py)) — add it to any new `EventBuilder`. Not a NIP-42 sign-in to our own relay: it is never stored.
 
 ## Common tasks
 

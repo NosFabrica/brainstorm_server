@@ -98,18 +98,9 @@ class Settings(BaseSettings):
     nostr_transfer_to_relay2: str | None = Field(None)
     nostr_upload_ta_events_relay: str = Field(...)
     nostr_upload_ta_events_relay_public_url: str = Field(...)
-    # The TA relay is a vespa-relay: reads of it carry `search: include:spam`
-    # (`services/ta_relay_lens.py`). Off for strfry, which rejects `search`.
+    # For a TA relay that is a vespa-relay (env.example).
     ta_relay_read_lens: bool = Field(default=False)
-    # A key (nsec or hex) every TA publish connection signs in with (NIP-42)
-    # before it sends. A vespa-relay writes what a socket signed in as its own
-    # key sends on its mirror lane, apart from its clients' publishes. Blank =
-    # no sign-in.
     ta_relay_publish_nsec: str = Field(default="", repr=False)
-    # The TA relay is one of the Assistant's own relays: its kind 10002 and
-    # NIP-05 name it, and its Treasure Map, agent keys and Duty Menu are kept
-    # there too. Off when the TA relay is a vespa-relay, which refuses the plain
-    # reads those need: the public relays carrying its kind 0 hold them.
     assistant_outbox_on_ta_relay: bool = Field(default=True)
     cutoff_of_valid_graperank_scores: float = Field(...)
     # What an Observer on `graperank` (everyone not moved) is scored with. The

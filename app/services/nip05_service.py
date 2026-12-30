@@ -9,7 +9,7 @@ from app.repos.brainstorm_nsec import (
     backfill_assistant_identities_on_db,
     select_assistant_pubkey_by_nip05_local_part_on_db,
 )
-from app.services.assistant_profile_service import assistant_relay_list
+from app.services.assistant_profile_service import assistant_nip05_relays
 
 logger = loggr.get_logger(__name__)
 
@@ -39,11 +39,8 @@ async def build_nip05_document(db: AsyncDBSession, name: str) -> dict:
         return {"names": {}}
 
     document: dict = {"names": names}
-    ta_relay = settings.nostr_upload_ta_events_relay_public_url
-    relays = (
-        [ta_relay] if settings.assistant_outbox_on_ta_relay else assistant_relay_list()
-    )
-    if relays and relays[0]:
+    relays = assistant_nip05_relays()
+    if relays:
         document["relays"] = {pubkey: relays for pubkey in names.values()}
     return document
 
