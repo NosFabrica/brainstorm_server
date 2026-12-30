@@ -31,7 +31,7 @@ from app.repos.brainstorm_nsec import (
     select_brainstorm_nsec_by_pubkey_on_db,
 )
 from app.repos.scorecard_repo import get_ta_observees_for_observer
-from app.services.ta_relay_lens import add_ta_read_lens
+from app.services.ta_relay_access import add_ta_read_lens
 
 TA_KIND = 30382
 RELAY_TIMEOUT_SECONDS = 120

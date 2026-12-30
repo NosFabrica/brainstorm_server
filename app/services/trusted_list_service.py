@@ -64,7 +64,7 @@ from app.services.graperank_preset_service import (
     normalize_preset,
     resolve_preset_params,
 )
-from app.services.ta_relay_lens import add_ta_read_lens_to_filter
+from app.services.ta_relay_access import add_ta_read_lens_to_filter
 from app.services.tagging_parse import parse_coordinate
 from app.services.tagging_target_service import (
     DLIST_HEADER_ID_KIND,

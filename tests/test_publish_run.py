@@ -24,6 +24,7 @@ from app.message_queue_tasks.publish_process import (
 )
 from app.message_queue_tasks.relay_publisher import PublishStats, combined
 from app.message_queue_tasks.ta_signing import TaInput
+from app.services import ta_relay_access
 
 OBSERVER = "a" * 64
 
@@ -90,7 +91,7 @@ def run(monkeypatch):
         assistant_kind0_published_at=datetime(2026, 1, 1),
     )
     monkeypatch.setattr(upload, "db_session", _fake_db_session)
-    monkeypatch.setattr(upload, "publish_events", relay.publish)
+    monkeypatch.setattr(ta_relay_access, "publish_events", relay.publish)
     monkeypatch.setattr(
         upload,
         "get_or_create_brainstorm_observer_nsec_by_pubkey_on_db",
@@ -298,7 +299,7 @@ def child(run, monkeypatch):
     """The run's publish goes to a child process, faked at its call."""
     monkeypatch.setattr(upload.settings, "ta_publish_process_threshold", 1)
     publish = AsyncMock()
-    monkeypatch.setattr(upload, "publish_in_child", publish)
+    monkeypatch.setattr(ta_relay_access, "publish_in_child", publish)
     return publish
 
 
@@ -392,7 +393,7 @@ def split(monkeypatch):
     """`go(child)` publishes 7 TAs and a deletion over 3 children, each faked by
     `child(shard)`; the server's own publishes go to `relay`."""
     relay = _Relay()
-    monkeypatch.setattr(upload, "publish_events", relay.publish)
+    monkeypatch.setattr(ta_relay_access, "publish_events", relay.publish)
     monkeypatch.setattr(upload, "_process_count", lambda n: SHARDS)
     inputs = [TaInput(f"o{i}", 90 - i, 0, 0, 0, 1) for i in range(7)]
     keys = Keys.generate()
@@ -403,7 +404,7 @@ def split(monkeypatch):
             assert deletes == []
             return await child(shard)
 
-        monkeypatch.setattr(upload, "publish_in_child", fake)
+        monkeypatch.setattr(ta_relay_access, "publish_in_child", fake)
         return await upload._publish(inputs, ["gone"], keys, "nsec", {}, counts)
 
     return SimpleNamespace(

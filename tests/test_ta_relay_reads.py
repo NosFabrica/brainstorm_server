@@ -10,7 +10,7 @@ from nostr_sdk import Filter, Kind
 
 from app.core.config import settings
 from app.services import compromised_service, relay_audit_service, trusted_list_service
-from app.services.ta_relay_lens import (
+from app.services.ta_relay_access import (
     READ_LENS,
     add_ta_read_lens,
     add_ta_read_lens_to_filter,

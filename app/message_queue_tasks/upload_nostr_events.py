@@ -13,17 +13,12 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.db_models import BrainstormRequestStatus
 from app.message_queue_tasks.loop_probe import LoopProbe
-from app.message_queue_tasks.publish_process import (
-    ChildPublish,
-    PublishProcessDied,
-    publish_in_child,
-)
+from app.message_queue_tasks.publish_process import ChildPublish, PublishProcessDied
 from app.message_queue_tasks.relay_publisher import (
     RUN_CONNECT_PATIENCE_S,
     PublishConfig,
     PublishStats,
     combined,
-    publish_events,
 )
 from app.message_queue_tasks.ta_signing import (
     DELETION_COORDS_PER_EVENT,
@@ -58,7 +53,7 @@ from app.services.assistant_profile_service import (
     publish_assistant_kind0_for_user,
 )
 from app.services.publish_drift import resolve_full_sync
-from app.services.ta_relay_lens import get_ta_publish_sign_in
+from app.services.ta_relay_access import publish_ta_events, publish_ta_events_in_child
 
 logger = loggr.get_logger(__name__)
 
@@ -180,12 +175,8 @@ async def zero_newly_compromised(
         for pk in late:
             yield sign_ta_json(zero_ta_input(pk), keys, pubkey_hex, created_at)
 
-    stats = await publish_events(
-        settings.nostr_upload_ta_events_relay,
-        events(),
-        PublishConfig(
-            connect_patience_s=RUN_CONNECT_PATIENCE_S, auth=get_ta_publish_sign_in()
-        ),
+    stats = await publish_ta_events(
+        events(), PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S)
     )
     if stats.aborted or stats.n_unacked:
         raise RuntimeError(
@@ -345,12 +336,9 @@ async def _publish_here(
     inputs: list[TaInput], deletion_observees: list[str], keys: Keys
 ) -> ChildPublish:
     sign_timing: dict[str, float] = {}
-    stats = await publish_events(
-        settings.nostr_upload_ta_events_relay,
+    stats = await publish_ta_events(
         sign_publish_events(inputs, deletion_observees, keys, sign_timing),
-        PublishConfig(
-            connect_patience_s=RUN_CONNECT_PATIENCE_S, auth=get_ta_publish_sign_in()
-        ),
+        PublishConfig(connect_patience_s=RUN_CONNECT_PATIENCE_S),
     )
     return ChildPublish(stats, sign_timing.get("sign_cpu", 0.0), None)
 
@@ -370,14 +358,12 @@ async def _publish(
 
     async def in_child(shard: list[TaInput], deletes: list[str]) -> ChildPublish:
         try:
-            part = await publish_in_child(
-                settings.nostr_upload_ta_events_relay,
+            part = await publish_ta_events_in_child(
                 shard,
                 deletes,
                 nsec,
                 # Together about what one opens: more made it no faster.
                 connections=max(2, PublishConfig.connections // n_children),
-                auth=get_ta_publish_sign_in(),
             )
         except (PublishProcessDied, OSError) as e:
             # Sending it all again is safe: a TA replaces the one before it.
