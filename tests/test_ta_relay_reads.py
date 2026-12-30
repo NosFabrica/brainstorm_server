@@ -135,6 +135,13 @@ def test_trusted_list_reads_are_lensed_only_on_the_ta_relay(lens_on, monkeypatch
     on_ta_relay = json.loads(trusted_list_service._read_filter(flt).as_json())
     monkeypatch.setattr(settings, "trusted_list_relay", "wss://lists.example")
     elsewhere = json.loads(trusted_list_service._read_filter(flt).as_json())
+    # The TA relay named outright, by its public address and spelled another way.
+    monkeypatch.setattr(
+        settings, "nostr_upload_ta_events_relay_public_url", "wss://scores.example"
+    )
+    monkeypatch.setattr(settings, "trusted_list_relay", "wss://SCORES.example:443/")
+    named = json.loads(trusted_list_service._read_filter(flt).as_json())
 
     assert on_ta_relay["search"] == READ_LENS
     assert "search" not in elsewhere
+    assert named["search"] == READ_LENS

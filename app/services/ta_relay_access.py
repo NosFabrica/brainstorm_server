@@ -14,8 +14,18 @@ from app.message_queue_tasks.relay_publisher import (
     publish_events,
 )
 from app.message_queue_tasks.ta_signing import SignedEvent, TaInput
+from app.services.duty_menu_build import relay_key
 
 READ_LENS = "include:spam"
+
+
+def is_ta_relay(url: str) -> bool:
+    """Whether `url` is the TA relay, by its write address or its public one."""
+    ours = {
+        relay_key(settings.nostr_upload_ta_events_relay),
+        relay_key(settings.nostr_upload_ta_events_relay_public_url),
+    }
+    return bool(url) and relay_key(url) in ours
 
 
 def add_ta_read_lens(flt: dict) -> dict:

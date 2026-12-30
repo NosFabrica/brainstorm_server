@@ -51,6 +51,24 @@ def test_off_the_assistants_relays_are_the_public_ones(off_the_ta_relay):
     assert assistant_relay_list() == KIND_0_PUBLISH_RELAYS
 
 
+def test_off_the_ta_relay_named_as_the_list_relay_is_left_out_too(
+    off_the_ta_relay, monkeypatch
+):
+    monkeypatch.setattr(settings, "trusted_list_relay", TA_PUBLIC + "/")
+
+    assert assistant_relay_list() == KIND_0_PUBLISH_RELAYS
+
+
+def test_on_a_list_relay_of_its_own_is_listed(monkeypatch):
+    monkeypatch.setattr(settings, "trusted_list_relay", "wss://lists.example")
+
+    assert assistant_relay_list() == [
+        TA_PUBLIC,
+        "wss://lists.example",
+        *KIND_0_PUBLISH_RELAYS,
+    ]
+
+
 def test_off_its_own_events_are_not_written_to_the_ta_relay(off_the_ta_relay):
     written = [t.write_url for t in publish_targets(assistant_relay_list())]
 

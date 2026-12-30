@@ -9,6 +9,7 @@ from app.core.database import release_connection
 from app.core.loggr import loggr
 from app.core.search_relay import fetch_profiles
 from app.repos.brainstorm_nsec import select_brainstorm_nsec_by_pubkey_on_db
+from app.services.ta_relay_access import is_ta_relay
 from app.utils.assistant_nip05 import compute_assistant_nip05
 from app.utils.client_tag import client_tag
 
@@ -47,12 +48,14 @@ def assistant_relay_list() -> list[str]:
     kind-30382s live — then the relays carrying its kind 0. Without the TA relay
     when `assistant_outbox_on_ta_relay` is off."""
     relays: list[str] = []
+    listed = settings.assistant_outbox_on_ta_relay
     for relay in [
         _ta_relay_if_listed(),
         settings.trusted_list_relay,
         *KIND_0_PUBLISH_RELAYS,
     ]:
-        if relay and relay not in relays:
+        # The TA relay under its other setting is still the TA relay.
+        if relay and relay not in relays and (listed or not is_ta_relay(relay)):
             relays.append(relay)
     return relays
 
