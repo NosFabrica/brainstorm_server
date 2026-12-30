@@ -39,7 +39,6 @@ from app.core.database import db_session
 from app.core.loggr import loggr
 from app.core.scorecard_database import scorecard_session
 from app.db_models import CompromisedPubkey
-from app.message_queue_tasks.relay_publisher import publish_events
 from app.message_queue_tasks.ta_signing import (
     TA_KIND,
     SignedEvent,
@@ -73,6 +72,7 @@ from app.schemas.schemas import CompromisedStatus
 from app.services.compromised_authors import forget_compromised_authors
 from app.services.designation_service import fetch_latest
 from app.services.house_answers import forget_subjects
+from app.services.ta_relay_access import add_ta_read_lens, publish_ta_events
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
 logger = loggr.get_logger(__name__)
@@ -166,12 +166,14 @@ async def fetch_ta_signers(
                 for n, start in enumerate(range(0, len(signers), AUTHORS_PER_REQ)):
                     batch = signers[start : start + AUTHORS_PER_REQ]
                     sub = f"compromised-{n}"
-                    flt = {
-                        "kinds": [TA_KIND],
-                        "#d": [pubkey],
-                        "authors": batch,
-                        "limit": 2 * len(batch),
-                    }
+                    flt = add_ta_read_lens(
+                        {
+                            "kinds": [TA_KIND],
+                            "#d": [pubkey],
+                            "authors": batch,
+                            "limit": 2 * len(batch),
+                        }
+                    )
                     await ws.send(json.dumps(["REQ", sub, flt]))
                     n_events = 0
                     while True:
@@ -302,7 +304,7 @@ async def zero_compromised(
     if selected:
         async with db_session() as db:
             keys = await signing_keys(db, selected)
-        stats = await publish_events(relay, sign_zero_tas(pubkey, keys))
+        stats = await publish_ta_events(sign_zero_tas(pubkey, keys))
         report.published, report.acked = stats.n_events, stats.n_acked
         report.complete = (
             not stats.aborted and stats.n_unacked == 0 and len(keys) == len(selected)

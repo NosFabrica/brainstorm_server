@@ -18,7 +18,7 @@ from app.message_queue_tasks.publish_process import (
     PublishProcessDied,
     publish_in_child,
 )
-from app.message_queue_tasks.relay_publisher import PublishConfig
+from app.message_queue_tasks.relay_publisher import PublishAuth, PublishConfig
 from app.message_queue_tasks.ta_signing import DELETION_COORDS_PER_EVENT, TaInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -347,3 +347,42 @@ def test_the_child_loads_no_settings_and_no_database():
     assert "ta_signing" in loaded.stdout
     for module in ("app.core.config", "app.core.database", "app.api", "sqlalchemy"):
         assert f"'{module}'" not in loaded.stdout
+
+
+def test_the_child_signs_in_with_the_key_it_is_handed(spawned):
+    """And that key, like the nsec, is in neither its arguments nor its environment."""
+    auth_keys = Keys.generate()
+    auth = PublishAuth(auth_keys.secret_key().to_hex(), "wss://scores.example")
+    auths: list[dict] = []
+    events: list[dict] = []
+
+    async def relay(ws):
+        await ws.send(json.dumps(["AUTH", "a-challenge"]))
+        signed_in = False
+        async for raw in ws:
+            msg = json.loads(raw)
+            if msg[0] == "AUTH":
+                auths.append(msg[1])
+                signed_in = True
+                await ws.send(json.dumps(["OK", msg[1]["id"], True, ""]))
+            elif signed_in:
+                events.append(msg[1])
+                await ws.send(json.dumps(["OK", msg[1]["id"], True, ""]))
+
+    async def run():
+        async with websockets.serve(relay, "localhost", 0, compression=None) as server:
+            port = server.sockets[0].getsockname()[1]
+            return await asyncio.wait_for(
+                publish_in_child(
+                    f"ws://localhost:{port}", _inputs(40), [], "11" * 32, auth=auth
+                ),
+                TIMEOUT,
+            )
+
+    result = asyncio.run(run())
+
+    assert result.stats.n_acked == 40 and len(events) == 40
+    assert auths and all(a["pubkey"] == auth_keys.public_key().to_hex() for a in auths)
+    _, args, kwargs = spawned[0]
+    assert auth.secret_key not in " ".join(map(str, args))
+    assert auth.secret_key not in json.dumps(kwargs.get("env") or {})

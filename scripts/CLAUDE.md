@@ -211,6 +211,17 @@ it the graph tools answer with a tool error (no scores yet), which still exercis
 with a new key, so it creates a Brainstorm account: point `MCP_URL`/`API_URL` at staging only knowingly, never at
 production. Exit 0 only if every check passed. Dev tooling: never part of the server's image or the Python gate.
 
+### `republish_assistant_relay_lists.py`
+
+Sends every Assistant's kind-10002 relay list again, as `assistant_relay_list()`
+gives it now, to the relays its kind 0 is on. Optional: an Assistant's list is
+otherwise resent only with its profile, so one published before
+`ASSISTANT_OUTBOX_ON_TA_RELAY` went off still names the TA relay. That costs
+nothing until the Observer service, which reads an Assistant's AI keys from the
+relays its list names and needs most of them to answer, misses that majority too
+often; run this then. Dry by default; `--apply` sends, five at a time;
+`--observer` limits it to one. Exits 1 if any failed, listing them.
+
 ## When to add a new script
 
 Add one if:

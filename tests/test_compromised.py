@@ -19,6 +19,7 @@ from app.message_queue_tasks.ta_signing import TA_KIND
 from app.repos.brainstorm_nsec import _pack_pubkeys, holds_pubkey
 from app.routers.admin.router import verify_admin_access
 from app.services import compromised_service as svc
+from app.services import ta_relay_access
 from app.services.compromised_service import (
     Observer,
     parse_event_id,
@@ -143,7 +144,7 @@ def zeroing(monkeypatch):
     async def _fetch(url, pubkey, signers):
         return None if state.relay is None else set(state.relay) & set(signers)
 
-    async def _publish(url, events):
+    async def _publish(url, events, _config=None):
         state.sent.extend([e async for e in events])
         n = len(state.sent)
         return SimpleNamespace(
@@ -158,7 +159,7 @@ def zeroing(monkeypatch):
     monkeypatch.setattr(svc, "select_observer_nsecs_on_db", _nsecs)
     monkeypatch.setattr(svc, "select_observers_publishing_on_db", _scan)
     monkeypatch.setattr(svc, "fetch_ta_signers", _fetch)
-    monkeypatch.setattr(svc, "publish_events", _publish)
+    monkeypatch.setattr(ta_relay_access, "publish_events", _publish)
     monkeypatch.setattr(svc, "clear_stored_scores", AsyncMock(return_value=3))
     monkeypatch.setattr(svc, "cut_outgoing_ratings", AsyncMock(return_value=4))
     monkeypatch.setattr(svc, "record_zero_report_on_db", _record)

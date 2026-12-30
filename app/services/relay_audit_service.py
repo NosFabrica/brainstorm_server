@@ -31,6 +31,7 @@ from app.repos.brainstorm_nsec import (
     select_brainstorm_nsec_by_pubkey_on_db,
 )
 from app.repos.scorecard_repo import get_ta_observees_for_observer
+from app.services.ta_relay_access import add_ta_read_lens
 
 TA_KIND = 30382
 RELAY_TIMEOUT_SECONDS = 120
@@ -40,6 +41,10 @@ D_TAG_CHUNK = 500
 EXACT_DENSE_CANDIDATES = 5_000  # beyond this, sample the dense seconds instead
 DENSE_SAMPLE = 500
 FUTURE_SLACK_SECONDS = 1_000  # relays accept events up to 15 min ahead
+
+
+class RelayRefusedRead(Exception):
+    """The relay answered a COUNT or REQ with `CLOSED`: nothing was read."""
 
 
 @dataclass(frozen=True)
@@ -71,14 +76,18 @@ class RelayView:
 class _Relay:
     def __init__(self, ws, signer: str):
         self.ws = ws
-        self.base = {"kinds": [TA_KIND], "authors": [signer]}
+        self.base = add_ta_read_lens({"kinds": [TA_KIND], "authors": [signer]})
 
     async def count(self, **flt) -> int:
         await self.ws.send(json.dumps(["COUNT", "c", {**self.base, **flt}]))
         while True:
             frame = json.loads(await self.ws.recv())
-            if frame[0] == "COUNT" and frame[1] == "c":
+            if len(frame) < 3 or frame[1] != "c":
+                continue
+            if frame[0] == "COUNT":
                 return int(frame[2]["count"])
+            if frame[0] == "CLOSED":
+                raise RelayRefusedRead(str(frame[2]))
 
     async def d_tags(self, into: set[str], **flt) -> None:
         await self.ws.send(json.dumps(["REQ", "w", {**self.base, **flt}]))
@@ -91,9 +100,11 @@ class _Relay:
                     if len(tag) > 1 and tag[0] == "d":
                         into.add(tag[1])
                         break
-            elif frame[0] in ("EOSE", "CLOSED"):
+            elif frame[0] == "EOSE":
                 await self.ws.send(json.dumps(["CLOSE", "w"]))
                 return
+            elif frame[0] == "CLOSED":
+                raise RelayRefusedRead(str(frame[2]) if len(frame) > 2 else "")
 
 
 async def _walk(
@@ -169,7 +180,12 @@ async def audit_observer_relay(db: AsyncDBSession, observer: str) -> RelayAudit:
         view = await asyncio.wait_for(
             read_relay(signer, expected), RELAY_TIMEOUT_SECONDS
         )
-    except (TimeoutError, OSError, websockets.WebSocketException) as exc:
+    except (
+        TimeoutError,
+        OSError,
+        websockets.WebSocketException,
+        RelayRefusedRead,
+    ) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not read the TA relay: {exc.__class__.__name__}",

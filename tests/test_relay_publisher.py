@@ -3,11 +3,17 @@ up OK-acked or reported unacked — none silently dropped."""
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 
+from nostr_sdk import Event, Keys
 from websockets.asyncio.server import serve
 
-from app.message_queue_tasks.relay_publisher import PublishConfig, publish_events
+from app.message_queue_tasks.relay_publisher import (
+    PublishAuth,
+    PublishConfig,
+    publish_events,
+)
 from app.message_queue_tasks.ta_signing import SignedEvent
 
 FAST = PublishConfig(
@@ -220,3 +226,102 @@ def test_unresolved_events_are_capped_by_max_outstanding():
     asyncio.run(main())
 
     assert produced[0] <= config.max_outstanding + 1
+
+
+# --- signing in (NIP-42) before publishing ---------------------------------------
+
+AUTH_KEYS = Keys.generate()
+AUTH = PublishAuth(AUTH_KEYS.secret_key().to_hex(), "wss://scores.example")
+CHALLENGE = "a-challenge"
+
+
+class GatedRelay(FakeRelay):
+    """Sends a challenge on connect and takes an EVENT only from a socket that
+    answered it; `accept` is its verdict on an AUTH."""
+
+    def __init__(self, accept=True, challenge=True):
+        super().__init__(lambda conn, event_id, relay: (True, ""))
+        self.accept = accept
+        self.challenge = challenge
+        self.auths: list[dict] = []
+        self.unsigned_events = 0
+
+    async def handler(self, ws):
+        if self.challenge:
+            await ws.send(json.dumps(["AUTH", CHALLENGE]))
+        signed_in = False
+        async for raw in ws:
+            msg = json.loads(raw)
+            if msg[0] == "AUTH":
+                self.auths.append(msg[1])
+                signed_in = self.accept
+                reason = "" if self.accept else "restricted: not you"
+                await ws.send(json.dumps(["OK", msg[1]["id"], self.accept, reason]))
+                continue
+            if not signed_in:
+                self.unsigned_events += 1
+            self.stored.add(msg[1]["id"])
+            await ws.send(json.dumps(["OK", msg[1]["id"], True, ""]))
+
+
+def _run_gated(relay, events, config):
+    async def main():
+        async with serve(relay.handler, "127.0.0.1", 0, close_timeout=0.1) as server:
+            port = server.sockets[0].getsockname()[1]
+            return await publish_events(
+                f"ws://127.0.0.1:{port}", _stream(events), config
+            )
+
+    return asyncio.run(main())
+
+
+def test_with_a_sign_in_every_connection_signs_in_before_its_first_event():
+    relay = GatedRelay()
+
+    stats = _run_gated(relay, _events(60), replace(FAST, auth=AUTH))
+
+    assert (stats.n_acked, stats.aborted) == (60, False)
+    assert relay.unsigned_events == 0
+    assert len(relay.auths) == FAST.connections
+    for auth in relay.auths:
+        event = Event.from_json(json.dumps(auth))
+        assert event.verify()
+        assert auth["kind"] == 22242
+        assert auth["pubkey"] == AUTH_KEYS.public_key().to_hex()
+        assert auth["tags"] == [["relay", AUTH.relay_url], ["challenge", CHALLENGE]]
+
+
+def test_a_refused_sign_in_publishes_nothing_and_aborts():
+    relay = GatedRelay(accept=False)
+
+    # Patience that would hold a lost connection for a minute doesn't hold a refusal.
+    config = replace(FAST, auth=AUTH, connect_patience_s=60.0)
+    started = time.monotonic()
+    stats = _run_gated(relay, _events(5), config)
+
+    assert stats.aborted and stats.n_acked == 0
+    assert relay.stored == set()
+    assert time.monotonic() - started < 5
+    assert len(relay.auths) == FAST.connections  # asked once each, not again
+    assert stats.failure_samples == ["sign-in refused: restricted: not you"] * 2
+
+
+def test_a_relay_that_sends_no_challenge_is_not_published_to_unsigned():
+    relay = GatedRelay(challenge=False)
+
+    stats = _run_gated(relay, _events(5), replace(FAST, auth=AUTH, auth_timeout_s=0.2))
+
+    assert stats.aborted and relay.stored == set()
+
+
+def test_without_a_sign_in_a_challenge_is_ignored():
+    relay = GatedRelay()
+
+    stats = _run_gated(relay, _events(5), FAST)
+
+    assert stats.n_acked == 5
+    assert relay.auths == []
+
+
+def test_the_sign_in_key_is_not_in_the_configs_repr():
+    assert AUTH.secret_key not in repr(replace(FAST, auth=AUTH))

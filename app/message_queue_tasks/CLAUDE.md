@@ -79,7 +79,7 @@ The longest module here. The main entry point is `process_nostr_upload_message(m
 2. Resolve the observer's nsec via `get_or_create_brainstorm_observer_nsec_by_pubkey_on_db`.
    An Assistant that never published its kind 0 has it started when the run is queued (`start_assistant_kind0`, a few at a time, and only once the search relay has the owner's name) and waited for here (`ensure_assistant_kind0_published`), before the first TA: scores are never authored by a profile-less key.
 3. Plan the run: TA inputs (above-cutoff scorecards) + the relay delete set for dropped pubkeys.
-4. Sign and publish as one stream (`sign_publish_events` → `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
+4. Sign and publish as one stream (`sign_publish_events` → `services/ta_relay_access.publish_ta_events`, the one way to publish to the TA relay, over `relay_publisher.publish_events`): TAs, then kind-5 deletions, signed locally as JSON and sent over raw websockets to `nostr_upload_ta_events_relay`. With `TA_RELAY_PUBLISH_KEY` set, each connection signs in (NIP-42) with that key before its first event (`services/ta_relay_access.get_ta_publish_sign_in`): a vespa-relay writes what a socket signed in as its own key sends on its mirror lane; a sign-in the relay refuses or never asks for publishes nothing, and a refusal ends the publish at once, named as that in the log and the run's error. Every event must get a `true` OK — rejections and dropped connections are retried — or the run fails without advancing `last_published_pubkeys`.
 5. Mark the brainstorm request as `SUCCESS` and persist the published-pubkey list — reached only when every event was OK'd. A full relay run resets the every-Nth backstop counter.
 
 Naming a result's users, planning the publish and building the score rows are pure Python over 150-360k entries,
@@ -100,7 +100,7 @@ process, `python -m app.message_queue_tasks.publish_process`. Signing holds the 
 a 150k publish blocked its loop for 32 s of 39, up to 57 ms at a time; with the child, 1.5-3 s in total, up to 14 ms.
 Below ~1000 TAs starting the child (0.25 s of CPU) costs more than it saves.
 
-- **The child gets everything on stdin**: relay URL, nsec, `TaInput` batches, deletions. The nsec is never in its
+- **The child gets everything on stdin**: relay URL, nsec, the relay sign-in when there is one, `TaInput` batches, deletions. The nsec is never in its
   arguments, environment or logs. It must not import `app.core.config` or anything that does
   (`tests/test_publish_process.py`): it needs no secret file and opens no database.
 - **Little is held.** It signs a batch as it reads it and reads at most 2 MB (~20k TAs) ahead, so a slow relay holds
