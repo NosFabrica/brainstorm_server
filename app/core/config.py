@@ -98,6 +98,10 @@ class Settings(BaseSettings):
     nostr_transfer_to_relay2: str | None = Field(None)
     nostr_upload_ta_events_relay: str = Field(...)
     nostr_upload_ta_events_relay_public_url: str = Field(...)
+    # For a TA relay that is a vespa-relay (env.example).
+    ta_relay_read_lens: bool = Field(default=False)
+    ta_relay_publish_key: str = Field(default="", repr=False)
+    assistant_outbox_on_ta_relay: bool = Field(default=True)
     cutoff_of_valid_graperank_scores: float = Field(...)
     # What an Observer on `graperank` (everyone not moved) is scored with. The
     # worker must already run it. The names are the declared algorithms

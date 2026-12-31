@@ -4,7 +4,8 @@ Events stream in from an async iterator and fan out over a few connections.
 Each connection tracks its unacked events; an event is done only once the relay
 answers `["OK", id, true, ...]`. `false` OKs are retried with backoff, and a
 dropped or silent connection resends its unacked events on a new one (resending
-is safe: the relay answers `duplicate:`). Only the unresolved events are held in
+is safe: the relay answers `duplicate:`). With `PublishConfig.auth` each connection
+signs in (NIP-42) first. Only the unresolved events are held in
 memory, capped by `PublishConfig.max_outstanding`.
 """
 
@@ -16,11 +17,23 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import websockets
+from nostr_sdk import Keys  # type: ignore
 
 from app.core.loggr import loggr
-from app.message_queue_tasks.ta_signing import SignedEvent
+from app.message_queue_tasks.ta_signing import SignedEvent, sign_event_json
+
+AUTH_KIND = 22242
 
 logger = loggr.get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class PublishAuth:
+    """Sign each connection in (NIP-42) before sending: `secret_key` is the key to
+    sign in as, `relay_url` what the relay calls itself (the `relay` tag it checks)."""
+
+    secret_key: str = field(repr=False)
+    relay_url: str
 
 
 @dataclass(frozen=True)
@@ -37,6 +50,8 @@ class PublishConfig:
     open_timeout_s: float = 10.0
     close_timeout_s: float = 2.0
     yield_every: int = 50
+    auth: PublishAuth | None = None
+    auth_timeout_s: float = 10.0  # for the relay's challenge, then for its OK
 
 
 # For a run: it outlasts a restart of the relay, since a run that fails waits an hour
@@ -102,6 +117,14 @@ class _AckTimeout(Exception):
     pass
 
 
+class _SignInFailed(Exception):
+    """The relay didn't answer the sign-in: it may yet, as after a restart."""
+
+
+class _SignInRefused(Exception):
+    """The relay said no to the key: asking again changes nothing."""
+
+
 def _reject_reason(message: str) -> str:
     # NIP-01 machine-readable prefix: "rate-limited: ...", "invalid: ...".
     prefix, sep, _ = message.partition(":")
@@ -119,6 +142,9 @@ class _Publisher:
         self.produced_all = False
         self.n_resolved = 0
         self.dead_workers = 0
+        self.auth_keys = (
+            Keys.parse(secret_key=config.auth.secret_key) if config.auth else None
+        )
 
     async def run(self, events: AsyncIterator[SignedEvent]) -> PublishStats:
         producer = asyncio.create_task(self._produce(events))
@@ -191,6 +217,15 @@ class _Publisher:
                     finally:
                         # Before the close handshake, which can take close_timeout_s.
                         self._requeue(pending)
+            except _SignInRefused as e:
+                logger.error(f"relay publish: {self.url} refused the sign-in: {e}")
+                if len(self.stats.failure_samples) < 5:
+                    self.stats.failure_samples.append(f"sign-in refused: {e}")
+                self._give_up()
+                return
+            except _SignInFailed as e:
+                if not self.done.is_set():
+                    logger.warning(f"relay publish: {self.url}: {e}")
             except Exception as e:
                 if not self.done.is_set():
                     logger.warning(
@@ -206,14 +241,11 @@ class _Publisher:
                 failures >= self.config.max_connect_attempts
                 and now - last_progress >= self.config.connect_patience_s
             ):
-                self.dead_workers += 1
                 logger.error(
                     f"relay publish: giving up on a connection to {self.url} after "
                     f"{failures} attempts without progress"
                 )
-                if self.dead_workers == self.config.connections:
-                    self.stats.aborted = True
-                    self._finish()
+                self._give_up()
                 return
             self.stats.n_reconnects += 1
             await asyncio.sleep(
@@ -223,9 +255,50 @@ class _Publisher:
                 )
             )
 
+    def _give_up(self) -> None:
+        """One connection stops for good; the publish is aborted when all have."""
+        self.dead_workers += 1
+        if self.dead_workers == self.config.connections:
+            self.stats.aborted = True
+            self._finish()
+
+    async def _sign_in(self, ws) -> None:
+        """NIP-42, before the first event: the relay's challenge, our AUTH, its OK."""
+        assert self.config.auth and self.auth_keys
+
+        async def frame(wanted) -> list:
+            while True:
+                try:
+                    msg = json.loads(await ws.recv())
+                except ValueError:
+                    continue
+                if isinstance(msg, list) and msg and wanted(msg):
+                    return msg
+
+        try:
+            async with asyncio.timeout(self.config.auth_timeout_s):
+                challenge = (await frame(lambda m: m[0] == "AUTH" and len(m) > 1))[1]
+                event = sign_event_json(
+                    AUTH_KIND,
+                    [["relay", self.config.auth.relay_url], ["challenge", challenge]],
+                    "",
+                    self.auth_keys,
+                    self.auth_keys.public_key().to_hex(),
+                )
+                await ws.send(f'["AUTH",{event.json}]')
+                answer = await frame(
+                    lambda m: m[0] == "OK" and len(m) > 2 and m[1] == event.id
+                )
+        except TimeoutError:
+            raise _SignInFailed("the relay didn't answer the sign-in") from None
+        if answer[2] is not True:
+            raise _SignInRefused(str(answer[3]) if len(answer) > 3 else "refused")
+
     async def _run_connection(
         self, ws, pending: dict[str, _Item], progress: list[bool]
     ) -> None:
+        if self.config.auth:
+            await self._sign_in(ws)
         in_flight = asyncio.Semaphore(self.config.max_in_flight)
         tasks = [
             asyncio.create_task(self._send(ws, pending, in_flight)),

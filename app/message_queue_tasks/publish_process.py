@@ -3,10 +3,11 @@
 Signing holds the GIL, so a full publish in the server's own process slows every
 request for as long as it lasts. The child is this module run as a script: it
 imports no settings and opens no database, and gets everything it needs on
-stdin, the nsec included. The nsec is never in its arguments, its environment
-or a log line.
+stdin, the nsec and the relay sign-in key included. Neither is ever in its
+arguments, its environment or a log line.
 
-stdin, one JSON value a line: `{"url", "nsec", "connections"}`, then batches of `TaInput`s as
+stdin, one JSON value a line: `{"url", "nsec", "connections"}` (and `"auth"`, the
+relay sign-in, when there is one), then batches of `TaInput`s as
 arrays, then batches of `{"deletes": [...]}`, then `{"end": true}`. The child signs
 each batch as it reads it and reads at most `_READ_AHEAD` bytes further, so a slow
 relay holds the parent's writes back and neither side holds the signed events.
@@ -37,6 +38,7 @@ except ImportError:  # no uvloop for this platform
 from app.message_queue_tasks.loop_probe import LoopProbe
 from app.message_queue_tasks.relay_publisher import (
     RUN_CONNECT_PATIENCE_S,
+    PublishAuth,
     PublishConfig,
     PublishStats,
     publish_events,
@@ -75,9 +77,15 @@ async def _feed(
     deletion_observees: list[str],
     nsec: str,
     connections: int,
+    auth: PublishAuth | None,
 ) -> None:
     try:
-        header = {"url": url, "nsec": nsec, "connections": connections}
+        header: dict[str, Any] = {"url": url, "nsec": nsec, "connections": connections}
+        if auth:
+            header["auth"] = {
+                "secret_key": auth.secret_key,
+                "relay_url": auth.relay_url,
+            }
         stdin.write(_line(header))
         for start in range(0, len(inputs), FEED_BATCH):
             stdin.write(_line(inputs[start : start + FEED_BATCH]))
@@ -100,6 +108,7 @@ async def publish_in_child(
     deletion_observees: list[str],
     nsec: str,
     connections: int = PublishConfig.connections,
+    auth: PublishAuth | None = None,
 ) -> ChildPublish:
     """`publish_events(url, sign_publish_events(...))` in a child process. Raises
     `PublishProcessDied` if the child ends without a result, and `RuntimeError`
@@ -117,7 +126,7 @@ async def publish_in_child(
     )
     assert process.stdin and process.stdout
     feed = asyncio.create_task(
-        _feed(process.stdin, url, inputs, deletion_observees, nsec, connections)
+        _feed(process.stdin, url, inputs, deletion_observees, nsec, connections, auth)
     )
     try:
         raw = await process.stdout.read()
@@ -191,6 +200,12 @@ async def _run_child() -> dict[str, Any]:
     except Exception:
         # Not the parser's own words: they could quote the key.
         return {"error": "the Assistant's key doesn't parse"}
+    auth = header.pop("auth", None)
+    if auth:
+        try:
+            Keys.parse(secret_key=auth["secret_key"])
+        except Exception:
+            return {"error": "the relay sign-in key doesn't parse"}
     sign_timing: dict[str, float] = {}
     watch: list[asyncio.Task] = []
 
@@ -207,6 +222,7 @@ async def _run_child() -> dict[str, Any]:
             PublishConfig(
                 connections=header["connections"],
                 connect_patience_s=RUN_CONNECT_PATIENCE_S,
+                auth=PublishAuth(**auth) if auth else None,
             ),
         )
     return {

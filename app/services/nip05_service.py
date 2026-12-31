@@ -9,6 +9,7 @@ from app.repos.brainstorm_nsec import (
     backfill_assistant_identities_on_db,
     select_assistant_pubkey_by_nip05_local_part_on_db,
 )
+from app.services.assistant_profile_service import assistant_nip05_relays
 
 logger = loggr.get_logger(__name__)
 
@@ -30,16 +31,17 @@ async def build_nip05_document(db: AsyncDBSession, name: str) -> dict:
 
     NIP-05 keys the recommended `relays` attribute by pubkey, and says a server
     generating responses dynamically SHOULD serve relays for any name it serves.
-    Ours is where the Assistant's kind-30382 Trusted Assertions actually live.
+    Ours is where the Assistant's kind-30382 Trusted Assertions actually live,
+    or the Assistant's own relays when the TA relay isn't one of them.
     """
     names = await _resolve_names(db, name)
     if not names:
         return {"names": {}}
 
     document: dict = {"names": names}
-    ta_relay = settings.nostr_upload_ta_events_relay_public_url
-    if ta_relay:
-        document["relays"] = {pubkey: [ta_relay] for pubkey in names.values()}
+    relays = assistant_nip05_relays()
+    if relays:
+        document["relays"] = {pubkey: relays for pubkey in names.values()}
     return document
 
 

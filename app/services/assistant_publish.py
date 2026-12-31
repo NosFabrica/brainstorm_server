@@ -43,6 +43,7 @@ from app.repos.brainstorm_nsec import (
 from app.schemas.schemas import AssistantRelayResult
 from app.services.designation_service import fetch_latest
 from app.services.duty_menu_build import RelayTarget, relay_key
+from app.services.ta_relay_access import add_ta_read_lens, is_ta_relay
 from app.utils.client_tag import CLIENT_TAG, client_tag
 from app.utils.signed_event import SignedEventRejected, verify_signed_event
 
@@ -87,7 +88,13 @@ async def read_newest(
     unread version could be dated ahead of now or name relays the publish would
     then miss."""
     answers = await asyncio.gather(
-        *(fetch_latest(t.write_url, flt) for t in targets), return_exceptions=True
+        *(
+            fetch_latest(
+                t.write_url, add_ta_read_lens(flt) if is_ta_relay(t.write_url) else flt
+            )
+            for t in targets
+        ),
+        return_exceptions=True,
     )
     held: dict[str, dict | None] = {}
     for target, answer in zip(targets, answers):

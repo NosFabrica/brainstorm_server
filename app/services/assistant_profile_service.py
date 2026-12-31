@@ -9,6 +9,7 @@ from app.core.database import release_connection
 from app.core.loggr import loggr
 from app.core.search_relay import fetch_profiles
 from app.repos.brainstorm_nsec import select_brainstorm_nsec_by_pubkey_on_db
+from app.services.ta_relay_access import is_ta_relay
 from app.utils.assistant_nip05 import compute_assistant_nip05
 from app.utils.client_tag import client_tag
 
@@ -44,16 +45,40 @@ def _assistant_image_url(path: str) -> str | None:
 
 def assistant_relay_list() -> list[str]:
     """The Assistant's NIP-65 relays: the scores (TA) relay first — where its
-    kind-30382s live — then the relays carrying its kind 0."""
+    kind-30382s live — then the relays carrying its kind 0. Without the TA relay
+    when `assistant_outbox_on_ta_relay` is off."""
     relays: list[str] = []
+    listed = settings.assistant_outbox_on_ta_relay
     for relay in [
-        settings.nostr_upload_ta_events_relay_public_url,
+        _ta_relay_if_listed(),
         settings.trusted_list_relay,
         *KIND_0_PUBLISH_RELAYS,
     ]:
-        if relay and relay not in relays:
+        # The TA relay under its other setting is still the TA relay.
+        if relay and relay not in relays and (listed or not is_ta_relay(relay)):
             relays.append(relay)
     return relays
+
+
+def _ta_relay_if_listed() -> str:
+    if not settings.assistant_outbox_on_ta_relay:
+        return ""
+    return settings.nostr_upload_ta_events_relay_public_url
+
+
+def assistant_nip05_relays() -> list[str]:
+    """What NIP-05 recommends for an Assistant: the TA relay while it is one of
+    its relays (none when that has no public URL), else its relay list."""
+    if not settings.assistant_outbox_on_ta_relay:
+        return assistant_relay_list()
+    ta_relay = settings.nostr_upload_ta_events_relay_public_url
+    return [ta_relay] if ta_relay else []
+
+
+def _relay_list_builder() -> EventBuilder:
+    return EventBuilder(kind=Kind(10002), content="").tags(
+        [Tag.parse(["r", relay]) for relay in assistant_relay_list()] + [client_tag()]
+    )
 
 
 async def _fetch_owner_name(user_pubkey: str) -> str:
@@ -87,11 +112,7 @@ async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
     scores relay. Best-effort: the kind 10040 relay hint still points clients at
     the TAs without it."""
     try:
-        relay_list = EventBuilder(kind=Kind(10002), content="").tags(
-            [Tag.parse(["r", relay]) for relay in assistant_relay_list()]
-            + [client_tag()]
-        )
-        event = await client.sign_event_builder(relay_list)
+        event = await client.sign_event_builder(_relay_list_builder())
         output = await client.send_event(event)
         if not output.success:
             logger.warning(
@@ -102,6 +123,23 @@ async def _publish_relay_list(client: Client, assistant_pubkey: str) -> None:
         logger.warning(
             f"assistant kind-10002 publish failed for {assistant_pubkey}: {e}"
         )
+
+
+async def republish_assistant_relay_list(nsec: str) -> bool:
+    """The Assistant's kind 10002 alone, as `assistant_relay_list` gives it now, to
+    the relays its kind 0 is on. For after the list's settings change: nothing else
+    resends it for an Assistant that already has a profile."""
+    keys = Keys.parse(secret_key=nsec)
+    client = Client(signer=NostrSigner.keys(keys=keys))
+    for relay in KIND_0_PUBLISH_RELAYS:
+        await client.add_relay(relay)
+    await client.connect()
+    try:
+        event = await client.sign_event_builder(_relay_list_builder())
+        output = await client.send_event(event)
+        return bool(output.success)
+    finally:
+        await client.disconnect()
 
 
 async def publish_assistant_kind0_for_user(

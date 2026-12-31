@@ -64,6 +64,7 @@ from app.services.graperank_preset_service import (
     normalize_preset,
     resolve_preset_params,
 )
+from app.services.ta_relay_access import add_ta_read_lens_to_filter, is_ta_relay
 from app.services.tagging_parse import parse_coordinate
 from app.services.tagging_target_service import (
     DLIST_HEADER_ID_KIND,
@@ -152,6 +153,11 @@ def _relay_url() -> str:
     return settings.trusted_list_relay or settings.nostr_upload_ta_events_relay
 
 
+def _read_filter(flt: Filter) -> Filter:
+    """`flt` as the list relay must be asked it: lensed when that is the TA relay."""
+    return add_ta_read_lens_to_filter(flt) if is_ta_relay(_relay_url()) else flt
+
+
 async def _connect(nsec: str) -> Client:
     keys = Keys.parse(secret_key=nsec)
     client = Client(signer=NostrSigner.keys(keys=keys))
@@ -194,7 +200,7 @@ async def _fetch_published_tl_slots(client: Client, signing_pubkey: str) -> dict
         .authors([PublicKey.parse(signing_pubkey)])
         .limit(RETRACTION_SCAN_LIMIT)
     )
-    events = await client.fetch_events(flt, timeout=timedelta(seconds=30))
+    events = await client.fetch_events(_read_filter(flt), timeout=timedelta(seconds=30))
     slots: dict[str, bool] = {}
     for event in events.to_vec():
         d_tag = None
@@ -253,7 +259,7 @@ async def _fetch_published_content_slots(
         .authors([PublicKey.parse(signing_pubkey)])
         .limit(RETRACTION_SCAN_LIMIT)
     )
-    events = await client.fetch_events(flt, timeout=timedelta(seconds=30))
+    events = await client.fetch_events(_read_filter(flt), timeout=timedelta(seconds=30))
     slots: dict[tuple[int, str], ContentSlot] = {}
     for event in events.to_vec():
         slot = content_slot_of(json.loads(event.as_json()))
