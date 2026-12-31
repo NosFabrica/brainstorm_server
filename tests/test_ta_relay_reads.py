@@ -9,7 +9,13 @@ import websockets
 from nostr_sdk import Filter, Kind
 
 from app.core.config import settings
-from app.services import compromised_service, relay_audit_service, trusted_list_service
+from app.services import (
+    assistant_publish,
+    compromised_service,
+    relay_audit_service,
+    trusted_list_service,
+)
+from app.services.duty_menu_build import RelayTarget
 from app.services.ta_relay_access import (
     READ_LENS,
     add_ta_read_lens,
@@ -145,3 +151,42 @@ def test_trusted_list_reads_are_lensed_only_on_the_ta_relay(lens_on, monkeypatch
     assert on_ta_relay["search"] == READ_LENS
     assert "search" not in elsewhere
     assert named["search"] == READ_LENS
+
+
+def _assistant_reads(monkeypatch) -> dict[str, dict]:
+    """The filter each relay is asked when the Assistant looks for its earlier versions."""
+    ta, other = "wss://scores.example", "wss://lists.example"
+    monkeypatch.setattr(settings, "nostr_upload_ta_events_relay", ta)
+    monkeypatch.setattr(settings, "nostr_upload_ta_events_relay_public_url", ta)
+    asked: dict[str, dict] = {}
+
+    async def fetch_latest(relay: str, flt: dict):
+        asked[relay] = flt
+        return None
+
+    monkeypatch.setattr(assistant_publish, "fetch_latest", fetch_latest)
+    targets = [RelayTarget(url=u, write_url=u) for u in (ta, other)]
+    asyncio.run(
+        assistant_publish.read_newest(
+            targets,
+            {"kinds": [39998], "authors": [SIGNER]},
+            lambda e: True,
+            "Duty Menu",
+        )
+    )
+    return {"ta": asked[ta], "other": asked[other]}
+
+
+def test_the_assistant_reads_its_earlier_versions_through_the_lens_on_the_ta_relay(
+    lens_on, monkeypatch
+):
+    asked = _assistant_reads(monkeypatch)
+
+    assert asked["ta"]["search"] == READ_LENS
+    assert "search" not in asked["other"]
+
+
+def test_the_assistant_reads_stay_plain_with_the_lens_off(monkeypatch):
+    asked = _assistant_reads(monkeypatch)
+
+    assert "search" not in asked["ta"]
